@@ -76,6 +76,9 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 | GET | `/api/v1/audit-log` | Admin | `?targetType&targetId&actorUserId&from&to` paginated |
 
 ```json
+// GET /api/v1/organization   (ETag: "<xmin>")
+{ "id": "0193...", "name": "Example AB", "defaultFit": "contain", "defaultBackgroundColor": "#000000", "fallbackAssetId": null }
+
 // GET /api/v1/me
 {
   "user": { "id": "0193...", "email": "admin@example.com", "displayName": "Admin", "isPlatformAdmin": false },

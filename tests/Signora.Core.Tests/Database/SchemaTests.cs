@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Signora.Core.Audit;
 using Signora.Core.Organizations;
+using Signora.Testing;
 
 namespace Signora.Core.Tests.Database;
 
@@ -72,7 +73,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
     {
         var clock = new ManualTime(new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         var organization = new Organization { Name = "Clock AB" };
-        await using (var db = postgres.CreateContext(clock))
+        await using (var db = postgres.CreateContext(time: clock))
         {
             db.Organizations.Add(organization);
             await db.SaveChangesAsync(Ct);
@@ -80,7 +81,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
 
         var inserted = clock.Now;
         clock.Now = inserted.AddMinutes(5);
-        await using (var db = postgres.CreateContext(clock))
+        await using (var db = postgres.CreateContext(time: clock))
         {
             var loaded = await db.Organizations.SingleAsync(o => o.Id == organization.Id, Ct);
             loaded.Name = "Clock AB 2";
@@ -98,7 +99,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
     {
         var clock = new ManualTime(new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero));
         var organization = new Organization { Name = "Detached AB" };
-        await using (var db = postgres.CreateContext(clock))
+        await using (var db = postgres.CreateContext(time: clock))
         {
             db.Organizations.Add(organization);
             await db.SaveChangesAsync(Ct);
@@ -106,7 +107,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
 
         var created = clock.Now;
         clock.Now = created.AddHours(1);
-        await using (var db = postgres.CreateContext(clock))
+        await using (var db = postgres.CreateContext(time: clock))
         {
             var detached = await db.Organizations.AsNoTracking().SingleAsync(o => o.Id == organization.Id, Ct);
             detached.CreatedAt = default;
@@ -129,7 +130,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
         var admin = new AppUser { Email = "granter@example.com" };
         var member = new AppUser { Email = "granted@example.com" };
         var membership = new Membership { OrganizationId = organization.Id, UserId = member.Id, Role = Role.Editor, CreatedBy = admin.Id };
-        await using var db = postgres.CreateContext();
+        await using var db = postgres.CreateContext(organization.Id);
         db.AddRange(organization, admin, member, membership);
         await db.SaveChangesAsync(Ct);
 
@@ -166,7 +167,7 @@ public sealed class SchemaTests(PostgresFixture postgres)
     {
         var organization = new Organization { Name = "Roles AB", DefaultFit = Fit.Cover };
         var user = new AppUser { Email = "roles@example.com" };
-        await using var db = postgres.CreateContext();
+        await using var db = postgres.CreateContext(organization.Id);
         db.AddRange(organization, user, new Membership { OrganizationId = organization.Id, UserId = user.Id, Role = Role.Administrator });
         await db.SaveChangesAsync(Ct);
 

@@ -514,13 +514,13 @@ The server never holds the release signing key, so a compromised server cannot p
 
 Tables **without** `organization_id`, which bypass the tenant filter by design: `organization`, `app_user`, `device_pairing`, `device_auth_challenge`, `player_release`. `audit_log` has a nullable `organization_id` and is filtered with `organization_id = current OR` (platform admins only) `IS NULL`.
 
-Implementation in `Signora.Core`:
+Implementation in `Signora.Core` (`Tenancy/`):
 
-1. `ITenantContext` exposes `OrganizationId`. It is set by the auth middleware from the session (management) or the access token (device). Background jobs set it explicitly per organization.
-2. `SignoraDbContext.OnModelCreating` applies `HasQueryFilter(e => e.OrganizationId == _tenant.OrganizationId)` to every entity implementing `ITenantOwned`. A unit test reflects over the model and fails if an `ITenantOwned` entity has no filter, or if a table outside the list above lacks `organization_id`.
-3. A `SaveChangesInterceptor` sets `OrganizationId` on added `ITenantOwned` entities and throws if a modified or added entity carries a different organization.
-4. `IgnoreQueryFilters()` is allowed only in `Signora.Core/System/` (pairing lookup, token validation, maintenance jobs). An architecture test enforces that.
-5. The cross-tenant test suite seeds two organizations and calls every management endpoint as a member of org A, using org B's IDs. Every call must return `404`. New endpoints are added to the suite as they are written.
+1. `TenantContext` (scoped) exposes `OrganizationId` and `IsPlatformAdmin`. The API sets it from the principal's `signora:organization_id` claim, which the session (management) and the access token (device) both carry. Background jobs set it explicitly per organization. Once set, it cannot change within a unit of work. **Unset means no tenant:** tenant-owned queries return nothing, and tenant-owned writes throw. `/api/v1` endpoints answer `401 unauthenticated` without a tenant (`RequireTenant`).
+2. `SignoraDbContext.OnModelCreating` applies the named filter `tenant` (`e.OrganizationId == Tenant.OrganizationId`) to every entity implementing `ITenantOwned`. `audit_log` gets its own `tenant` filter (above). Model tests fail if an `ITenantOwned` entity has no filter, or if a table outside the list above lacks `organization_id`.
+3. `TenantInterceptor` (a `SaveChangesInterceptor`) sets `OrganizationId` on added `ITenantOwned` entities that have none. It throws if an added, modified or deleted entity belongs to another organization, or if a modification moves a row to another organization. This covers entities that reach the context without a query (`Add`, `Attach`, `Update`).
+4. `IgnoreQueryFilters()` is allowed only in `Signora.Core/CrossTenant/` (pairing lookup, token validation, maintenance jobs). The folder is not `System/`, because a `Signora.Core.System` namespace would shadow `System` inside `Signora.Core`. A test scans `apps/` and `packages/` for any other use.
+5. The cross-tenant suite (`tests/Signora.Api.Tests/CrossTenant/`) seeds two organizations and calls every management endpoint as a member of org A, using org B's IDs. Every call must return `404`. An endpoint without IDs, such as `GET /api/v1/organization`, asserts instead that it returns A and never B. Each new endpoint gets a case in `CrossTenantEndpoints`. A test fails if an `/api/v1` endpoint is mapped without one.
 
 ## 4. Lifecycle, retention and maintenance jobs
 

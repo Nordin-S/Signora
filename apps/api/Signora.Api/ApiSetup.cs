@@ -1,6 +1,9 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Signora.Api.Errors;
 using Signora.Api.Hosting;
+using Signora.Api.Organizations;
 using Signora.Core.Audit;
 using Signora.Core.Data;
 
@@ -23,6 +26,11 @@ internal static class ApiSetup
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<IAuditActorSource, HttpAuditActorSource>();
         builder.Services.AddScoped<AuditTrail>();
+        // Schemes arrive with the session (#10) and the device token; until then nothing authenticates.
+        builder.Services.AddAuthentication();
+        // api-spec.md §2: camelCase (the default) and snake_case enum values, as stored.
+        builder.Services.ConfigureHttpJsonOptions(options =>
+            options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower)));
         // Storage joins readiness with the media pipeline.
         builder.Services.AddHealthChecks()
             .AddCheck<DatabaseReadyCheck>("database", timeout: TimeSpan.FromSeconds(5));
@@ -59,6 +67,11 @@ internal static class ApiSetup
         });
 
         app.MapGet("/healthz", () => "ok").RequireHost(hosts.App);
+
+        app.UseAuthentication();
+        app.UseTenant();
+        app.MapAppApi().RequireTenant()
+            .MapOrganizationEndpoints();
 
         return app;
     }

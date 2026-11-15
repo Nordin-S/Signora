@@ -114,6 +114,7 @@ npx shadcn@4.23.0 add <component>   # add shadcn/ui components into src/componen
 **Data**
 - UUIDv7 for every primary key. All timestamps UTC. Explicit `position` field for ordering.
 - Every organization-owned row has `organization_id`. Tenant isolation is enforced in **one place** (EF Core global query filters) and covered by cross-tenant access tests. Do not hand-roll per-query tenant filters.
+- Tenant-owned entities implement `ITenantOwned`. Every new `/api/v1` endpoint gets a case in `tests/Signora.Api.Tests/CrossTenant/CrossTenantEndpoints.cs`; a test fails otherwise. `IgnoreQueryFilters()` belongs only in `Signora.Core/CrossTenant/` (database-schema.md §3).
 - Media checksums (SHA-256) are indexed. Device credentials are never stored in plaintext.
 - Proof-of-play events carry a device-generated UUID so retried uploads are idempotent.
 

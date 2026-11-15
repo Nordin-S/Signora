@@ -17,14 +17,18 @@ internal static class TestApi
     /// <summary>Nothing listens on port 1, so the database is "down" and fails fast.</summary>
     public const string UnreachableDatabase = "Host=127.0.0.1;Port=1;Database=signora;Username=signora_app;Timeout=1";
 
+    /// <param name="connectionString">Defaults to <see cref="UnreachableDatabase"/>.</param>
+    /// <param name="testAuth">Adds <see cref="TestAuth"/>, so a request can act as any user and tenant.</param>
     public static async Task<WebApplication> StartAsync(
         Action<WebApplication>? map = null,
         string environment = "Production",
-        bool configureHosts = true)
+        bool configureHosts = true,
+        string? connectionString = null,
+        bool testAuth = false)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
         builder.WebHost.UseTestServer();
-        builder.Configuration["ConnectionStrings:Signora"] = UnreachableDatabase;
+        builder.Configuration["ConnectionStrings:Signora"] = connectionString ?? UnreachableDatabase;
         if (configureHosts)
         {
             builder.Configuration["Signora:Hosts:App"] = "app.example.com";
@@ -32,6 +36,10 @@ internal static class TestApi
         }
 
         builder.AddSignoraApi();
+        if (testAuth)
+        {
+            TestAuth.Add(builder.Services);
+        }
 
         var app = builder.Build();
         try

@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Signora.Core.Audit;
 using Signora.Core.Data;
 using Signora.Core.Organizations;
-using Signora.Core.Tests.Database;
+using Signora.Testing;
 
 namespace Signora.Core.Tests.Audit;
 
@@ -30,7 +30,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
             await transaction.RollbackAsync(Ct);
         }
 
-        await using var check = postgres.CreateContext();
+        await using var check = postgres.CreateContext(organization.Id);
         Assert.False(await check.AuditLog.AnyAsync(a => a.TargetId == organization.Id, Ct));
         Assert.Equal("Rollback AB", (await check.Organizations.SingleAsync(o => o.Id == organization.Id, Ct)).Name);
     }
@@ -46,7 +46,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
 
         await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync(Ct));
 
-        await using var check = postgres.CreateContext();
+        await using var check = postgres.CreateContext(organization.Id);
         Assert.False(await check.AuditLog.AnyAsync(a => a.TargetId == organization.Id, Ct));
     }
 
@@ -61,7 +61,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
         var row = Trail(db, organization.Id).Record("organization.updated", loaded);
         await db.SaveChangesAsync(Ct);
 
-        await using var check = postgres.CreateContext();
+        await using var check = postgres.CreateContext(organization.Id);
         var stored = await check.AuditLog.SingleAsync(a => a.Id == row.Id, Ct);
         using var details = JsonDocument.Parse(stored.Details);
         var changes = details.RootElement.GetProperty("changes");
@@ -112,7 +112,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
             "member.removed", "membership", Guid.CreateVersion7(), new Dictionary<string, object?> { ["role"] = Role.Editor });
         await db.SaveChangesAsync(Ct);
 
-        await using var check = postgres.CreateContext();
+        await using var check = postgres.CreateContext(organization.Id);
         var stored = await check.AuditLog.SingleAsync(a => a.Id == row.Id, Ct);
         Assert.Equal(ActorType.User, stored.ActorType);
         Assert.Equal(organization.Id, stored.OrganizationId);
