@@ -33,7 +33,7 @@ Full planned layout: `docs/technical-blueprint.md` §5 (refines spec §21). Crea
 
 Add commands here as each component is scaffolded.
 
-**.NET** (repo root, .NET 10 SDK; `global.json` pins the SDK band and opts `dotnet test` into Microsoft Testing Platform):
+**.NET** (repo root, .NET 10 SDK; `global.json` pins the 10.0.1xx SDK band (`latestPatch`, so CI and local use the same band) and opts `dotnet test` into Microsoft Testing Platform):
 
 ```bash
 dotnet build                                      # whole Signora.slnx; warnings are errors
@@ -43,9 +43,11 @@ dotnet run --project apps/api/Signora.Api         # API on http://localhost:5080
 dotnet run --project apps/worker/Signora.Worker   # worker host; stops on Ctrl+C / SIGTERM
 ```
 
-Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`.
+Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`. Each project commits a `packages.lock.json`: run `dotnet restore` after changing packages (or after a rebase that touched them) and commit the lock files, because CI restores with `--locked-mode`.
 
-**Web** (`apps/web`, Node ≥ 22.12):
+**CI** (`.github/workflows/ci.yml`): runs on PRs into and pushes to `dev` and `main`. The `.NET` job runs restore (locked), format check, Release build and tests. The `Web` job runs `npm ci`, lint, typecheck, tests and build. Run the same commands locally before pushing.
+
+**Web** (`apps/web`, Node ≥ 26, the version CI tests):
 
 ```bash
 npm ci                 # install from lockfile
@@ -150,4 +152,5 @@ Work is tracked on GitHub: milestones **M0–M7** (from `docs/technical-blueprin
 
 - `main`: releasable history only. Do not commit directly.
 - `dev`: integration branch. Every change lands via PR into `dev`. Merge `dev` into `main` to release.
+- **CI must be green before merging.** Branch protection is not available for this private repo on the current GitHub plan, so this is a manual rule: check `gh pr checks <n>` and never merge a PR with a failing or pending check.
 - Commit or push only when asked.

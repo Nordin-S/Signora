@@ -11,6 +11,10 @@ indent_size = 2
 [*.md]
 trim_trailing_whitespace = false
 
+# Written by dotnet restore without a final newline.
+[packages.lock.json]
+insert_final_newline = false
+
 [*.{cs,csx}]
 indent_size = 4
 
