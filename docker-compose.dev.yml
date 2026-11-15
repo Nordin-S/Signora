@@ -19,7 +19,7 @@ services:
     volumes: [pgdata:/var/lib/postgresql]   # PG 18 images keep PGDATA under /var/lib/postgresql/18/docker
     shm_size: 256mb
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d signora"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d signora"]   # TCP: the init-time server listens on the socket only
       interval: 2s
       timeout: 3s
       retries: 30

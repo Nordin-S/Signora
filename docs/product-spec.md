@@ -101,7 +101,7 @@ Recommended
 | ORM | Entity Framework Core |
 | Background jobs | Hangfire or equivalent |
 | Media processing | FFmpeg / ffprobe in the worker: validation, transcoding, thumbnails |
-| Media storage | Cloudflare R2 via the S3 API; any S3-compatible store (e.g. MinIO) when fully self-hosted |
+| Media storage | Cloudflare R2 via the S3 API; any S3-compatible store (e.g. Garage) when fully self-hosted |
 | Ingress | Cloudflare Tunnel |
 | Authentication | OIDC / Authentik / compatible identity provider |
 | Device player | Python |
@@ -1352,6 +1352,6 @@ This proves the entire product architecture before investing in advanced feature
 | Device groups in the MVP? | Group targeting needs assignment precedence rules (9.4) | No; explicit device selection, groups in Phase 2 |
 | Who builds and flashes SD images? | Decides provisioning tooling | One generic signed image with no per-device secrets |
 | Proof-of-play retention | Storage cost versus advertiser reporting | 13 months |
-| Fully self-hosted media option? | R2 ties the media plane to Cloudflare | Code against the S3 API; R2 by default, MinIO supported |
+| Fully self-hosted media option? | R2 ties the media plane to Cloudflare | Code against the S3 API; R2 by default, Garage supported (blueprint D25) |
 
 Next documents, in order: PostgreSQL schema, OpenAPI contract, player state machine, security threat model, then the epic and story breakdown.

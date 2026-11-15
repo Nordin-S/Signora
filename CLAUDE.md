@@ -33,7 +33,7 @@ Full planned layout: `docs/technical-blueprint.md` §5 (refines spec §21). Crea
 
 Add commands here as each component is scaffolded.
 
-**Dev dependencies** (repo root, Docker Engine + Compose v2): PostgreSQL 18, Garage (S3) and mock-oauth2-server, all on 127.0.0.1. Settings are in `.env.example`; the defaults work without a `.env`. If a local PostgreSQL already uses 5432, set `POSTGRES_PORT` in `.env` (and the port in `ConnectionStrings__Signora`).
+**Dev dependencies** (repo root, Docker Engine + Compose v2): PostgreSQL 18, Garage (S3) and mock-oauth2-server, all on 127.0.0.1. Settings are in `.env.example`; the defaults work without a `.env`. If a local PostgreSQL already uses 5432, set `POSTGRES_PORT` in `.env`.
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --wait   # start and wait until healthy (s3-init exits 0 after setting bucket CORS)
