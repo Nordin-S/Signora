@@ -26,6 +26,14 @@ public sealed class ProblemDetailsTests
             extensions: new Dictionary<string, object?> { ["code"] = "in_use" }));
     }
 
+    /// <summary>An unsafe request with valid antiforgery tokens: these tests are about the problem body.</summary>
+    private static HttpRequestMessage Unsafe(WebApplication app, HttpMethod method, string path, HttpContent? content = null)
+    {
+        var request = new HttpRequestMessage(method, $"{TestApi.AppHost}/api/v1{path}") { Content = content };
+        TestAuth.AddAntiforgery(request, app, TestApi.SignedInUser);
+        return request;
+    }
+
     private static async Task<JsonElement> ReadProblemAsync(HttpResponseMessage response, HttpStatusCode status, string code)
     {
         Assert.Equal(status, response.StatusCode);
@@ -57,7 +65,7 @@ public sealed class ProblemDetailsTests
         await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
         using var client = app.GetTestClient();
 
-        using var response = await client.PostAsync($"{TestApi.AppHost}/api/v1/validate", null, TestContext.Current.CancellationToken);
+        using var response = await client.SendAsync(Unsafe(app, HttpMethod.Post, "/validate"), TestContext.Current.CancellationToken);
 
         var body = await ReadProblemAsync(response, HttpStatusCode.BadRequest, "validation_failed");
         Assert.Equal("Name is required.", body.GetProperty("errors").GetProperty("name")[0].GetString());
@@ -72,7 +80,7 @@ public sealed class ProblemDetailsTests
         using var client = app.GetTestClient();
         using var content = new StringContent("{ not json", Encoding.UTF8, "application/json");
 
-        using var response = await client.PostAsync($"{TestApi.AppHost}/api/v1/things", content, TestContext.Current.CancellationToken);
+        using var response = await client.SendAsync(Unsafe(app, HttpMethod.Post, "/things", content), TestContext.Current.CancellationToken);
 
         await ReadProblemAsync(response, HttpStatusCode.BadRequest, "validation_failed");
     }
@@ -100,7 +108,7 @@ public sealed class ProblemDetailsTests
         await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
         using var client = app.GetTestClient();
 
-        using var response = await client.DeleteAsync($"{TestApi.AppHost}/api/v1/in-use", TestContext.Current.CancellationToken);
+        using var response = await client.SendAsync(Unsafe(app, HttpMethod.Delete, "/in-use"), TestContext.Current.CancellationToken);
 
         var body = await ReadProblemAsync(response, HttpStatusCode.Conflict, "in_use");
         Assert.Equal("Resource is in use", body.GetProperty("title").GetString());

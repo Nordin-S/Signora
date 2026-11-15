@@ -1,3 +1,6 @@
+using Signora.Api.Auth;
+using Signora.Core.Organizations;
+
 namespace Signora.Api.Hosting;
 
 /// <summary>
@@ -9,9 +12,14 @@ internal static class RouteGroups
     public const string AppPrefix = "/api/v1";
     public const string DevicePrefix = "/device/v1";
 
-    /// <summary>Management API, session auth.</summary>
+    /// <summary>
+    /// Management API, session auth. Every endpoint needs at least <see cref="Role.Viewer"/>; an
+    /// endpoint raises that with <see cref="RolePolicies.RequireMinimumRole"/>.
+    /// </summary>
     public static RouteGroupBuilder MapAppApi(this IEndpointRouteBuilder endpoints) =>
-        endpoints.MapGroup(AppPrefix).RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App);
+        endpoints.MapGroup(AppPrefix)
+            .RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App)
+            .RequireMinimumRole(Role.Viewer);
 
     /// <summary>Device API, device-token auth.</summary>
     public static RouteGroupBuilder MapDeviceApi(this IEndpointRouteBuilder endpoints) =>

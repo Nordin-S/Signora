@@ -14,6 +14,13 @@ internal static class CrossTenantEndpoints
 {
     public static readonly CrossTenantCase[] All =
     [
+        new("GET", "/api/v1/me", _ => "/api/v1/me", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Me>(ct);
+            Assert.Equal(world.A.OrganizationId, body?.Organization.Id);
+            Assert.Equal(world.A.UserId, body?.User.Id);
+        }),
         new("GET", "/api/v1/organization", _ => "/api/v1/organization", async (response, world, ct) =>
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -25,6 +32,8 @@ internal static class CrossTenantEndpoints
     public static CrossTenantCase Find(string name) => All.Single(c => c.Name == name);
 
     private sealed record IdOnly(Guid Id);
+
+    private sealed record Me(IdOnly User, IdOnly Organization);
 }
 
 /// <param name="Method">HTTP method.</param>

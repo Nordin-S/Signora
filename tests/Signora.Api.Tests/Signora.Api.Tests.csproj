@@ -2,6 +2,7 @@
   <Import Project="../Shared/Postgres.props" />
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Testcontainers" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../apps/api/Signora.Api/Signora.Api.csproj" />

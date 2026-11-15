@@ -83,6 +83,8 @@ npm run build          # typecheck + production build to dist/
 npx shadcn@4.23.0 add <component>   # add shadcn/ui components into src/components/ui (vendored; lint-exempt for fast-refresh rule)
 ```
 
+**Signing in locally** (dev stack, migrated database, API and `npm run dev`): open http://localhost:5173. On first start the API creates the organization "Signora Dev" with owner `owner@example.com` (`Bootstrap` in `apps/api/Signora.Api/appsettings.Development.json`). The mock IdP's login form takes any username (the subject) and the ID token's claims as JSON. Sign in as the owner with `{"email": "owner@example.com", "email_verified": true, "name": "Dev Owner"}`; any other email gets "no access". Tests drive the same mock in Testcontainers (`tests/Signora.Api.Tests/Auth/`).
+
 ## Architectural principles (do not violate)
 
 1. **Pull-based devices.** The Pi initiates every connection. No inbound ports, no port forwarding, no server-initiated connections to devices. Push channels (WebSocket/SSE) may only ever be an optimization, never required for correctness.

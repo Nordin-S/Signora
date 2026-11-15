@@ -71,21 +71,7 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
 
     private async Task<CrossTenantWorld.Tenant> SeedTenantAsync()
     {
-        var organization = new Organization { Name = "Tenant " + Guid.CreateVersion7().ToString()[..8] };
-        var owner = new AppUser { Email = $"{Guid.CreateVersion7()}@example.com" };
-        await using (var db = postgres.CreateContext())
-        {
-            db.AddRange(organization, owner);
-            await db.SaveChangesAsync(Ct);
-        }
-
-        var membership = new Membership { UserId = owner.Id, Role = Role.Owner };
-        await using (var db = postgres.CreateContext(organization.Id))
-        {
-            db.Memberships.Add(membership);
-            await db.SaveChangesAsync(Ct);
-        }
-
-        return new CrossTenantWorld.Tenant(organization.Id, owner.Id, membership.Id);
+        var seeded = await postgres.TenantAsync(Role.Owner);
+        return new CrossTenantWorld.Tenant(seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id);
     }
 }

@@ -21,3 +21,11 @@ public interface IAuditActorSource
 {
     AuditActor Current { get; }
 }
+
+/// <summary>The actor of work no person or device started: startup bootstrap, background jobs.</summary>
+public sealed class SystemAuditActorSource : IAuditActorSource
+{
+    public static readonly SystemAuditActorSource Instance = new();
+
+    public AuditActor Current { get; } = new(ActorType.System);
+}

@@ -292,12 +292,12 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | --- | --- | --- |
 | `Signora__Hosts__App` | `app.example.com` | api (RequireHost, cookie, CORS-free same origin) |
 | `Signora__Hosts__Device` | `device.example.com` | api |
-| `Signora__PublicAppUrl` | `https://app.example.com` | api (OIDC redirect, pairing screen hint is device-side) |
+| `Signora__PublicAppUrl` | `https://app.example.com` | api (OIDC `redirect_uri` and post-logout redirect; required, https outside Development) |
 | `Bootstrap__OrganizationName` | `Example AB` | api (first start only) |
 | `Bootstrap__OwnerEmail` | `owner@example.com` | api (first start only) |
 | `Oidc__Authority` | `https://auth.example.com/application/o/signora/` | api |
 | `Oidc__ClientId` | `signora-dashboard` | api |
-| `Oidc__ClientSecretFile` | `/run/secrets/oidc_client_secret` | api |
+| `Oidc__ClientSecretFile` | `/run/secrets/oidc_client_secret` | api (required outside Development; without it in Development the dashboard is a public client with PKCE only) |
 | `Storage__ServiceUrl` | `https://<account>.r2.cloudflarestorage.com` | api, worker |
 | `Storage__Bucket` | `signora-media` | api, worker |
 | `Storage__AccessKeyId` | — | api, worker |
@@ -314,6 +314,11 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | `Device__AccessTokenLifetimeMinutes` | `15` | api |
 | `Retention__HeartbeatDays` | `30` | worker |
 | `Retention__PlaybackMonths` | `13` | worker |
+
+**IdP client registration** (one confidential client for the dashboard, e.g. an Authentik OAuth2/OpenID provider):
+- Redirect URI `<PublicAppUrl>/auth/callback`. Post-logout redirect URI `<PublicAppUrl>/signed-out`.
+- Authorization code flow with PKCE (`S256`). Scopes `openid profile email`.
+- The ID token must carry `email` and `email_verified`, because the API does not call the userinfo endpoint. In Authentik, enable "Include claims in id_token". An email the IdP does not mark verified never binds a pre-created user (database-schema.md §2.1).
 
 The IdP client is a confidential client with the code flow + PKCE. Redirect URI `https://app.example.com/auth/callback`, post-logout URI `https://app.example.com/`, scopes `openid profile email`. `email_verified` must be true for email-based binding.
 
