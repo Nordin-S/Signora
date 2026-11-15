@@ -31,7 +31,8 @@ public sealed class RedactTests
         "https://acc.r2.cloudflarestorage.com/signora-media/ab/cd.mp4?X-Amz-Signature=deadbeef&X-Amz-Credential=key",
         "https://acc.r2.cloudflarestorage.com/signora-media/ab/cd.mp4?[redacted]")]
     [InlineData("https://user:pass@example.com:9000/path", "https://example.com:9000/path")]
-    [InlineData("https://example.com/path#token=abc", "https://example.com/path?[redacted]")]
+    [InlineData("https://example.com/path#token=abc", "https://example.com/path#[redacted]")]
+    [InlineData("https://example.com/p?sig=1#frag", "https://example.com/p?[redacted]#[redacted]")]
     [InlineData("https://example.com/path", "https://example.com/path")]
     [InlineData("not a url ?secret=1", "[redacted]")]
     [InlineData(null, "")]

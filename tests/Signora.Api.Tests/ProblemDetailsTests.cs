@@ -35,7 +35,7 @@ public sealed class ProblemDetailsTests
         Assert.Equal((int)status, body.GetProperty("status").GetInt32());
         Assert.Equal(code, body.GetProperty("code").GetString());
         Assert.Equal("https://signora.dev/errors/" + code, body.GetProperty("type").GetString());
-        Assert.False(string.IsNullOrEmpty(body.GetProperty("traceId").GetString()));
+        Assert.Matches("^[0-9a-f]{32}$", body.GetProperty("traceId").GetString());
         Assert.False(string.IsNullOrEmpty(body.GetProperty("title").GetString()));
         return body;
     }

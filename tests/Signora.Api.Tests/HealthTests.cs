@@ -22,6 +22,19 @@ public sealed class HealthTests
         Assert.Equal(HttpStatusCode.NotFound, publicPort.StatusCode);
     }
 
+    [Theory]
+    [InlineData("/healthz")]
+    [InlineData("/api/v1/anything")]
+    public async Task Nothing_else_is_served_on_the_health_port(string path)
+    {
+        await using var app = await TestApi.StartAsync();
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync($"{TestApi.AppHost}:8081{path}", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
     [Fact]
     public async Task Healthz_is_public_on_the_app_host_only()
     {

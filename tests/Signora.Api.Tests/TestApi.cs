@@ -30,12 +30,20 @@ internal static class TestApi
         builder.AddSignoraApi();
 
         var app = builder.Build();
-        app.Use(SimulateLocalPort);
-        app.UseSignoraApi();
-        map?.Invoke(app);
+        try
+        {
+            app.Use(SimulateLocalPort);
+            app.UseSignoraApi();
+            map?.Invoke(app);
 
-        await app.StartAsync(TestContext.Current.CancellationToken);
-        return app;
+            await app.StartAsync(TestContext.Current.CancellationToken);
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
     }
 
     /// <summary>

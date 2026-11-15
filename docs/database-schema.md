@@ -143,7 +143,7 @@ CREATE TABLE device_auth_challenge (
   consumed_at  timestamptz NULL
 );
 
--- Opaque 15-minute access tokens, stored as sha256(token).
+-- Opaque 15-minute access tokens, stored as sha256(token), hashed over the base64url string's ASCII bytes.
 CREATE TABLE device_access_token (
   token_hash       bytea PRIMARY KEY CHECK (length(token_hash) = 32),
   organization_id  uuid NOT NULL REFERENCES organization(id),

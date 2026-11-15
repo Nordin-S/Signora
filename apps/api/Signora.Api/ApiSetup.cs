@@ -7,7 +7,10 @@ namespace Signora.Api;
 /// <summary>Service registration and the middleware pipeline shared by every API host.</summary>
 internal static class ApiSetup
 {
-    /// <summary>Internal health port (api-spec §9). Never routed by the tunnel.</summary>
+    /// <summary>
+    /// Internal health port (api-spec §9). Never routed by the tunnel. Kestrel listens on it via
+    /// <c>Urls</c> in appsettings.json (8080 + 8081) or the launch profile in development (5080 + 8081).
+    /// </summary>
     public const int HealthPort = 8081;
 
     public static WebApplicationBuilder AddSignoraApi(this WebApplicationBuilder builder)
@@ -36,6 +39,17 @@ internal static class ApiSetup
         // Matched on the connection's local port, not the Host header, which clients control.
         app.UseHealthChecks("/health/live", HealthPort, new HealthCheckOptions { Predicate = _ => false });
         app.UseHealthChecks("/health/ready", HealthPort);
+        // Nothing else is served on the health port.
+        app.Use((context, next) =>
+        {
+            if (context.Connection.LocalPort != HealthPort)
+            {
+                return next(context);
+            }
+
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return Task.CompletedTask;
+        });
 
         app.MapGet("/healthz", () => "ok").RequireHost(hosts.App);
 

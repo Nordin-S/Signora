@@ -33,13 +33,13 @@ internal static class Problems
 
         if (!problem.Extensions.TryGetValue("code", out var value) || value is not string { Length: > 0 } code)
         {
-            code = problem is HttpValidationProblemDetails
-                ? "validation_failed"
-                : GenericCodes.GetValueOrDefault(status, "error");
+            code = GenericCodes.GetValueOrDefault(status, "error");
             problem.Extensions["code"] = code;
         }
 
         problem.Type = TypeBase + code;
-        problem.Extensions["traceId"] = Activity.Current?.Id ?? context.HttpContext.TraceIdentifier;
+        // The framework sets traceId to the full traceparent (00-<trace>-<span>-01). Use the bare
+        // 32-hex trace ID instead: it is what the JSON logs carry in their TraceId scope.
+        problem.Extensions["traceId"] = Activity.Current?.TraceId.ToHexString() ?? context.HttpContext.TraceIdentifier;
     }
 }

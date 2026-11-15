@@ -10,8 +10,9 @@ namespace Signora.Core.Logging;
 public static class Redact
 {
     /// <summary>
-    /// A token becomes the first 8 hex characters of its SHA-256 (<c>sha256:1a2b3c4d</c>). Access
-    /// tokens are stored SHA-256-hashed, so the fingerprint matches the start of the stored hash.
+    /// A token becomes the first 8 hex characters of the SHA-256 of its string, as sent in the
+    /// <c>Authorization</c> header (<c>sha256:1a2b3c4d</c>). Access tokens are stored hashed the
+    /// same way (sync-protocol.md §3), so the fingerprint matches the start of the stored hash.
     /// </summary>
     public static string Token(string? token)
     {
@@ -58,8 +59,9 @@ public static class Redact
     }
 
     /// <summary>
-    /// A URL keeps scheme, host, port and path; user info, query (where presigned signatures live)
-    /// and fragment are dropped. Anything that is not an absolute URL is masked completely.
+    /// A URL keeps scheme, host, port and path; user info is dropped, and query (where presigned
+    /// signatures live) and fragment become <c>?[redacted]</c> and <c>#[redacted]</c>. Anything that
+    /// is not an absolute URL is masked completely.
     /// </summary>
     public static string Url(string? url)
     {
@@ -73,8 +75,9 @@ public static class Redact
             return "[redacted]";
         }
 
-        var hidden = uri.Query.Length > 1 || uri.Fragment.Length > 1 ? "?[redacted]" : string.Empty;
+        var query = uri.Query.Length > 1 ? "?[redacted]" : string.Empty;
+        var fragment = uri.Fragment.Length > 1 ? "#[redacted]" : string.Empty;
         // Authority is host plus any non-default port, without user info.
-        return $"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath}{hidden}";
+        return $"{uri.Scheme}://{uri.Authority}{uri.AbsolutePath}{query}{fragment}";
     }
 }

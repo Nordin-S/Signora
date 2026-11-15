@@ -390,7 +390,7 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
   "status": 409,
   "code": "in_use",
   "detail": "Advertisement is used by 2 playlists.",
-  "traceId": "00-4bf9...-01",
+  "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
   "references": [ { "type": "playlist", "id": "0193..." } ]
 }
 ```
@@ -401,16 +401,16 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 | 401 | `unauthenticated` (mgmt) · `token_invalid`, `token_expired`, `unknown_key`, `challenge_invalid` (device) |
 | 403 | `forbidden` · `device_revoked`, `asset_not_allowed` (device) |
 | 404 | `not_found`, `pairing_code_invalid` · `deployment_not_assigned` (device) |
+| 405 | `method_not_allowed` |
 | 409 | `in_use`, `deploy_blocked`, `media_purged`, `device_has_credential`, `upload_incomplete` · `pairing_pending` (device) |
 | 410 | `pairing_expired` (device) |
-| 405 | `method_not_allowed` |
 | 412 / 428 | `precondition_failed` / `precondition_required` |
 | 413 | `payload_too_large` |
 | 429 | `rate_limited` (includes `Retry-After`) |
 | 500 | `internal_error` (no exception details in the response; the `traceId` finds the log entry) |
 | 503 | `unavailable` (includes `Retry-After`; devices back off, sync-protocol.md §2) |
 
-`type` is always `https://signora.dev/errors/<code>`. An endpoint sets a specific `code`. Otherwise the status picks the generic one: the first code in its row, or `validation_failed` for any 400 (including malformed JSON). `traceId` is the W3C trace ID, the same value the JSON logs carry in their `TraceId` scope.
+`type` is always `https://signora.dev/errors/<code>`. An endpoint sets a specific `code`. Otherwise the status picks the generic one: the first code in its row, so any 400 without a specific code (malformed JSON included) is `validation_failed`. `traceId` is the bare 32-hex W3C trace ID, the same value the JSON logs carry in their `TraceId` scope.
 
 ## 6. Audit actions
 
@@ -614,4 +614,4 @@ Content-Length: ≤ 10 MiB
 | `/health/live` | 8081 | Internal only | Process alive |
 | `/health/ready` | 8081 | Internal only | DB reachable, migrations applied, storage credentials valid |
 
-Port 8081 is never routed by the tunnel. The `/health/*` endpoints match on the connection's local port, not the `Host` header, so they cannot be reached through 8080. In local development the API listens on `5080` (app) and `8081` (health).
+Port 8081 is never routed by the tunnel. The `/health/*` endpoints match on the connection's local port, not the `Host` header, so they cannot be reached through 8080, and port 8081 serves nothing else. The API listens on both ports (`Urls` in `appsettings.json`). Until the readiness checks are registered (database with #6, storage with the media pipeline), `/health/ready` answers like `/health/live`. In local development the API listens on `5080` (app) and `8081` (health).
