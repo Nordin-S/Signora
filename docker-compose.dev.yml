@@ -1,0 +1,82 @@
+# Local development dependencies only. The apps run on the host (see CLAUDE.md → Commands).
+# Every port binds to 127.0.0.1. Settings and their defaults are documented in .env.example;
+# the defaults below match it, so `up` works without a .env file.
+name: signora-dev
+
+x-s3-credentials:
+  access-key: &s3-access-key ${S3_ACCESS_KEY_ID:-GK0a51b86f1a7e3af942524e45}
+  secret-key: &s3-secret-key ${S3_SECRET_ACCESS_KEY:-820b0f66e1b9f43e7bcd56b4c1f102df1a8646c3b0d3e329cf0bbe49fd96c5dd}
+  bucket: &s3-bucket ${S3_BUCKET:-signora-media}
+
+services:
+  postgres:
+    image: postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: signora
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql]   # PG 18 images keep PGDATA under /var/lib/postgresql/18/docker
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d signora"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Garage, not MinIO: see docs/infrastructure.md §6.1. Single-node mode creates the
+  # layout, the access key and the bucket on first start.
+  s3:
+    image: dxflrs/garage:v2.5.0@sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
+    environment:
+      GARAGE_RPC_SECRET: ${S3_RPC_SECRET:-4f353832081150d06eab5451e67db0170ddb347328a4597d0e962b01289625d1}
+      GARAGE_DEFAULT_ACCESS_KEY: *s3-access-key
+      GARAGE_DEFAULT_SECRET_KEY: *s3-secret-key
+      GARAGE_DEFAULT_BUCKET: *s3-bucket
+    ports: ["127.0.0.1:9000:3900"]
+    volumes:
+      - ./infrastructure/dev/garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+    healthcheck:
+      test: ["CMD", "/garage", "health"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot, idempotent: bucket CORS so the browser on the Vite origin can PUT to
+  # presigned URLs (docs/infrastructure.md §6).
+  s3-init:
+    image: amazon/aws-cli:2.40.3@sha256:33a16c53ea442e918b58df67301ad76a8fb57082c39f7e78753b898c3f3e87c2
+    environment:
+      AWS_ACCESS_KEY_ID: *s3-access-key
+      AWS_SECRET_ACCESS_KEY: *s3-secret-key
+      AWS_DEFAULT_REGION: auto
+      AWS_ENDPOINT_URL: http://s3:3900
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    command:
+      - s3api
+      - put-bucket-cors
+      - --bucket
+      - *s3-bucket
+      - --cors-configuration
+      - '{"CORSRules":[{"AllowedOrigins":["${WEB_ORIGIN:-http://localhost:5173}"],"AllowedMethods":["PUT"],"AllowedHeaders":["content-type"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3600}]}'
+    restart: "no"
+    depends_on:
+      s3: { condition: service_healthy }
+
+  oidc:
+    image: ghcr.io/navikt/mock-oauth2-server:6.1.5@sha256:d88e445d55c4ff6eed59b02d86adfece47d985233b1616fb712669b98328c8a2
+    ports: ["127.0.0.1:8090:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/isalive"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata: {}
+  garage-meta: {}
+  garage-data: {}

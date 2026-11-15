@@ -22,16 +22,25 @@ Guidance for Claude Code when working in this repository.
 | API contract | Generated OpenAPI, committed | `packages/contracts/openapi.json` |
 | Player agent | Python 3.13 (bundled), SQLite (WAL), systemd | `player/agent/` |
 | Player renderer | Python controller driving mpv on KMS/DRM (pending hardware spike) | `player/renderer/` |
-| Media storage | S3 API: Cloudflare R2 default, MinIO for full self-hosting | — |
+| Media storage | S3 API: Cloudflare R2 default; Garage in dev and for full self-hosting (D25) | `infrastructure/dev/` |
 | Ingress | Cloudflare Tunnel (`cloudflared`) | `infrastructure/cloudflare/` |
 | Auth | OIDC (e.g. Authentik), optional Cloudflare Access on the dashboard | — |
-| Local dev / deploy | Docker Compose | `docker-compose.yml` |
+| Local dev / deploy | Docker Compose | `docker-compose.dev.yml` (dev dependencies), `docker-compose.yml` (production) |
 
 Full planned layout: `docs/technical-blueprint.md` §5 (refines spec §21). Create directories only when there is code to put in them.
 
 ## Commands
 
 Add commands here as each component is scaffolded.
+
+**Dev dependencies** (repo root, Docker Engine + Compose v2): PostgreSQL 18, Garage (S3) and mock-oauth2-server, all on 127.0.0.1. Settings are in `.env.example`; the defaults work without a `.env`. If a local PostgreSQL already uses 5432, set `POSTGRES_PORT` in `.env` (and the port in `ConnectionStrings__Signora`).
+
+```bash
+docker compose -f docker-compose.dev.yml up -d --wait   # start and wait until healthy (s3-init exits 0 after setting bucket CORS)
+docker compose -f docker-compose.dev.yml ps -a          # status
+docker compose -f docker-compose.dev.yml down           # stop, keep data; add -v to wipe the database and bucket
+# PostgreSQL localhost:5432 (postgres/postgres, db signora) · S3 http://localhost:9000 (bucket signora-media, region auto) · OIDC issuer http://localhost:8090/default
+```
 
 **.NET** (repo root, .NET 10 SDK; `global.json` pins the 10.0.1xx SDK band (`latestPatch`, so CI and local use the same band) and opts `dotnet test` into Microsoft Testing Platform):
 
@@ -120,7 +129,7 @@ This is an MVP. Build only what Phase 1 (spec section 18) and the acceptance cri
 - Advanced permissions beyond the four roles (Owner, Administrator, Editor, Viewer).
 
 **General rules**
-- No speculative abstractions: no plugin systems, generic repositories over EF Core, provider interfaces with one implementation, or config options nobody has asked for. Exception: code media storage against the S3 API, because R2 and MinIO are both required.
+- No speculative abstractions: no plugin systems, generic repositories over EF Core, provider interfaces with one implementation, or config options nobody has asked for. Exception: code media storage against the S3 API, because R2 and a self-hosted store (Garage) are both required.
 - No microservices beyond the spec's processes (web, api, worker, agent, renderer). No message brokers, caches (Redis etc.) or extra infrastructure until a measured need appears.
 - No premature optimization. Targets are "hundreds of devices" and "dashboard API under 500 ms". Measure before optimizing.
 - Prefer the boring, built-in option (ASP.NET Core and .NET standard library, Python stdlib, systemd features) over a new dependency.
@@ -129,7 +138,7 @@ This is an MVP. Build only what Phase 1 (spec section 18) and the acceptance cri
 
 ## Open decisions
 
-Check spec section 23 before relying on any of these: renderer choice (mpv vs GStreamer, pending a one-week Pi 4/Pi 5 spike), 4K in MVP (default no), groups in MVP (default no), image provisioning (one generic signed image), proof-of-play retention (13 months), self-hosted media (S3 API, MinIO supported).
+Check spec section 23 before relying on any of these: renderer choice (mpv vs GStreamer, pending a one-week Pi 4/Pi 5 spike), 4K in MVP (default no), groups in MVP (default no), image provisioning (one generic signed image), proof-of-play retention (13 months), self-hosted media (S3 API; Garage, not MinIO, per D25).
 
 ## Frontend
 
