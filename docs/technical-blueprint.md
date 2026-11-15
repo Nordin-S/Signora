@@ -56,6 +56,7 @@ Processes: `api`, `worker`, `postgres`, `cloudflared` on the server; `signora-ag
 | Ed25519 verify (server) | BouncyCastle.Cryptography | Pure managed. Drop it if the .NET version in use ships native Ed25519 |
 | Media tools | ffmpeg/ffprobe, libvips (`vips`) | Installed in the worker image |
 | Frontend | React + TypeScript, Vite, Tailwind CSS, shadcn/ui, TanStack Query, React Router, dnd-kit | Mobile-first (D23). Typed client from OpenAPI via `openapi-typescript` + `openapi-fetch`. |
+| Backend tests | xUnit v3 on Microsoft Testing Platform (`dotnet test`), `WebApplicationFactory` for API tests | Testcontainers PostgreSQL arrives with the database baseline |
 | Frontend tests | Vitest + Testing Library; Playwright end-to-end with phone (360×780, touch) and desktop (1280×800) projects | Both projects run in CI |
 | Admin auth | OIDC authorization code + PKCE, server-side cookie session | Any OIDC provider; Authentik is the reference |
 | Player | Python 3.13 (bundled CPython), httpx, cryptography, pydantic, psutil, Pillow | Bundled interpreter decouples the player from the OS Python |
