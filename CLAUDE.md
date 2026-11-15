@@ -52,6 +52,7 @@ OWNER="Host=localhost;Port=5432;Database=signora;Username=signora_owner;Password
 dotnet ef database update --project packages/shared/Signora.Core --connection "$OWNER"   # apply migrations to the dev database
 dotnet ef migrations add <Name> --project packages/shared/Signora.Core --output-dir Data/Migrations
 dotnet ef migrations bundle --project packages/shared/Signora.Core -o artifacts/efbundle --force   # the migrate job; run: artifacts/efbundle --connection "$OWNER"
+git checkout packages/shared/Signora.Core/packages.lock.json   # the bundle re-restores Core for your RID and rewrites its lock file; never commit that
 ```
 
 Migrations always run as `signora_owner` (the first migration refuses any other role, because the grants to `signora_app` are `signora_owner`'s default privileges), and the apps always connect as `signora_app` (`/health/ready` is 503 until migrations are applied). Hand-written SQL in a migration (grants, expression indexes) goes through `migrationBuilder.Sql`. After adding a migration, check that the generated DDL still matches `docs/database-schema.md`. Database tests use Testcontainers (`tests/Signora.Core.Tests/Database/PostgresFixture.cs`) and need Docker.
