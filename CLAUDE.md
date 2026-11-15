@@ -39,7 +39,7 @@ Add commands here as each component is scaffolded.
 dotnet build                                      # whole Signora.slnx; warnings are errors
 dotnet test                                       # xUnit v3 test projects under tests/ (a test project is added with its first test)
 dotnet format --verify-no-changes                 # .editorconfig rules; run `dotnet format` to fix
-dotnet run --project apps/api/Signora.Api         # API on http://localhost:5080 (GET /healthz → ok)
+dotnet run --project apps/api/Signora.Api         # API on http://localhost:5080 (GET /healthz → ok); health on :8081 (/health/live, /health/ready)
 dotnet run --project apps/worker/Signora.Worker   # worker host; stops on Ctrl+C / SIGTERM
 ```
 

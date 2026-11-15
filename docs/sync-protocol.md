@@ -70,7 +70,7 @@ Rules:
 
 - Challenge: 32 random bytes, valid 60 s, single use (`consumed_at` is set atomically with `UPDATE … WHERE consumed_at IS NULL AND expires_at > now()`).
 - Signature input: `"signora-device-token-v1\n{challengeId}\n{nonce}\n{keyFingerprint}"` (UTF-8). The domain-separation prefix prevents the key from signing anything else usable.
-- Token: 32 random bytes, base64url. The server stores `sha256(token)` in `device_access_token` with `expires_at = now + 15 min` and updates `device_credential.last_used_at`.
+- Token: 32 random bytes, base64url. The server stores `sha256(token)` in `device_access_token`, hashing the base64url string's ASCII bytes exactly as sent in `Authorization: Bearer`, with `expires_at = now + 15 min` and updates `device_credential.last_used_at`.
 - The agent refreshes when 80 % of the lifetime has passed (12 min), or immediately on `401 token_expired | token_invalid`. It refreshes at most once per failed request, so a broken token cannot cause a loop.
 - Every authenticated request validates the token by hash lookup joined to an `active` credential. **Revocation is immediate** (decision D4).
 

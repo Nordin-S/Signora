@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../packages/shared/Signora.Core/Signora.Core.csproj" />
+  </ItemGroup>
+</Project>
