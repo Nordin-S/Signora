@@ -31,7 +31,19 @@ Full planned layout: `docs/technical-blueprint.md` §5 (refines spec §21). Crea
 
 ## Commands
 
-None yet. Add build, test, lint and run commands here as each component is scaffolded.
+Add commands here as each component is scaffolded.
+
+**Web** (`apps/web`, Node ≥ 22.12):
+
+```bash
+npm ci                 # install from lockfile
+npm run dev            # Vite dev server on :5173; proxies /api, /auth, /healthz to SIGNORA_API_URL (default http://localhost:5080)
+npm run lint           # oxlint, warnings fail
+npm run typecheck      # tsc -b
+npm test               # Vitest (jsdom); npm run test:watch while developing
+npm run build          # typecheck + production build to dist/
+npx shadcn@4.23.0 add <component>   # add shadcn/ui components into src/components/ui (vendored; lint-exempt for fast-refresh rule)
+```
 
 ## Architectural principles (do not violate)
 
