@@ -69,7 +69,7 @@ dotnet run --project apps/worker/Signora.Worker   # Hangfire server on the dev d
 
 Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`. Each project commits a `packages.lock.json`: run `dotnet restore` after changing packages (or after a rebase that touched them) and commit the lock files, because CI restores with `--locked-mode`.
 
-**CI** (`.github/workflows/ci.yml`): runs on PRs into and pushes to `dev` and `main`. The `.NET` job runs restore (locked), format check, Release build and tests. The `Web` job runs `npm ci`, lint, typecheck, tests and build. Run the same commands locally before pushing.
+**CI** (`.github/workflows/ci.yml`): runs on PRs into and pushes to `dev` and `main`. The `.NET` job runs restore (locked), format check, Release build and tests. The `Web` job runs `npm ci`, lint, typecheck, tests and build. The `End-to-end` job runs `npm run e2e` (both Playwright projects) and uploads traces and screenshots when it fails. Run the same commands locally before pushing.
 
 **Web** (`apps/web`, Node ≥ 26, the version CI tests):
 
@@ -81,9 +81,14 @@ npm run typecheck      # tsc -b
 npm test               # Vitest (jsdom); npm run test:watch while developing
 npm run build          # typecheck + production build to dist/
 npx shadcn@4.23.0 add <component>   # add shadcn/ui components into src/components/ui (vendored; lint-exempt for fast-refresh rule)
+npm run e2e            # Playwright, projects phone (360×780, touch) + desktop (1280×800); needs Docker and the .NET SDK
+npx playwright test --project phone --ui   # rerun without preparing again; `npm run e2e:prepare` resets the database (close the UI first: a reused API would not bootstrap again)
+npx playwright install chromium            # once, and after a Playwright upgrade
 ```
 
-**Signing in locally** (dev stack, migrated database, API and `npm run dev`): open http://localhost:5173. On first start the API creates the organization "Signora Dev" with owner `owner@example.com` (`Bootstrap` in `apps/api/Signora.Api/appsettings.Development.json`). The mock IdP's login form takes any username (the subject) and the ID token's claims as JSON. Sign in as the owner with `{"email": "owner@example.com", "email_verified": true, "name": "Dev Owner"}`; any other email gets "no access". Tests drive the same mock in Testcontainers (`tests/Signora.Api.Tests/Auth/`).
+`npm run e2e` starts the dev dependencies, recreates the `signora_e2e` database (migrated as `signora_owner`), then Playwright starts the API on :5180 (Development, bootstrap owner `owner@example.com`) and the SPA build with `vite preview` on :4173. These ports differ from `dotnet run` and `npm run dev`, so a running dev setup is left alone. E2e tests sign in through the mock IdP with `signInAtIdp` (`apps/web/e2e/support.ts`) and call `expectNoHorizontalScroll` on every page they visit. Locators must target what is visible at the project's width (the bottom bar on phones, the sidebar on desktop).
+
+**Signing in locally** (dev stack, migrated database, API and `npm run dev`): open http://localhost:5173. On first start the API creates the organization "Signora Dev" with owner `owner@example.com` (`Bootstrap` in `apps/api/Signora.Api/appsettings.Development.json`). The mock IdP's login form takes a username (the subject) and the ID token's claims as JSON. The first login binds the owner to that username, so keep using the same one (for example `owner`). Sign in as the owner with `{"email": "owner@example.com", "email_verified": true, "name": "Dev Owner"}`; any other email gets "no access". Tests drive the same mock in Testcontainers (`tests/Signora.Api.Tests/Auth/`).
 
 ## Architectural principles (do not violate)
 

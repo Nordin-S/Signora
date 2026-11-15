@@ -26,7 +26,8 @@ public sealed record LoginResult(AppUser? User, Membership? Membership, bool Bou
 /// Binds an OIDC login to a user (database-schema.md §2.1): by (issuer, subject); else an unbound
 /// user with the same verified email is bound; otherwise the login is denied. Runs before the
 /// request has a tenant, and finds the membership across organizations, hence CrossTenant. Only
-/// an accepted login changes the user; the caller saves (together with its audit entry).
+/// an accepted login changes the user. A binding is left to the caller's save; a bound user's
+/// last login is written at once. The caller runs both in one transaction with its audit entry.
 /// </summary>
 public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
 {
@@ -73,17 +74,24 @@ public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
             return Denied(LoginDenial.NoMembership);
         }
 
-        // Bound only now: a denied login (disabled, no membership) must not claim the user.
+        var now = time.GetUtcNow();
+        var displayName = string.IsNullOrWhiteSpace(identity.DisplayName) ? null : identity.DisplayName;
         if (bind)
         {
+            // Bound only now: a denied login (disabled, no membership) must not claim the user.
+            // Saved with the caller's audit entry; the row version stops a concurrent binding.
             user.OidcIssuer = identity.Issuer;
             user.OidcSubject = identity.Subject;
+            user.LastLoginAt = now;
+            user.DisplayName = displayName ?? user.DisplayName;
         }
-
-        user.LastLoginAt = time.GetUtcNow();
-        if (!string.IsNullOrWhiteSpace(identity.DisplayName))
+        else
         {
-            user.DisplayName = identity.DisplayName;
+            // Bookkeeping only, so without the row version check: concurrent logins of one
+            // user (two tabs, phone and laptop) must not fail each other.
+            await db.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(
+                s => s.SetProperty(u => u.LastLoginAt, now).SetProperty(u => u.DisplayName, u => displayName ?? u.DisplayName),
+                ct);
         }
 
         return new LoginResult(user, membership, bind, null);

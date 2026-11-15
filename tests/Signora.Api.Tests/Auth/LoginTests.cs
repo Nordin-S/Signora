@@ -117,6 +117,49 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
     }
 
     [Fact]
+    public async Task Concurrent_logins_of_one_user_all_succeed()
+    {
+        var tenant = await postgres.TenantAsync();
+        var subject = Subject();
+        await using var app = await StartAsync();
+        using (var first = new Browser(app))
+        {
+            using var bound = await first.LoginAsync(subject, new { email = tenant.User.Email, email_verified = true });
+            Assert.Equal("/", bound.Headers.Location?.ToString());
+        }
+
+        // Two tabs, or a phone and a laptop: both update last_login_at at once.
+        var browsers = Enumerable.Range(0, 6).Select(_ => new Browser(app)).ToList();
+        var logins = await Task.WhenAll(browsers.Select(b => b.LoginAsync(subject, new { email = tenant.User.Email, email_verified = true })));
+
+        Assert.All(logins, login => Assert.Equal("/", login.Headers.Location?.ToString()));
+        foreach (var disposable in logins.Cast<IDisposable>().Concat(browsers))
+        {
+            disposable.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_first_logins_of_an_unbound_user_all_succeed()
+    {
+        var tenant = await postgres.TenantAsync();
+        var subject = Subject();
+        await using var app = await StartAsync();
+
+        var browsers = Enumerable.Range(0, 4).Select(_ => new Browser(app)).ToList();
+        var logins = await Task.WhenAll(browsers.Select(b => b.LoginAsync(subject, new { email = tenant.User.Email, email_verified = true })));
+
+        Assert.All(logins, login => Assert.Equal("/", login.Headers.Location?.ToString()));
+        await using var db = postgres.CreateContext(tenant.Organization.Id);
+        Assert.Equal(subject, (await db.Users.SingleAsync(u => u.Id == tenant.User.Id, Ct)).OidcSubject);
+        Assert.Equal(4, await db.AuditLog.CountAsync(a => a.Action == "auth.login" && a.ActorUserId == tenant.User.Id, Ct));
+        foreach (var disposable in logins.Cast<IDisposable>().Concat(browsers))
+        {
+            disposable.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task A_denied_login_does_not_bind_the_user()
     {
         // Pre-created, but without a membership.
@@ -231,6 +274,7 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
         Assert.StartsWith(idp.Issuer + "/endsession?", location, StringComparison.Ordinal);
         Assert.Contains("post_logout_redirect_uri=" + Uri.EscapeDataString(TestApi.PublicAppUrl + "/signed-out"), location, StringComparison.Ordinal);
         Assert.Contains("client_id=signora-tests", location, StringComparison.Ordinal);
+        Assert.DoesNotContain("state=", location, StringComparison.Ordinal);
         Assert.Null(browser.Cookie(AuthSetup.SessionCookie));
         using var me = await browser.GetAsync("/api/v1/me");
         Assert.Equal(HttpStatusCode.Unauthorized, me.StatusCode);
