@@ -198,7 +198,7 @@ Each Raspberry Pi must have its own unique identity.
 The device lifecycle should be:
 
 1. A generic player image with no secrets boots, and the agent generates an Ed25519 key pair. The private key never leaves the device.
-2. The agent calls the unauthenticated pairing endpoint and receives a short pairing code (8 characters, 15-minute expiry), which the TV displays full-screen.
+2. The agent calls the unauthenticated pairing endpoint and receives a short pairing code (8 characters, 15-minute expiry). The TV displays it full-screen alongside a QR code that opens the claim page with the code pre-filled, so an installer at the screen can claim it from a phone without typing.
 3. An administrator enters the code in ScreenPilot Cloud and gives the device a name, location and organization.
 4. The backend binds the device's public key to the new device record.
 5. The agent obtains short-lived access tokens (15 minutes) by signing a server challenge with its private key, and sends them with every API request.
@@ -973,6 +973,40 @@ The deployment page should display:
 - Devices failed.
 - Current active deployment per device.
 
+### **15.7 Responsive, mobile-first UI**
+
+The dashboard is built **mobile-first**: styles start at phone width and enhance upward. It must be **fully usable on both phones and desktop**. No feature is desktop-only, but each task has a primary form factor.
+
+Primary on phone. These must be fast and comfortable one-handed at 360 px:
+
+- Claim a device from the TV's pairing screen (scan the QR code or type the code).
+- Check device status, health and what is playing.
+- Reboot, request logs, or revoke a device.
+- See dashboard alerts and failed syncs.
+- Deploy an existing campaign to selected devices.
+- Upload a photo or video from the camera roll.
+
+Primary on desktop. These must still work on a phone, but are optimized for a large screen:
+
+- Playlist editing with drag-and-drop ordering.
+- Bulk device selection and bulk changes.
+- Large media uploads and library management.
+- Audit log and deployment history.
+
+UI rules:
+
+| Rule | Requirement |
+| --- | --- |
+| Widths | Works from 360 px to 2560 px with no horizontal page scroll; tested at 360, 768, 1280 and 1920 px |
+| Navigation | Bottom tab bar or drawer on small screens, sidebar from `lg` up |
+| Tables | Become card lists below `md`; sorting and filters stay available |
+| Touch | Touch targets at least 44×44 px; no hover-only actions or information |
+| Drag-and-drop | Works with touch, mouse and keyboard; "move up/down" fallback controls |
+| Input | Correct mobile keyboards (`inputmode`, `autocomplete`); the pairing code field accepts lowercase, dashes and spaces |
+| Media | Previews and thumbnails sized for the viewport; uploads show progress and survive screen lock where the browser allows |
+| Performance | Usable on a mid-range phone over 4G: initial route JS under 200 KB gzipped; lists paginated |
+| Accessibility | WCAG 2.2 AA contrast and focus visibility; all actions reachable by keyboard |
+
 ## **16. Non-functional requirements**
 
 These requirements are important for ensuring the product is reliable in production.
@@ -985,6 +1019,7 @@ These requirements are important for ensuring the product is reliable in product
 | Authorization | Role-based access control |
 | Tenant isolation | No cross-organization data access |
 | Performance | Dashboard API responses generally under 500 ms |
+| Usability | Mobile-first responsive dashboard, fully usable on phone and desktop (15.7) |
 | Scalability | Support hundreds of devices initially |
 | Reliability | Automatic player restart on crash |
 | Storage | Media integrity verification |
@@ -1132,8 +1167,8 @@ The MVP should not be considered complete until these scenarios work.
 #### **Device onboarding**
 
 - [ ] Administrator creates a device.
-- [ ] Device shows a pairing code on its screen.
-- [ ] Administrator claims the device with that code.
+- [ ] Device shows a pairing code and a QR code on its screen.
+- [ ] Administrator claims the device with that code, by typing it or by scanning the QR code on a phone.
 - [ ] Device appears online in the dashboard.
 - [ ] Administrator can revoke the device.
 - [ ] Revoked device can no longer synchronize once its current token expires (at most 15 minutes).
@@ -1181,6 +1216,12 @@ The MVP should not be considered complete until these scenarios work.
 
 - A new player release installs remotely without a site visit.
 - A release that fails its post-start health check rolls back automatically.
+
+#### **Responsive UI**
+
+- [ ] Every phone-primary task in 15.7 completes at 360 px width on a touch device.
+- [ ] Every desktop-primary task in 15.7 is possible at 360 px width.
+- [ ] No page scrolls horizontally at 360 px.
 
 #### **Security**
 

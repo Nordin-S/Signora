@@ -117,6 +117,8 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 // 409 device_has_credential  (deviceId already has an active credential)
 ```
 
+**Claim page (SPA route `/devices/claim`)**: reads `#code=` from the URL fragment, pre-fills the form, and removes the fragment with `history.replaceState`. If the user is not logged in, the SPA stores the code in `sessionStorage` before redirecting to `/auth/login?returnUrl=/devices/claim` and restores it afterwards. The code never travels in a query string, so it never reaches server, proxy or Cloudflare logs.
+
 Claiming creates the `device_credential` (status `active`) from the pairing's public key, sets `device.activated_at` (first time) and clears `revoked_at`. It also deletes the other open pairings for the same fingerprint. Claim attempts are rate-limited per user (§7).
 
 **Device detail**
@@ -453,7 +455,8 @@ All device payloads are versioned with the `/device/v1` prefix. Every request se
                   "playerVersion": "1.0.0", "hostname": "signora-3f9a1c" }
 }
 // 201
-{ "pairingId": "0193...", "code": "7KQ3M9XD", "displayCode": "7KQ3-M9XD", "expiresAt": "...", "pollIntervalSeconds": 5 }
+{ "pairingId": "0193...", "code": "7KQ3M9XD", "displayCode": "7KQ3-M9XD", "expiresAt": "...", "pollIntervalSeconds": 5,
+  "claimUrl": "https://app.example.com/devices/claim#code=7KQ3M9XD" }   // QR target (D24); fragment never reaches servers
 // 409 device_has_credential   key already bound: call /token instead
 // 429 rate_limited
 
