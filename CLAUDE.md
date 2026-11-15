@@ -43,7 +43,9 @@ dotnet run --project apps/api/Signora.Api         # API on http://localhost:5080
 dotnet run --project apps/worker/Signora.Worker   # worker host; stops on Ctrl+C / SIGTERM
 ```
 
-Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`.
+Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`. Each project commits a `packages.lock.json`: run `dotnet restore` after changing packages (or after a rebase that touched them) and commit the lock files, because CI restores with `--locked-mode`.
+
+**CI** (`.github/workflows/ci.yml`): runs on PRs into and pushes to `dev` and `main`. The `.NET` job runs restore (locked), format check, Release build and tests. The `Web` job runs `npm ci`, lint, typecheck, tests and build. Run the same commands locally before pushing.
 
 **Web** (`apps/web`, Node ≥ 22.12):
 
