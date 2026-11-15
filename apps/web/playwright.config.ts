@@ -17,22 +17,18 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
   projects: [
-    // Binds the bootstrap owner once, so parallel first logins do not race for the binding.
-    { name: 'setup', testMatch: /setup\.ts/ },
     {
       name: 'phone',
-      dependencies: ['setup'],
       use: { ...devices['Pixel 7'], viewport: { width: 360, height: 780 } },
     },
     {
       name: 'desktop',
-      dependencies: ['setup'],
       use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
     },
   ],
   webServer: [
     {
-      command: 'dotnet run --project ../api/Signora.Api --no-launch-profile',
+      command: 'dotnet run --project ../api/Signora.Api --no-launch-profile --no-restore',
       url: `${apiUrl}/healthz`,
       timeout: 180_000,
       reuseExistingServer: !process.env.CI,

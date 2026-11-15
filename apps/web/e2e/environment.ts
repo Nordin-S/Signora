@@ -17,8 +17,11 @@ export const database = 'signora_e2e'
 /** Same lookup as docker compose: the environment, then the repository's .env, then 5432. */
 export const postgresPort = process.env.POSTGRES_PORT ?? dotEnv('POSTGRES_PORT') ?? '5432'
 
+/** The dev passwords the database roles were created with (infrastructure/dev/secrets/). */
 export function connectionString(user: 'signora_app' | 'signora_owner') {
-  return `Host=localhost;Port=${postgresPort};Database=${database};Username=${user};Password=${user}_dev`
+  const secret = user === 'signora_app' ? 'postgres_app_password' : 'postgres_owner_password'
+  const password = readFileSync(`${repositoryRoot}/infrastructure/dev/secrets/${secret}`, 'utf8').trim()
+  return `Host=localhost;Port=${postgresPort};Database=${database};Username=${user};Password=${password}`
 }
 
 /** The organization and owner the API bootstraps; the owner binds to `subject` on first login. */
@@ -29,7 +32,8 @@ function dotEnv(key: string) {
     const line = readFileSync(`${repositoryRoot}/.env`, 'utf8')
       .split('\n')
       .find((l) => l.startsWith(`${key}=`))
-    return line?.slice(key.length + 1).trim() || undefined
+    // Values may be quoted, as docker compose allows.
+    return line?.slice(key.length + 1).trim().replace(/^(["'])(.*)\1$/, '$2') || undefined
   } catch {
     return undefined
   }

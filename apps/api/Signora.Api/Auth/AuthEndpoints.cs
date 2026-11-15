@@ -40,7 +40,8 @@ internal static partial class AuthEndpoints
         await http.SignOutAsync(AuthSetup.SessionScheme);
         try
         {
-            await http.SignOutAsync(AuthSetup.OidcScheme, new AuthenticationProperties { RedirectUri = AuthSetup.SignedOutPath });
+            // The OIDC events build the redirect (AuthSetup): to the IdP, or straight to /signed-out.
+            await http.SignOutAsync(AuthSetup.OidcScheme);
             return TypedResults.Empty;
         }
         catch (Exception e) when (e is not OperationCanceledException)

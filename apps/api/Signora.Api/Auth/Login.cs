@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.EntityFrameworkCore;
 using Signora.Core.Audit;
 using Signora.Core.CrossTenant;
 using Signora.Core.Data;
@@ -29,10 +30,20 @@ internal static class Login
         var ct = context.HttpContext.RequestAborted;
         var db = services.GetRequiredService<SignoraDbContext>();
         var audit = services.GetRequiredService<AuditTrail>();
-        var result = await services.GetRequiredService<LoginBinding>().BindAsync(identity, ct);
+        var binding = services.GetRequiredService<LoginBinding>();
 
-        if (result is { User: { } user, Membership: { } membership })
+        // The login's writes (binding or last_login_at) commit with its audit entry, or not at all.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        for (var attempt = 1; ; attempt++)
         {
+            var result = await binding.BindAsync(identity, ct);
+            if (result is not { User: { } user, Membership: { } membership })
+            {
+                await DenyAsync(context, db, audit, identity, result.Denial, ct);
+                await transaction.CommitAsync(ct);
+                return;
+            }
+
             // The entry belongs to the organization signed in to, and its actor is the user.
             services.GetRequiredService<TenantContext>().Set(membership.OrganizationId, user.IsPlatformAdmin);
             context.Principal = Session.CreatePrincipal(user.Id, membership.OrganizationId);
@@ -40,15 +51,29 @@ internal static class Login
             audit.Record("auth.login", "app_user", user.Id, result.Bound
                 ? new Dictionary<string, object?> { ["bound"] = true, ["issuer"] = identity.Issuer }
                 : null);
-            await db.SaveChangesAsync(ct);
-            return;
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+                return;
+            }
+            catch (DbUpdateConcurrencyException) when (result.Bound && attempt == 1)
+            {
+                // A concurrent first login (another tab or device) bound this user first. EF rolled
+                // back to its savepoint; the next attempt finds the user by subject.
+                db.ChangeTracker.Clear();
+            }
         }
+    }
 
+    private static async Task DenyAsync(
+        TokenValidatedContext context, SignoraDbContext db, AuditTrail audit, OidcIdentity identity, LoginDenial? denial, CancellationToken ct)
+    {
         // Nothing but the audit entry is saved. No tenant: a platform-level entry (database-schema.md §3).
         db.ChangeTracker.Clear();
         audit.Record("auth.login_denied", details: new Dictionary<string, object?>
         {
-            ["reason"] = result.Denial,
+            ["reason"] = denial,
             ["issuer"] = identity.Issuer,
             ["subject"] = identity.Subject,
             ["email"] = identity.Email,

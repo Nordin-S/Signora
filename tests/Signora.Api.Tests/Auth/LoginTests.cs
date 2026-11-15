@@ -140,6 +140,26 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
     }
 
     [Fact]
+    public async Task Concurrent_first_logins_of_an_unbound_user_all_succeed()
+    {
+        var tenant = await postgres.TenantAsync();
+        var subject = Subject();
+        await using var app = await StartAsync();
+
+        var browsers = Enumerable.Range(0, 4).Select(_ => new Browser(app)).ToList();
+        var logins = await Task.WhenAll(browsers.Select(b => b.LoginAsync(subject, new { email = tenant.User.Email, email_verified = true })));
+
+        Assert.All(logins, login => Assert.Equal("/", login.Headers.Location?.ToString()));
+        await using var db = postgres.CreateContext(tenant.Organization.Id);
+        Assert.Equal(subject, (await db.Users.SingleAsync(u => u.Id == tenant.User.Id, Ct)).OidcSubject);
+        Assert.Equal(4, await db.AuditLog.CountAsync(a => a.Action == "auth.login" && a.ActorUserId == tenant.User.Id, Ct));
+        foreach (var disposable in logins.Cast<IDisposable>().Concat(browsers))
+        {
+            disposable.Dispose();
+        }
+    }
+
+    [Fact]
     public async Task A_denied_login_does_not_bind_the_user()
     {
         // Pre-created, but without a membership.

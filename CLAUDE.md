@@ -82,11 +82,11 @@ npm test               # Vitest (jsdom); npm run test:watch while developing
 npm run build          # typecheck + production build to dist/
 npx shadcn@4.23.0 add <component>   # add shadcn/ui components into src/components/ui (vendored; lint-exempt for fast-refresh rule)
 npm run e2e            # Playwright, projects phone (360×780, touch) + desktop (1280×800); needs Docker and the .NET SDK
-npx playwright test --project phone --ui   # rerun without preparing again; `npm run e2e:prepare` resets the database
+npx playwright test --project phone --ui   # rerun without preparing again; `npm run e2e:prepare` resets the database (close the UI first: a reused API would not bootstrap again)
 npx playwright install chromium            # once, and after a Playwright upgrade
 ```
 
-`npm run e2e` starts the dev dependencies, recreates the `signora_e2e` database (migrated as `signora_owner`), then Playwright starts the API on :5180 (Development, bootstrap owner `owner@example.com`) and the SPA build with `vite preview` on :4173. These ports differ from `dotnet run` and `npm run dev`, so a running dev setup is left alone. The setup project binds the owner once; e2e tests sign in through the mock IdP with `signInAtIdp` (`apps/web/e2e/support.ts`) and call `expectNoHorizontalScroll` on every page they visit. Locators must target what is visible at the project's width (the bottom bar on phones, the sidebar on desktop).
+`npm run e2e` starts the dev dependencies, recreates the `signora_e2e` database (migrated as `signora_owner`), then Playwright starts the API on :5180 (Development, bootstrap owner `owner@example.com`) and the SPA build with `vite preview` on :4173. These ports differ from `dotnet run` and `npm run dev`, so a running dev setup is left alone. E2e tests sign in through the mock IdP with `signInAtIdp` (`apps/web/e2e/support.ts`) and call `expectNoHorizontalScroll` on every page they visit. Locators must target what is visible at the project's width (the bottom bar on phones, the sidebar on desktop).
 
 **Signing in locally** (dev stack, migrated database, API and `npm run dev`): open http://localhost:5173. On first start the API creates the organization "Signora Dev" with owner `owner@example.com` (`Bootstrap` in `apps/api/Signora.Api/appsettings.Development.json`). The mock IdP's login form takes a username (the subject) and the ID token's claims as JSON. The first login binds the owner to that username, so keep using the same one (for example `owner`). Sign in as the owner with `{"email": "owner@example.com", "email_verified": true, "name": "Dev Owner"}`; any other email gets "no access". Tests drive the same mock in Testcontainers (`tests/Signora.Api.Tests/Auth/`).
 
