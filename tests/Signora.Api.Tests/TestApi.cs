@@ -14,6 +14,9 @@ internal static class TestApi
     public const string AppHost = "http://app.example.com";
     public const string DeviceHost = "http://device.example.com";
 
+    /// <summary>Nothing listens on port 1, so the database is "down" and fails fast.</summary>
+    public const string UnreachableDatabase = "Host=127.0.0.1;Port=1;Database=signora;Username=signora_app;Timeout=1";
+
     public static async Task<WebApplication> StartAsync(
         Action<WebApplication>? map = null,
         string environment = "Production",
@@ -21,6 +24,7 @@ internal static class TestApi
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
         builder.WebHost.UseTestServer();
+        builder.Configuration["ConnectionStrings:Signora"] = UnreachableDatabase;
         if (configureHosts)
         {
             builder.Configuration["Signora:Hosts:App"] = "app.example.com";

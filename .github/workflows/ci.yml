@@ -42,7 +42,7 @@ jobs:
       - name: Build
         run: dotnet build --no-restore --configuration Release
 
-      # Database tests (Testcontainers, arriving with #6) will use the runner's Docker daemon.
+      # Database tests start PostgreSQL with Testcontainers on the runner's Docker daemon.
       - name: Test
         run: dotnet test --no-build --configuration Release
 

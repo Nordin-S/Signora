@@ -1,5 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Configuration" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../packages/shared/Signora.Core/Signora.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The production init script, run by the test container exactly as in Docker Compose. -->
+    <None Include="../../infrastructure/database/init/01-roles.sh" Link="Database/01-roles.sh" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

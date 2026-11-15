@@ -614,4 +614,4 @@ Content-Length: ≤ 10 MiB
 | `/health/live` | 8081 | Internal only | Process alive |
 | `/health/ready` | 8081 | Internal only | DB reachable, migrations applied, storage credentials valid |
 
-Port 8081 is never routed by the tunnel. The `/health/*` endpoints match on the connection's local port, not the `Host` header, so they cannot be reached through 8080, and port 8081 serves nothing else. The API listens on both ports (`Urls` in `appsettings.json`). Until the readiness checks are registered (database with #6, storage with the media pipeline), `/health/ready` answers like `/health/live`. In local development the API listens on `5080` (app) and `8081` (health).
+Port 8081 is never routed by the tunnel. The `/health/*` endpoints match on the connection's local port, not the `Host` header, so they cannot be reached through 8080, and port 8081 serves nothing else. The API listens on both ports (`Urls` in `appsettings.json`). The database check reports unhealthy if PostgreSQL is unreachable or a migration has not been applied. The storage check arrives with the media pipeline. In local development the API listens on `5080` (app) and `8081` (health).
