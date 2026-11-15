@@ -1,0 +1,506 @@
+# Signora Player Specification v1.0
+
+The software on each Raspberry Pi: the OS image, partitions, services, the agent, the renderer, and self-update. The wire protocol is in [sync-protocol.md](sync-protocol.md).
+
+## 1. Hardware baseline
+
+| Item | Requirement |
+| --- | --- |
+| Board | Raspberry Pi 4 Model B or Raspberry Pi 5, ≥ 2 GB RAM |
+| Storage | ≥ 32 GB high-endurance microSD (A2), or NVMe on Pi 5 |
+| Power | Official PSU. Under-voltage is reported (`throttledFlags`) and shows as an alert. |
+| Output | HDMI port 0 (`HDMI-A-1`). Dual-screen is out of scope. |
+| Network | Ethernet preferred. Wi-Fi supported via a boot-partition file. |
+| Cooling | Passive case or fan. Pi 5 needs active cooling for 24/7 video. |
+
+Codec reality: Pi 4 decodes H.264 in hardware and also has HEVC hardware decode. Pi 5 has no H.264 hardware decoder and decodes it on the CPU, which is fine at 1080p30; HEVC is its only hardware-decoded codec. The MVP rendition is H.264 1080p30 for both boards. The spike (§11) must confirm Pi 5 CPU headroom and Pi 4 handling of portrait 1080×1920 H.264.
+
+## 2. Image
+
+### 2.1 Build
+
+- Built with **pi-gen**, using a custom stage in `player/image/`, from the current Raspberry Pi OS Lite 64-bit release. `rpi-image-gen` is the alternative to evaluate once it fits.
+- Built in CI on a native arm64 runner. The output is one image `signora-player-<imageVersion>-arm64.img.xz` plus its SHA-256, **signed** with the release key.
+- The image contains **no per-device secrets and no identity**. Anyone may flash it.
+
+Packages added: `mpv`, `ffmpeg` libs (pulled by mpv), `fonts-dejavu-core`, `zstd`, `chrony` or `systemd-timesyncd` (whichever the base ships), `policykit-1`/`polkitd`, `ca-certificates`. Removed or disabled: desktop, `getty@tty1`, `userconfig`/first-boot wizard, Bluetooth, `avahi-daemon`, swap file (`dphys-swapfile`), `apt-daily*` timers. OS updates arrive by re-imaging in the MVP (§12).
+
+### 2.2 Partitions
+
+| # | Label | FS | Size | Mount | Mode |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `bootfs` | FAT32 | 512 MB | `/boot/firmware` | read-only after first boot (`ro` in fstab) |
+| 2 | `rootfs` | ext4 | 6 GB | `/` | read-only lower layer under overlayfs (RAM upper) |
+| 3 | `SIGNORA_DATA` | ext4 | rest of the card | `/var/lib/signora` | read-write, `noatime,commit=30` |
+
+First boot (`signora-firstboot.service`, runs once, before overlay is enabled):
+1. Create partition 3 in the remaining space (instead of expanding root), then `mkfs.ext4 -L SIGNORA_DATA -m 1`.
+2. Create the directory skeleton (§4), copy the bootstrap release from `/usr/lib/signora/bootstrap-release/` to `releases/<version>/`, and create the `current` symlink.
+3. Import network config from `/boot/firmware/signora/` (§2.4).
+4. Set hostname `signora-<last 6 hex of CPU serial>`.
+5. Enable overlay root (`raspi-config nonint do_overlayfs 0`, then the boot partition read-only) and reboot.
+
+### 2.3 Persistent paths on a read-only root
+
+The overlay upper layer is RAM, so anything that must survive reboot is bind-mounted from the data partition through `fstab` `bind` entries:
+
+| System path | Backing path | Why |
+| --- | --- | --- |
+| `/var/log/journal` | `/var/lib/signora/system/journal` | Persistent journald (capped) |
+| `/var/lib/systemd/timesync` | `/var/lib/signora/system/timesync` | Clock file. Keeps the boot clock near-correct without an RTC, so TLS works before NTP syncs. |
+| `/etc/NetworkManager/system-connections` | `/var/lib/signora/system/nm-connections` | Wi-Fi profiles |
+| `/var/lib/NetworkManager` | `/var/lib/signora/system/nm-state` | Leases |
+
+journald: `Storage=persistent`, `SystemMaxUse=256M`, `SyncIntervalSec=5m`, `RateLimitBurst=2000`.
+
+### 2.4 Boot partition configuration
+
+`/boot/firmware/signora/` is editable from any PC before first boot:
+
+```toml
+# /boot/firmware/signora/signora.toml
+api_base_url = "https://device.example.com"
+dashboard_hint = "app.example.com"     # shown on the pairing screen
+# allow_insecure_http = false          # dev images only
+```
+
+```
+/boot/firmware/signora/wifi.nmconnection   optional NetworkManager keyfile; imported at first boot, then deleted
+```
+
+### 2.5 Boot and display settings
+
+`cmdline.txt` additions: `quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0 video=HDMI-A-1:1920x1080@60D`. The `D` forces the connector on, so the Pi outputs even if the TV was off at boot.
+
+`config.txt`: `disable_splash=1`, `dtoverlay=vc4-kms-v3d`, `hdmi_enable_4kp60=0`, and `max_framebuffers=1` (Pi 4).
+
+`/etc/systemd/system.conf.d/watchdog.conf`: `RuntimeWatchdogSec=15`, `RebootWatchdogSec=2min`. This enables the SoC hardware watchdog, so a kernel or system hang reboots the Pi.
+
+SSH is disabled in production images. Development images (`IMAGE_FLAVOR=dev`) enable SSH with key-only auth, set `allow_insecure_http = true`, and keep a getty on tty2.
+
+## 3. Users and permissions
+
+| User | Groups | Runs | Can |
+| --- | --- | --- | --- |
+| `signora` | `signora` | `signora-agent` | Read/write `/var/lib/signora`. Use polkit for `reboot`, and for restarting `signora-agent`, `signora-renderer`, and `signora-update-guard`. |
+| `signora-renderer` | `signora`, `video`, `render`, `audio` | `signora-renderer` + mpv | Read `/var/lib/signora/{active,previous,deployments,cache,releases}`; own the DRM device |
+| root | — | `signora-update-guard`, `signora-firstboot` | Image-provided scripts only |
+
+Polkit rule `/etc/polkit-1/rules.d/50-signora.rules`:
+
+```js
+polkit.addRule(function (action, subject) {
+  if (subject.user !== "signora") return;
+  if (action.id === "org.freedesktop.login1.reboot" ||
+      action.id === "org.freedesktop.login1.reboot-multiple-sessions") return polkit.Result.YES;
+  if (action.id === "org.freedesktop.systemd1.manage-units") {
+    var unit = action.lookup("unit"), verb = action.lookup("verb");
+    var units = ["signora-agent.service", "signora-renderer.service", "signora-update-guard.service"];
+    if (units.indexOf(unit) >= 0 && (verb === "restart" || verb === "start")) return polkit.Result.YES;
+  }
+});
+```
+
+Directory modes: `/var/lib/signora` is `signora:signora 0750`, with `cache/`, `deployments/` and `releases/` at `2750` (setgid, group-readable). `identity/` is `0700`, and `state/` is `0700`. `screens/` is owned by `signora-renderer`, because it is the only path the renderer writes.
+
+## 4. Filesystem layout (data partition)
+
+```
+/var/lib/signora/
+├── identity/
+│   ├── device_key.pem          Ed25519 private key, 0600
+│   └── device.json             {deviceId, organizationId, keyFingerprint, pairedAt}
+├── state/
+│   ├── agent.db (+ -wal, -shm) SQLite, WAL
+│   └── agent-config.json       last config from the server (intervals, fallback)
+├── cache/
+│   ├── sha256/<hex>.<ext>      media, content-addressed (ext: jpg | png | mp4)
+│   └── tmp/<hex>.part          in-progress downloads
+├── deployments/<manifestHex>/{manifest.json,ready}
+├── active   -> deployments/<manifestHex>
+├── previous -> deployments/<manifestHex>
+├── screens/                    rendered pairing/idle PNGs (regenerated, safe to delete)
+├── releases/
+│   ├── 1.0.0/  1.1.0/          extracted bundles
+│   ├── current  -> 1.1.0
+│   ├── previous -> 1.0.0
+│   ├── state.json              {current, previous, pending, pendingSince, failed:{version:{at,reason}}}
+│   ├── confirmed-1.1.0         health confirmation marker
+│   └── tmp/
+└── system/                     bind-mount sources (§2.3)
+```
+
+Runtime: `/run/signora/` (tmpfiles.d `d /run/signora 0770 signora signora -`) holds `agent.sock` and `mpv.sock`.
+
+Every file the agent writes uses **write tmp → fsync → rename → fsync dir**, through `signora_common.fs.atomic_write()`. Symlinks are switched with `symlink(tmp) → rename`.
+
+## 5. systemd units
+
+```ini
+# /etc/systemd/system/signora-agent.service
+[Unit]
+Description=Signora agent
+Wants=network-online.target
+After=network-online.target signora-firstboot.service
+RequiresMountsFor=/var/lib/signora
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=signora
+Group=signora
+ExecStart=/var/lib/signora/releases/current/bin/signora-agent
+Restart=always
+RestartSec=2
+WatchdogSec=60
+TimeoutStopSec=15
+ProtectSystem=strict
+ReadWritePaths=/var/lib/signora /run/signora
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=yes
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```ini
+# /etc/systemd/system/signora-renderer.service
+[Unit]
+Description=Signora renderer
+After=systemd-user-sessions.service signora-firstboot.service
+RequiresMountsFor=/var/lib/signora
+Conflicts=getty@tty1.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=signora-renderer
+Group=signora
+SupplementaryGroups=video render audio
+ExecStart=/var/lib/signora/releases/current/bin/signora-renderer
+Restart=always
+RestartSec=1
+WatchdogSec=5
+TimeoutStopSec=5
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/signora
+ReadWritePaths=/var/lib/signora/screens /run/signora
+NoNewPrivileges=yes
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```ini
+# /etc/systemd/system/signora-update-guard.service   (image-provided, never updated by OTA)
+[Unit]
+Description=Signora player update guard
+After=signora-firstboot.service
+RequiresMountsFor=/var/lib/signora
+ConditionPathExists=/var/lib/signora/releases/state.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/signora/update-guard.sh
+TimeoutStartSec=240
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`update-guard.sh` (POSIX sh plus `jq`) is a no-op unless `state.json.pending` is set. When it is set, the guard waits up to 180 s for `confirmed-<pending>`. On success it clears `pending`. On timeout it switches `current` back to `previous`, records `failed`, clears `pending`, and restarts both services.
+
+Also shipped: `signora-firstboot.service` (oneshot, `ConditionPathExists=!/var/lib/signora/.initialized`).
+
+## 6. Agent (`signora_agent`)
+
+### 6.1 Structure
+
+Single process, `asyncio`, Python 3.13.
+
+```
+signora_agent/
+├── main.py           startup, task supervisor, sd_notify (READY/WATCHDOG/STATUS)
+├── config.py         signora.toml + server config, persisted
+├── identity.py       key generation/loading, fingerprint, signing
+├── api.py            httpx.AsyncClient wrapper: auth, retries, backoff, error mapping
+├── pairing.py        pairing loop (§3.2 of protocol)
+├── checkin.py        check-in loop, health and inventory collection
+├── sync.py           sync state machine, planning, activation
+├── download.py       resumable, hashed downloads
+├── cache.py          cache index, eviction, verification
+├── ipc.py            Unix-socket server for the renderer
+├── playback.py       event buffer + uploader
+├── commands.py       reboot, upload_logs
+├── updater.py        release download, verify, install, confirmation
+├── system.py         metrics (/proc, psutil, vcgencmd), timedatectl, DRM connector, EDID
+└── db.py             SQLite schema + migrations (PRAGMA user_version)
+```
+
+Dependencies (locked with `uv`): `httpx`, `cryptography`, `pydantic`, `psutil`. The stdlib covers `sqlite3`, `asyncio` and `tomllib`. sd_notify is a 10-line datagram-socket helper, not a dependency.
+
+### 6.2 Top-level state machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> Boot
+  Boot --> NeedKey: no identity/device_key.pem
+  Boot --> Authenticating: key present
+  NeedKey --> Pairing: generate key
+  Pairing --> Pairing: code expired (new code, same key)
+  Pairing --> Authenticating: token 200
+  Authenticating --> Running: token 200
+  Authenticating --> Pairing: 409 pairing_pending / 410 / 401 unknown_key
+  Authenticating --> Wipe: 403 device_revoked
+  Running --> Wipe: 403 device_revoked
+  Wipe --> NeedKey
+```
+
+Network failures never change the top-level state. In `Authenticating`, the agent works offline: it keeps the renderer playing `active` and retries with backoff.
+
+### 6.3 Tasks in `Running`
+
+| Task | Trigger | Notes |
+| --- | --- | --- |
+| check-in | interval (30 s ±10 %) | Builds the payload from `system.py` and the latest renderer status |
+| sync | check-in result | One instance at a time. Can be cancelled by a newer desired hash. |
+| playback uploader | 5 min, and on reconnect | Batches of 1000 |
+| inventory | 15 min and after boot | Stashed, sent with the next check-in |
+| commands | check-in result | Persisted before execution |
+| updater | check-in result | Never runs while a sync is `Activating` |
+| ipc server | always | Accepts one renderer connection, replaces it on reconnect |
+| watchdog | 20 s | Sends `WATCHDOG=1` only if the event loop is responsive and no task has been wedged for over 120 s |
+
+### 6.4 SQLite schema (`state/agent.db`)
+
+```sql
+PRAGMA journal_mode = WAL;      -- set once
+PRAGMA synchronous = NORMAL;    -- per connection
+PRAGMA user_version = 1;
+
+CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+-- keys: last_sync_report, last_checkin_at, pending_reboot_command, dropped_playback_events
+
+CREATE TABLE cache_entry (
+  checksum     TEXT PRIMARY KEY,        -- hex
+  ext          TEXT NOT NULL,
+  size_bytes   INTEGER NOT NULL,
+  added_at     TEXT NOT NULL,
+  last_used_at TEXT NOT NULL            -- bumped when a manifest using it is activated
+);
+
+CREATE TABLE manifest_attempt (
+  manifest_hash   TEXT PRIMARY KEY,
+  deployment_id   TEXT NOT NULL,
+  attempts        INTEGER NOT NULL,
+  last_error_code TEXT,
+  next_attempt_at TEXT NOT NULL
+);
+
+CREATE TABLE playback_event (
+  id         TEXT PRIMARY KEY,          -- UUIDv7 from the renderer
+  payload    TEXT NOT NULL,             -- JSON as sent to the server
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE executed_command (id TEXT PRIMARY KEY, executed_at TEXT NOT NULL);
+```
+
+SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files, deletes files without rows, and deletes `tmp/` parts older than 7 days.
+
+### 6.5 Cache eviction
+
+```
+protected = assets(active) ∪ assets(previous) ∪ assets(staging) ∪ {fallback}
+target_free = 15 % of partition
+while free < target_free + needed:
+    victim = oldest last_used_at in cache_entry where checksum ∉ protected
+    if none: break → insufficient_storage (if still short of needed)
+    unlink file, delete row
+```
+
+Eviction runs only inside sync planning. Nothing deletes media in the background.
+
+### 6.6 Health collection
+
+| Field | Source |
+| --- | --- |
+| cpuPercent, memoryPercent | `psutil` (cpu over the last interval) |
+| cpuTempC | `/sys/class/thermal/thermal_zone0/temp` |
+| throttledFlags | `vcgencmd get_throttled` (bitmask: under-voltage, throttled, ...) |
+| disk | `os.statvfs("/var/lib/signora")` |
+| clockSynced | `timedatectl show -p NTPSynchronized --value` |
+| display | `/sys/class/drm/card*-HDMI-A-1/{status,modes}` + renderer-reported current mode |
+| edid | parse `/sys/class/drm/card*-HDMI-A-1/edid` (manufacturer, product, serial, preferred mode) |
+| bootId | `/proc/sys/kernel/random/boot_id` |
+
+## 7. Renderer (`signora_renderer`)
+
+### 7.1 Structure
+
+A Python controller (asyncio) that supervises **one long-lived mpv process** and drives it over mpv's JSON IPC (`/run/signora/mpv.sock`). The controller never touches the network.
+
+```
+signora_renderer/
+├── main.py         supervisor, sd_notify, startup content selection
+├── mpv.py          spawn mpv, JSON IPC client (commands, property observe, events)
+├── playlist.py     manifest → mpv playlist entries with per-file options
+├── screens.py      Pillow-rendered pairing / idle / message screens
+├── agent_link.py   Unix-socket client to the agent, outbound event queue (≤ 10,000, in memory)
+└── health.py       stall detection, watchdog decisions
+```
+
+Dependencies: `pydantic` (shared manifest model from `signora_common`) and `Pillow`.
+
+### 7.2 mpv invocation
+
+```
+mpv --idle=yes --no-terminal --really-quiet --input-ipc-server=/run/signora/mpv.sock
+    --vo=gpu --gpu-context=drm --drm-connector=HDMI-A-1 [--drm-mode=<WxH@R>]
+    --hwdec=auto-safe
+    --fullscreen --osd-level=0 --no-osc --no-input-default-bindings --input-vo-keyboard=no
+    --cursor-autohide=always --keep-open=no --loop-playlist=inf --prefetch-playlist=yes
+    --image-display-duration=inf --video-rotate=<rotation>
+    --audio-device=auto --volume=100
+    --config=no --load-scripts=no --ytdl=no
+```
+
+The spike (§11) settles `--vo` (`gpu` vs `drm` vs `gpu-next`) and `--hwdec` per board (Pi 4: `v4l2m2m-copy` for H.264; Pi 5: software H.264). They live in a per-board profile file `profiles/<board>.conf` inside the release, so they can change without code changes. Option names are checked against the mpv version in the image during the spike. Older mpv builds differ in `background-color` handling and the `loadfile` argument order.
+
+### 7.3 Manifest → mpv
+
+Each item becomes one `loadfile <path> append-play -1 <per-file-options>` call.
+
+| Manifest `fit` | Per-file options |
+| --- | --- |
+| `contain` | `keepaspect=yes,panscan=0` |
+| `cover` | `keepaspect=yes,panscan=1.0` |
+| `stretch` | `keepaspect=no` |
+| `native` | `keepaspect=yes,video-unscaled=downscale-big` |
+
+Always added: `background-color=<item.background>`, and for images `image-display-duration=<durationSeconds>`. Videos keep the global `inf`, which mpv ignores for video, so they play to end. Rotation is global (`video-rotate`) and comes from `display.rotation`. Resolution comes from `--drm-mode` (restart mpv on change).
+
+**Activation (D12):** on `activate`, the controller validates the manifest and verifies that each referenced file exists. It runs `playlist-clear` (which keeps the current entry playing), then appends the new entries. When the current entry ends, mpv continues into the new list. The first `start-file` of a new-manifest entry sends `activated` to the agent. If the current entry is the pairing or idle screen, the controller uses `loadfile … replace` immediately.
+
+**Item tracking:** the controller keeps `playlist_entry_id → item` from the `loadfile` replies. It observes `start-file`, `file-loaded` and `end-file` (with `reason` and `file_error`) to emit `play_started` and `play_ended`.
+
+**Errors:** `end-file reason=error` → `item_error` + `play_ended failed`. mpv advances on its own. If `items` consecutive entries fail (the whole list), the controller loads the fallback (`loop-file=inf`), sends `status fallback`, and retries the playlist every 5 min. A decode error on an entry that played fine before gets `suspect_file`, and the agent re-verifies that checksum.
+
+### 7.4 Screens
+
+Pillow renders PNGs at the output size in logical orientation (portrait size when rotation is 90 or 270) into `screens/`. They play as images with `image-display-duration=inf`. Each PNG is re-rendered only when its content changes.
+
+| Screen | Content |
+| --- | --- |
+| Pairing | Signora wordmark, the code in ~20 % screen-height monospace, "Go to *app.example.com* → Devices → Add device and enter this code", expiry countdown (updated each minute), network line ("Ethernet 10.0.0.12" / "Wi-Fi *ssid*" / "No network: connect a cable"), hostname, player version |
+| Idle | Device name, "Waiting for content", small network and version footer |
+| Black | Used briefly for wipe and on the first start with nothing valid |
+| Fallback | The organization fallback image (from cache), else black |
+
+The screens never show a terminal, a stack trace or a dialog.
+
+### 7.5 Startup and watchdog
+
+1. Start mpv and connect IPC (retry for 3 s).
+2. If `active` is valid (§8.2 of protocol), play it. Else if `previous` is valid, play it. Else show black until the agent says otherwise.
+3. Connect to the agent socket in the background. Agent absence never blocks playback.
+4. Health loop every 1 s: an IPC round-trip (`get_property playback-time` or `playlist-pos`). It sends `WATCHDOG=1` only if IPC answered within 1 s **and** either an image is on screen or video playback time advanced within the last 10 s. If mpv exits, the controller respawns it immediately (in under 1 s) and resumes at item 0. If the controller itself wedges, systemd kills it after 5 s and restarts it 1 s later, well inside the 10 s recovery target.
+
+## 8. Agent ↔ renderer IPC
+
+Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660, group `signora`). Messages carry `type` and are at most 64 KB.
+
+| Direction | `type` | Fields |
+| --- | --- | --- |
+| R → A | `hello` | `rendererVersion`, `mpvVersion`, `pid` |
+| R → A | `status` | `state` (`pairing`/`idle`/`playing`/`fallback`/`black`), `manifestHash`, `itemId`, `display {width,height,refreshHz,connected}` (sent on change and every 10 s) |
+| R → A | `activated` | `manifestHash` |
+| R → A | `activation_failed` | `manifestHash`, `reason` |
+| R → A | `play_started` | `eventId`, `itemId`, `startedAt` |
+| R → A | `play_ended` | full proof-of-play event (sync-protocol.md §11) |
+| R → A | `item_error` | `itemId`, `checksum`, `code` (`open_failed`/`decode_failed`/`suspect_file`), `detail` |
+| A → R | `activate` | `manifestHash` (renderer reads `active`) |
+| A → R | `show_pairing` | `displayCode`, `expiresAt`, `network`, `dashboardHint` |
+| A → R | `show_idle` | `deviceName`, `rotation` |
+| A → R | `show_black` | — |
+| A → R | `ack` | `eventIds` (persisted proof-of-play events; renderer drops them from its queue) |
+
+The renderer keeps unacknowledged `play_ended` events in memory, up to 10,000, and resends them on reconnect. The agent deduplicates by `eventId`.
+
+## 9. Release bundle
+
+```
+signora-player-<version>-linux-aarch64.tar.zst
+├── VERSION
+├── bin/signora-agent            #!/bin/sh exec "$(dirname "$0")/../python/bin/python3" -I -m signora_agent "$@"
+├── bin/signora-renderer
+├── python/                      python-build-standalone CPython 3.13 (aarch64, install_only)
+├── site-packages/               locked deps + signora_agent, signora_renderer, signora_common
+└── profiles/{pi4,pi5}.conf      mpv profile per board
+```
+
+- Build: CI on arm64. `uv` installs a python-build-standalone interpreter and `uv pip install --target site-packages` from `uv.lock`. The result is packed with `tar --zstd` and hashed.
+- Signing: CI holds the Ed25519 release key as an encrypted secret, scoped to the release workflow on `main` tags. CI signs `"signora-release-v1\n{version}\n{sha256}"` and emits `release.json` (api-spec.md §4.7). Public keys live in the image at `/etc/signora/release-keys/<keyId>.pub`. Rotating the key needs an image carrying both keys before the switch.
+- Size target: under 60 MB compressed.
+
+## 10. Time
+
+- NTP via the base image's time daemon. The clock file is persistent (§2.3), so after power loss the clock starts at the last-saved time, not 1970.
+- The agent reports `clockSynced` every check-in. The renderer stamps it on every event.
+- Phase 2 scheduling evaluates on-device time and needs a synced clock. Until then, playback ignores time entirely.
+
+## 11. Hardware spike (one week, both boards)
+
+Run before M4 locks the renderer. Each board loops a test playlist 24/7 for 7 days on a 1080p TV and a 4K TV.
+
+| # | Test | Pass criteria |
+| --- | --- | --- |
+| S1 | H.264 1080p30 landscape, 20 Mbit/s max | No dropped frames over 1 h (`mpv` `frame-drop-count`); Pi 5 CPU < 60 %, temp < 75 °C with the specified cooling |
+| S2 | H.264 1080×1920 portrait on a rotated screen (`video-rotate=90`) | Decodes on Pi 4 (hardware or software fallback) with < 1 % drops |
+| S3 | Image ↔ video transitions, all four fits, background colors | No flash of console or desktop; transition gap < 200 ms |
+| S4 | 4K TV forced to 1080p60 via `video=` | Correct mode, no overscan surprises |
+| S5 | Kill mpv / the controller / SIGSTOP the controller | Picture back within 10 s, every time (100 runs) |
+| S6 | TV off/on, HDMI unplug/replug | Picture returns without a reboot |
+| S7 | 7-day soak | RSS growth < 10 %, zero renderer restarts not caused by tests |
+| S8 | Compare `--vo=gpu`, `--vo=drm`, `--vo=gpu-next`, and GStreamer `kmssink` as the control | Pick the simplest option that passes S1–S7 on both boards |
+
+Outputs: the chosen `--vo`/`--hwdec` per board in `profiles/*.conf`, the decoding limits measured, and an update to `product-spec.md` §23.
+
+## 12. Deferred on the device (YAGNI)
+
+Each of these is a later decision, deliberately not implemented now:
+- OS package updates in the field (MVP: re-image; the read-only root makes drift impossible)
+- remote shell
+- screenshots
+- CEC power control
+- dual HDMI
+- multi-zone layouts
+- HTML content and Chromium
+- local schedules
+- per-device release pinning or canary
+- key rotation
+
+## 13. Testing
+
+| Level | What | How |
+| --- | --- | --- |
+| Unit | Manifest validation, planning and eviction, backoff, IPC framing, atomic write | pytest |
+| Agent integration | Full sync against a fake device API + local S3 (respx or a small FastAPI test server, plus MinIO/Garage in Docker) | pytest-asyncio. Fault injection: truncated downloads, 403 on URLs, hash mismatch, ENOSPC via a small loop-mounted filesystem. |
+| Renderer integration | mpv with `--vo=null` (headless) or `--vo=gpu` windowed on a dev machine | Asserts on the IPC event sequence |
+| Crash safety | Kill -9 the agent at randomized points during sync (100 runs), then assert the invariants: `active` valid, no partial files in `cache/sha256` | Scripted, runs in CI on x86 |
+| Hardware-in-the-loop | Pi 4 and Pi 5 on a lab network with a smart plug for power cuts | Nightly. 20 power cuts mid-sync; 72 h offline run before each release candidate. |

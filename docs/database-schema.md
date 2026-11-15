@@ -1,0 +1,575 @@
+# Signora Database Schema v1.0
+
+PostgreSQL 18. This DDL is the **target** that EF Core migrations must produce. Once the first migration exists, the migrations are authoritative and this document keeps the rationale.
+
+## 1. Conventions
+
+- Primary keys are `uuid` UUIDv7. The app generates them with `Guid.CreateVersion7()`; the database default `uuidv7()` covers manual inserts.
+- Timestamps are `timestamptz`, written in UTC. `created_at` / `updated_at` are set by a save interceptor, not by triggers.
+- Enumerations use `text` + `CHECK`, not PostgreSQL enum types. Adding a value is then a plain migration, and EF Core maps them as string-converted enums.
+- Checksums are lowercase hex `text` with a `CHECK` on the format, which keeps debugging easy.
+- Every tenant-owned table has `organization_id uuid NOT NULL`. Tables without it are listed in §3.
+- Optimistic concurrency uses PostgreSQL's `xmin` system column, mapped in EF Core as a `uint` row version. The management API exposes it as the ETag.
+- Soft deletion (`deleted_at`) is used only where history must survive (`media_asset`). Everything else is hard-deleted, guarded by "in use" checks.
+- Naming: snake_case tables in the singular, `<table>_<cols>_idx` / `_key` for indexes. EFCore.NamingConventions handles the mapping.
+
+### Database roles
+
+| Role | Used by | Privileges |
+| --- | --- | --- |
+| `signora_owner` | `migrate` job only | Owns the schema, runs DDL |
+| `signora_app` | `api`, `worker` | `SELECT, INSERT, UPDATE, DELETE` on all tables, except `audit_log`: `SELECT, INSERT` only |
+
+```sql
+-- infrastructure/database/init (run once, as superuser, passwords read from Docker secrets)
+CREATE ROLE signora_owner LOGIN PASSWORD :'owner_password';
+CREATE ROLE signora_app   LOGIN PASSWORD :'app_password';
+CREATE DATABASE signora OWNER signora_owner;
+-- In the first migration:
+ALTER DEFAULT PRIVILEGES FOR ROLE signora_owner IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO signora_app;
+```
+
+## 2. Tables
+
+### 2.1 Organizations and users
+
+```sql
+CREATE TABLE organization (
+  id                        uuid PRIMARY KEY DEFAULT uuidv7(),
+  name                      text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  default_fit               text NOT NULL DEFAULT 'contain'
+                              CHECK (default_fit IN ('contain','cover','stretch','native')),
+  default_background_color  text NOT NULL DEFAULT '#000000'
+                              CHECK (default_background_color ~ '^#[0-9a-f]{6}$'),
+  fallback_asset_id         uuid NULL,              -- FK added after media_asset; image shown when nothing can play
+  created_at                timestamptz NOT NULL DEFAULT now(),
+  updated_at                timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE app_user (                                -- "user" is reserved in PostgreSQL
+  id                 uuid PRIMARY KEY DEFAULT uuidv7(),
+  email              text NOT NULL,                  -- stored lowercased
+  display_name       text NULL,
+  oidc_issuer        text NULL,                      -- NULL until first login
+  oidc_subject       text NULL,
+  is_platform_admin  boolean NOT NULL DEFAULT false, -- may publish player releases
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  last_login_at      timestamptz NULL,
+  disabled_at        timestamptz NULL,
+  CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL))
+);
+CREATE UNIQUE INDEX app_user_email_key ON app_user (lower(email));
+CREATE UNIQUE INDEX app_user_oidc_key  ON app_user (oidc_issuer, oidc_subject);
+
+CREATE TABLE membership (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  user_id          uuid NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
+  role             text NOT NULL CHECK (role IN ('owner','administrator','editor','viewer')),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  created_by       uuid NULL REFERENCES app_user(id),
+  UNIQUE (organization_id, user_id)
+);
+```
+
+**Login binding.** On OIDC callback, look up `(issuer, subject)`. If it is not found, look for an unbound user with the same verified email and bind it. Otherwise reject the login with "no access". On first start, the `Bootstrap:OwnerEmail` and `Bootstrap:OrganizationName` settings create the organization and the owner if no organization exists.
+
+### 2.2 Devices and device identity
+
+```sql
+CREATE TABLE device (
+  id                          uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id             uuid NOT NULL REFERENCES organization(id),
+  name                        text NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+  location                    text NULL CHECK (length(location) <= 200),
+  rotation                    smallint NOT NULL DEFAULT 0 CHECK (rotation IN (0,90,180,270)),
+  resolution_override_width   integer NULL,
+  resolution_override_height  integer NULL,
+  default_fit                 text NULL CHECK (default_fit IN ('contain','cover','stretch','native')),
+  activated_at                timestamptz NULL,      -- first successful claim
+  revoked_at                  timestamptz NULL,      -- cleared when re-claimed
+  revoked_by                  uuid NULL REFERENCES app_user(id),
+  created_at                  timestamptz NOT NULL DEFAULT now(),
+  created_by                  uuid NULL REFERENCES app_user(id),
+  updated_at                  timestamptz NOT NULL DEFAULT now(),
+  CHECK ((resolution_override_width IS NULL) = (resolution_override_height IS NULL)),
+  CHECK (resolution_override_width  IS NULL OR resolution_override_width  BETWEEN 320 AND 7680),
+  CHECK (resolution_override_height IS NULL OR resolution_override_height BETWEEN 240 AND 4320)
+);
+CREATE INDEX device_org_name_idx     ON device (organization_id, name);
+CREATE INDEX device_org_location_idx ON device (organization_id, location);
+
+-- Pairing requests from unclaimed devices. NOT tenant-owned until claimed.
+CREATE TABLE device_pairing (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  code             text NOT NULL CHECK (code ~ '^[0-9A-HJKMNP-TV-Z]{8}$'),  -- Crockford base32
+  public_key       bytea NOT NULL CHECK (length(public_key) = 32),          -- raw Ed25519
+  key_fingerprint  text NOT NULL CHECK (key_fingerprint ~ '^[0-9a-f]{64}$'),-- sha256(public_key)
+  device_info      jsonb NOT NULL DEFAULT '{}',   -- model, serial, MACs, player version (display only)
+  requester_ip     inet NULL,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  expires_at       timestamptz NOT NULL,          -- created_at + 15 min
+  claimed_at       timestamptz NULL,
+  claimed_by       uuid NULL REFERENCES app_user(id),
+  organization_id  uuid NULL REFERENCES organization(id),
+  device_id        uuid NULL REFERENCES device(id)
+);
+CREATE UNIQUE INDEX device_pairing_open_code_key ON device_pairing (code) WHERE claimed_at IS NULL;
+CREATE INDEX device_pairing_fingerprint_idx      ON device_pairing (key_fingerprint, created_at DESC);
+
+CREATE TABLE device_credential (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  device_id        uuid NOT NULL REFERENCES device(id),
+  algorithm        text NOT NULL DEFAULT 'ed25519' CHECK (algorithm = 'ed25519'),
+  public_key       bytea NOT NULL CHECK (length(public_key) = 32),
+  key_fingerprint  text NOT NULL UNIQUE CHECK (key_fingerprint ~ '^[0-9a-f]{64}$'),
+  status           text NOT NULL CHECK (status IN ('active','revoked')),
+  pairing_id       uuid NULL REFERENCES device_pairing(id) ON DELETE SET NULL,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  last_used_at     timestamptz NULL,
+  revoked_at       timestamptz NULL,
+  revoked_by       uuid NULL REFERENCES app_user(id)
+);
+CREATE UNIQUE INDEX device_credential_one_active_key ON device_credential (device_id) WHERE status = 'active';
+
+-- Single-use challenges for the token exchange. NOT tenant-owned.
+CREATE TABLE device_auth_challenge (
+  id           uuid PRIMARY KEY DEFAULT uuidv7(),
+  nonce        bytea NOT NULL CHECK (length(nonce) = 32),
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  expires_at   timestamptz NOT NULL,              -- created_at + 60 s
+  consumed_at  timestamptz NULL
+);
+
+-- Opaque 15-minute access tokens, stored as sha256(token).
+CREATE TABLE device_access_token (
+  token_hash       bytea PRIMARY KEY CHECK (length(token_hash) = 32),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  device_id        uuid NOT NULL REFERENCES device(id),
+  credential_id    uuid NOT NULL REFERENCES device_credential(id),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  expires_at       timestamptz NOT NULL
+);
+CREATE INDEX device_access_token_device_idx  ON device_access_token (device_id);
+CREATE INDEX device_access_token_expires_idx ON device_access_token (expires_at);
+```
+
+**Revocation** happens in one transaction: set `device.revoked_at`, set the active `device_credential` to `revoked`, delete that device's `device_access_token` rows, supersede its open `device_deployment`, remove it from campaign targets, and write an audit row. The device's next request gets `401 token_invalid`. Its next token attempt gets `403 device_revoked`.
+
+### 2.3 Device runtime state
+
+```sql
+-- Latest reported state. One row per device, updated by every check-in.
+CREATE TABLE device_state (
+  device_id                uuid PRIMARY KEY REFERENCES device(id) ON DELETE CASCADE,
+  organization_id          uuid NOT NULL REFERENCES organization(id),
+  last_seen_at             timestamptz NOT NULL,
+  last_ip                  inet NULL,
+  player_version           text NULL,
+  boot_id                  text NULL,
+  uptime_seconds           bigint NULL,
+  clock_synced             boolean NULL,
+  player_status            text NULL CHECK (player_status IN ('pairing','idle','playing','fallback','error')),
+  active_deployment_id     uuid NULL,             -- reported; no FK (device may report stale ids)
+  active_manifest_hash     text NULL,
+  previous_manifest_hash   text NULL,
+  current_item_id          uuid NULL,
+  current_advertisement_id uuid NULL,
+  current_item_started_at  timestamptz NULL,
+  sync_state               text NULL CHECK (sync_state IN ('idle','downloading','staged','failed')),
+  sync_error_code          text NULL,
+  sync_error_message       text NULL,
+  last_sync_at             timestamptz NULL,      -- last successful activation or no-op confirmation
+  last_playback_error_at   timestamptz NULL,
+  last_playback_error_code text NULL,
+  update_state             jsonb NULL,            -- {pendingVersion, failedVersion, failedAt}
+  cpu_percent              real NULL,
+  memory_percent           real NULL,
+  cpu_temp_c               real NULL,
+  throttled_flags          integer NULL,          -- raw get_throttled bitmask
+  disk_free_bytes          bigint NULL,
+  disk_total_bytes         bigint NULL,
+  display_connected        boolean NULL,
+  display_width            integer NULL,          -- detected mode
+  display_height           integer NULL,
+  display_refresh_hz       real NULL,
+  inventory                jsonb NULL,            -- OS, kernel, model, serial, EDID summary, network interfaces
+  inventory_at             timestamptz NULL,
+  updated_at               timestamptz NOT NULL DEFAULT now()
+) WITH (fillfactor = 70);                         -- leaves room for HOT updates
+
+-- Sampled history (at most one row per device per 5 minutes). Retention: 30 days.
+CREATE TABLE device_heartbeat (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  device_id        uuid NOT NULL REFERENCES device(id) ON DELETE CASCADE,
+  recorded_at      timestamptz NOT NULL,
+  player_status    text NULL,
+  cpu_percent      real NULL,
+  memory_percent   real NULL,
+  cpu_temp_c       real NULL,
+  disk_free_bytes  bigint NULL,
+  active_manifest_hash text NULL
+);
+CREATE INDEX device_heartbeat_device_time_idx ON device_heartbeat (device_id, recorded_at DESC);
+CREATE INDEX device_heartbeat_time_idx        ON device_heartbeat (recorded_at);
+
+CREATE TABLE device_command (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  device_id        uuid NOT NULL REFERENCES device(id) ON DELETE CASCADE,
+  type             text NOT NULL CHECK (type IN ('reboot','upload_logs')),
+  payload          jsonb NOT NULL DEFAULT '{}',
+  status           text NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending','delivered','succeeded','failed','expired')),
+  result           jsonb NULL,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  created_by       uuid NULL REFERENCES app_user(id),
+  expires_at       timestamptz NOT NULL,          -- created_at + 24 h
+  delivered_at     timestamptz NULL,
+  completed_at     timestamptz NULL
+);
+CREATE INDEX device_command_pending_idx ON device_command (device_id) WHERE status IN ('pending','delivered');
+
+CREATE TABLE device_log_upload (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  device_id        uuid NOT NULL REFERENCES device(id) ON DELETE CASCADE,
+  command_id       uuid NULL REFERENCES device_command(id) ON DELETE SET NULL,
+  storage_key      text NOT NULL,                 -- logs/{org}/{device}/{id}.jsonl.gz (R2 lifecycle: 30 days)
+  size_bytes       bigint NOT NULL,
+  created_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX device_log_upload_device_idx ON device_log_upload (device_id, created_at DESC);
+```
+
+**Heartbeat sampling.** The check-in handler updates `device_state` every time. It inserts into `device_heartbeat` only when the device's last sample is more than 5 minutes old or `player_status` changed. That check uses a timestamp kept on `device_state`, so it costs no extra query.
+
+### 2.4 Media
+
+```sql
+CREATE TABLE media_asset (
+  id                 uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id    uuid NOT NULL REFERENCES organization(id),
+  kind               text NOT NULL CHECK (kind IN ('image','video')),
+  name               text NOT NULL,             -- editable display name, defaults to filename
+  original_filename  text NOT NULL,
+  mime_type          text NOT NULL CHECK (mime_type IN
+                       ('image/jpeg','image/png','image/webp','video/mp4','video/quicktime')),
+  size_bytes         bigint NOT NULL CHECK (size_bytes > 0),
+  storage_key        text NOT NULL,             -- originals/{org}/{asset_id}
+  checksum_sha256    text NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'), -- of the original, set by worker
+  width              integer NULL,              -- of the original (after EXIF/rotation metadata)
+  height             integer NULL,
+  duration_ms        integer NULL,              -- video only
+  probe              jsonb NULL,                -- trimmed ffprobe/vips output, for support
+  thumbnail_key      text NULL,                 -- thumbnails/{org}/{asset_id}.webp
+  status             text NOT NULL DEFAULT 'uploading'
+                       CHECK (status IN ('uploading','processing','ready','failed')),
+  failure_code       text NULL,                 -- unsupported_codec, too_long, corrupt, ...
+  failure_message    text NULL,
+  uploaded_by        uuid NULL REFERENCES app_user(id),
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  processed_at       timestamptz NULL,
+  deleted_at         timestamptz NULL
+);
+CREATE INDEX media_asset_org_created_idx ON media_asset (organization_id, created_at DESC) WHERE deleted_at IS NULL;
+CREATE INDEX media_asset_checksum_idx    ON media_asset (organization_id, checksum_sha256);
+
+ALTER TABLE organization ADD CONSTRAINT organization_fallback_asset_fk
+  FOREIGN KEY (fallback_asset_id) REFERENCES media_asset(id);
+
+CREATE TABLE media_rendition (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  media_asset_id   uuid NOT NULL REFERENCES media_asset(id),
+  profile          text NOT NULL CHECK (profile IN ('h264_1080p30','image_1080p')),
+  storage_key      text NOT NULL,               -- renditions/{org}/{checksum}.{ext}
+  checksum_sha256  text NOT NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'),
+  size_bytes       bigint NOT NULL,
+  mime_type        text NOT NULL CHECK (mime_type IN ('image/jpeg','image/png','video/mp4')),
+  width            integer NOT NULL,
+  height           integer NOT NULL,
+  duration_ms      integer NULL,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (media_asset_id, profile)
+);
+CREATE INDEX media_rendition_checksum_idx ON media_rendition (checksum_sha256);
+```
+
+Rendition object keys are content-addressed within an organization, so re-processing identical output is idempotent. Reprocessing an asset (for example with a new ffmpeg profile) replaces the rendition row. Deployments that already captured the old checksum keep working, because purging the old object follows the rule in §4.3.
+
+### 2.5 Advertisements and playlists
+
+```sql
+CREATE TABLE advertisement (
+  id                uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id   uuid NOT NULL REFERENCES organization(id),
+  name              text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  media_asset_id    uuid NOT NULL REFERENCES media_asset(id),
+  duration_seconds  integer NULL CHECK (duration_seconds BETWEEN 1 AND 3600), -- required for images, NULL for video (MVP)
+  fit               text NULL CHECK (fit IN ('contain','cover','stretch','native')), -- NULL = inherit
+  background_color  text NULL CHECK (background_color ~ '^#[0-9a-f]{6}$'),          -- NULL = inherit
+  enabled           boolean NOT NULL DEFAULT true,
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  created_by        uuid NULL REFERENCES app_user(id),
+  updated_at        timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX advertisement_org_name_idx  ON advertisement (organization_id, name);
+CREATE INDEX advertisement_media_idx     ON advertisement (media_asset_id);
+
+CREATE TABLE playlist (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  name             text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  created_by       uuid NULL REFERENCES app_user(id),
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX playlist_org_name_idx ON playlist (organization_id, name);
+
+CREATE TABLE playlist_item (
+  id                         uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id            uuid NOT NULL REFERENCES organization(id),
+  playlist_id                uuid NOT NULL REFERENCES playlist(id) ON DELETE CASCADE,
+  advertisement_id           uuid NOT NULL REFERENCES advertisement(id),
+  position                   integer NOT NULL CHECK (position >= 0),
+  duration_seconds_override  integer NULL CHECK (duration_seconds_override BETWEEN 1 AND 3600), -- images only (MVP)
+  CONSTRAINT playlist_item_position_key UNIQUE (playlist_id, position) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX playlist_item_ad_idx ON playlist_item (advertisement_id);
+```
+
+The application enforces these rules, because they cross tables:
+- Image advertisements need `duration_seconds`; it defaults to 10 in the editor. Video advertisements must leave it `NULL`.
+- `duration_seconds_override` is rejected on items whose advertisement is a video.
+- `PUT /playlists/{id}` replaces the whole item list and rewrites `position` densely from 0. The deferred unique constraint lets that happen in one transaction. The playlist's `xmin` is the `If-Match` token, so the update also bumps `playlist.updated_at` to change it.
+
+### 2.6 Campaigns and deployments
+
+```sql
+CREATE TABLE campaign (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  name             text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  playlist_id      uuid NOT NULL REFERENCES playlist(id),
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  created_by       uuid NULL REFERENCES app_user(id),
+  updated_at       timestamptz NOT NULL DEFAULT now()
+);
+
+-- Intended audience. A device is a target of at most one campaign (decision D10).
+CREATE TABLE campaign_target (
+  campaign_id      uuid NOT NULL REFERENCES campaign(id) ON DELETE CASCADE,
+  device_id        uuid NOT NULL REFERENCES device(id) ON DELETE CASCADE,
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  added_at         timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (campaign_id, device_id)
+);
+CREATE UNIQUE INDEX campaign_target_device_key ON campaign_target (device_id);
+
+-- Immutable content snapshot, one per publish.
+CREATE TABLE deployment (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  campaign_id      uuid NOT NULL REFERENCES campaign(id),
+  version          integer NOT NULL,             -- 1, 2, 3 ... per campaign
+  playlist_id      uuid NOT NULL,                -- as published; no FK, the playlist may be deleted later
+  snapshot         jsonb NOT NULL,               -- resolved items + fallback, for UI and audit (§2.6.1)
+  item_count       integer NOT NULL,
+  total_bytes      bigint NOT NULL,              -- sum of distinct rendition sizes
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  created_by       uuid NULL REFERENCES app_user(id),
+  UNIQUE (campaign_id, version)
+);
+CREATE INDEX deployment_org_created_idx ON deployment (organization_id, created_at DESC);
+
+-- One manifest per distinct display configuration within a deployment.
+CREATE TABLE deployment_manifest (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  deployment_id    uuid NOT NULL REFERENCES deployment(id),
+  content_hash     text NOT NULL CHECK (content_hash ~ '^[0-9a-f]{64}$'), -- sha256(manifest_json bytes); the ETag
+  manifest_json    text NOT NULL,                -- exact bytes served to devices; never jsonb (would reorder keys)
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (deployment_id, content_hash)
+);
+
+-- Desired state per device, with history. Exactly one open row per device.
+CREATE TABLE device_deployment (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  device_id        uuid NOT NULL REFERENCES device(id) ON DELETE CASCADE,
+  deployment_id    uuid NOT NULL REFERENCES deployment(id),
+  manifest_id      uuid NOT NULL REFERENCES deployment_manifest(id),
+  status           text NOT NULL DEFAULT 'pending'
+                     CHECK (status IN ('pending','downloading','staged','active','failed')),
+  bytes_total      bigint NULL,
+  bytes_done       bigint NULL,
+  files_total      integer NULL,
+  files_done       integer NULL,
+  error_code       text NULL,
+  error_message    text NULL,
+  assigned_at      timestamptz NOT NULL DEFAULT now(),
+  assigned_by      uuid NULL REFERENCES app_user(id),
+  status_at        timestamptz NOT NULL DEFAULT now(),
+  activated_at     timestamptz NULL,
+  superseded_at    timestamptz NULL              -- set when replaced; row becomes history
+);
+CREATE UNIQUE INDEX device_deployment_open_key ON device_deployment (device_id) WHERE superseded_at IS NULL;
+CREATE INDEX device_deployment_deployment_idx  ON device_deployment (deployment_id);
+```
+
+#### 2.6.1 Snapshot vs manifest
+
+- `deployment.snapshot` (jsonb) holds everything that is the same for all target devices: the ordered items with resolved advertisement fields, rendition references, and the fallback. It is written once and never updated.
+- `deployment_manifest.manifest_json` is the snapshot combined with one device's display resolution (rotation, resolution, inherited fit and background), serialized deterministically. Format: sync-protocol.md §6.
+- Manifest rows are immutable. A display change on a device inserts (or reuses) a manifest row for the same deployment and repoints that device's open `device_deployment` row. This is the one permitted in-place update besides status and progress (decision D7).
+
+### 2.7 Proof of play
+
+```sql
+CREATE TABLE playback_event (
+  id                uuid NOT NULL,               -- device-generated UUIDv7, idempotency key
+  organization_id   uuid NOT NULL,
+  device_id         uuid NOT NULL,
+  deployment_id     uuid NOT NULL,
+  manifest_hash     text NOT NULL,
+  item_id           uuid NOT NULL,               -- playlist_item id as snapshotted
+  advertisement_id  uuid NOT NULL,
+  asset_checksum    text NOT NULL,
+  started_at        timestamptz NOT NULL,
+  ended_at          timestamptz NOT NULL,
+  duration_ms       integer NOT NULL,
+  status            text NOT NULL CHECK (status IN ('completed','interrupted','failed')),
+  error_code        text NULL,
+  clock_synced      boolean NOT NULL,
+  received_at       timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (id, started_at)
+) PARTITION BY RANGE (started_at);
+
+CREATE TABLE playback_event_default PARTITION OF playback_event DEFAULT;   -- catches unsynced-clock outliers
+-- Monthly partitions, created ahead by the PartitionMaintenance job:
+CREATE TABLE playback_event_2026_11 PARTITION OF playback_event
+  FOR VALUES FROM ('2026-11-01') TO ('2026-12-01');
+
+CREATE INDEX playback_event_ad_time_idx     ON playback_event (organization_id, advertisement_id, started_at);
+CREATE INDEX playback_event_device_time_idx ON playback_event (device_id, started_at);
+```
+
+There are no foreign keys, so ingest stays cheap and history survives device or advertisement deletion. Inserts use `ON CONFLICT (id, started_at) DO NOTHING`, so a retried batch is a no-op. Events with `clock_synced = false` are stored as reported. Reports in later phases can filter or re-base them on `received_at`.
+
+### 2.8 Audit log
+
+```sql
+CREATE TABLE audit_log (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id  uuid NULL REFERENCES organization(id),   -- NULL for platform-level events
+  occurred_at      timestamptz NOT NULL DEFAULT now(),
+  actor_type       text NOT NULL CHECK (actor_type IN ('user','device','system')),
+  actor_user_id    uuid NULL,
+  actor_device_id  uuid NULL,
+  action           text NOT NULL,                -- e.g. device.revoked (catalog: api-spec.md §6)
+  target_type      text NULL,
+  target_id        uuid NULL,
+  details          jsonb NOT NULL DEFAULT '{}',  -- changed fields; never secrets
+  ip               inet NULL,
+  user_agent       text NULL
+);
+CREATE INDEX audit_log_org_time_idx ON audit_log (organization_id, occurred_at DESC);
+CREATE INDEX audit_log_target_idx   ON audit_log (target_type, target_id);
+
+REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM signora_app;
+```
+
+### 2.9 Player releases (platform-level)
+
+```sql
+CREATE TABLE player_release (
+  id               uuid PRIMARY KEY DEFAULT uuidv7(),
+  version          text NOT NULL UNIQUE CHECK (version ~ '^\d+\.\d+\.\d+$'),
+  storage_key      text NOT NULL,                -- releases/signora-player-{version}-linux-aarch64.tar.zst
+  sha256           text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
+  size_bytes       bigint NOT NULL,
+  signature        text NOT NULL,                -- base64 Ed25519, produced in CI (sync-protocol.md §12)
+  signing_key_id   text NOT NULL,
+  status           text NOT NULL DEFAULT 'uploaded' CHECK (status IN ('uploaded','current','retired')),
+  notes            text NULL,
+  created_at       timestamptz NOT NULL DEFAULT now(),
+  created_by       uuid NULL REFERENCES app_user(id),
+  published_at     timestamptz NULL
+);
+CREATE UNIQUE INDEX player_release_current_key ON player_release ((true)) WHERE status = 'current';
+```
+
+The server never holds the release signing key, so a compromised server cannot push code to devices.
+
+## 3. Tenant isolation
+
+Tables **without** `organization_id`, which bypass the tenant filter by design: `organization`, `app_user`, `device_pairing`, `device_auth_challenge`, `player_release`. `audit_log` has a nullable `organization_id` and is filtered with `organization_id = current OR` (platform admins only) `IS NULL`.
+
+Implementation in `Signora.Core`:
+
+1. `ITenantContext` exposes `OrganizationId`. It is set by the auth middleware from the session (management) or the access token (device). Background jobs set it explicitly per organization.
+2. `SignoraDbContext.OnModelCreating` applies `HasQueryFilter(e => e.OrganizationId == _tenant.OrganizationId)` to every entity implementing `ITenantOwned`. A unit test reflects over the model and fails if an `ITenantOwned` entity has no filter, or if a table outside the list above lacks `organization_id`.
+3. A `SaveChangesInterceptor` sets `OrganizationId` on added `ITenantOwned` entities and throws if a modified or added entity carries a different organization.
+4. `IgnoreQueryFilters()` is allowed only in `Signora.Core/System/` (pairing lookup, token validation, maintenance jobs). An architecture test enforces that.
+5. The cross-tenant test suite seeds two organizations and calls every management endpoint as a member of org A, using org B's IDs. Every call must return `404`. New endpoints are added to the suite as they are written.
+
+## 4. Lifecycle, retention and maintenance jobs
+
+### 4.1 Hangfire recurring jobs (worker)
+
+| Job | Schedule | Action |
+| --- | --- | --- |
+| `PruneAuthArtifacts` | every 15 min | Delete expired `device_access_token`, consumed or expired `device_auth_challenge`, `device_pairing` rows unclaimed for 24 h |
+| `ExpireCommands` | hourly | `pending`/`delivered` → `expired` after `expires_at` |
+| `PruneHeartbeats` | daily 03:10 UTC | Delete `device_heartbeat` older than 30 days |
+| `PartitionMaintenance` | daily 03:20 UTC | Create `playback_event` partitions for the next 2 months; detach and drop partitions older than 13 months; delete default-partition rows older than 13 months by `received_at` |
+| `PurgeStaleUploads` | daily 03:30 UTC | Assets in `uploading` for over 24 h: delete the object if present, then the row |
+| `PurgeDeletedMedia` | daily 03:40 UTC | See §4.3 |
+
+### 4.2 Deletion guards (API, `409 in_use`)
+
+- Media asset: blocked while any advertisement references it. Deleting sets `deleted_at` and hides it everywhere.
+- Advertisement: blocked while any playlist item references it.
+- Playlist: blocked while any campaign references it.
+- Campaign: blocked while any open `device_deployment` points at one of its deployments.
+- Device: not deletable in the MVP. Revoked devices are filtered out of the default list.
+
+### 4.3 Purging media objects
+
+A soft-deleted asset's objects (original, renditions, thumbnail) are deleted from storage only when no **open** `device_deployment` and no device's reported active or previous manifest references the rendition checksum. After that the asset row is hard-deleted (renditions cascade). Historic deployments can then no longer be redeployed; the redeploy endpoint checks for missing renditions and returns `409 media_purged`.
+
+## 5. Derived device status
+
+Status is never stored. It is computed in the query, with `@now` passed as a parameter and the thresholds coming from configuration:
+
+```sql
+CASE
+  WHEN d.revoked_at IS NOT NULL                             THEN 'revoked'
+  WHEN d.activated_at IS NULL                               THEN 'pending'
+  WHEN s.last_seen_at IS NULL
+    OR s.last_seen_at < @now - interval '90 seconds'        THEN 'offline'
+  WHEN s.sync_state = 'failed'
+    OR s.player_status IN ('fallback','error')
+    OR s.last_playback_error_at > @now - interval '10 minutes'
+    OR s.display_connected = false                          THEN 'degraded'
+  ELSE                                                           'online'
+END
+```
+
+EF Core expresses this as a LINQ projection in one place (`DeviceStatusProjection`), reused by the device list, the dashboard counts and the filters.
+
+## 6. Size estimates (300 devices)
+
+| Table | Growth | Retained size |
+| --- | --- | --- |
+| `device_state` | 300 rows, ~10 updates/s | negligible |
+| `device_heartbeat` | ~86k rows/day | ~2.6 M rows (30 days), < 1 GB |
+| `playback_event` | ~1.7 M rows/day at 15 s ads | ~660 M rows (13 months), ~120–150 GB with indexes |
+| `audit_log` | hundreds/day | negligible |
+
+Proof-of-play dominates storage. When it becomes a problem, add a daily aggregate table and shorten raw retention. That is a Phase 2 analytics decision, deliberately not pre-built.

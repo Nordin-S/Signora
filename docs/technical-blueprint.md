@@ -1,0 +1,155 @@
+# Signora Technical Blueprint v1.0
+
+Development blueprint for the Signora MVP (Phase 1). It turns `product-spec.md` into concrete tables, endpoints, protocols, containers and device software.
+
+`product-spec.md` still uses the old working name "ScreenPilot". Everything here uses **Signora**.
+
+| Document | Contents |
+| --- | --- |
+| [database-schema.md](database-schema.md) | PostgreSQL DDL, tenant isolation, retention, derived device status |
+| [api-spec.md](api-spec.md) | Management and device API: conventions, auth, endpoints, payloads, errors, rate limits |
+| [sync-protocol.md](sync-protocol.md) | Device pairing, tokens, check-in, manifest v1, media fetch, staging and activation, proof-of-play, updates, failure matrix |
+| [player-spec.md](player-spec.md) | Raspberry Pi image, partitions, systemd units, agent and renderer internals, self-update, hardware spike |
+| [infrastructure.md](infrastructure.md) | Docker Compose, networks, secrets, Cloudflare Tunnel/Access/WAF, R2, backups, local development |
+
+Reading order for implementers: this file, then `sync-protocol.md` (the hinge between server and device), then the rest as needed.
+
+**Status.** v1.0 is a design baseline. When implementation contradicts it, fix whichever is wrong in the same change. Once EF Core migrations and the generated OpenAPI document exist, they become authoritative for the schema and the contract, and the matching sections here shrink to rationale.
+
+## 1. Scope
+
+In scope: Phase 1 of the product spec (section 18) and every acceptance criterion in section 19. Out of scope: everything in the YAGNI list in `CLAUDE.md`. The blueprint deliberately leaves no "hooks" for deferred features. Where a later phase will need a change, the change is noted, not pre-built.
+
+## 2. System overview
+
+```mermaid
+flowchart LR
+  B[Browser] -->|HTTPS app.example.com| CF
+  P[Pi agent] -->|HTTPS device.example.com| CF
+  subgraph CF[Cloudflare]
+    ACC[Access: app host only]
+    WAF[WAF + rate limits]
+  end
+  CF -->|Tunnel| CFD[cloudflared]
+  subgraph HOST[Docker host: no published ports]
+    CFD --> API[api: ASP.NET Core<br/>SPA + /api/v1 + /device/v1]
+    API --> PG[(PostgreSQL 18)]
+    WK[worker: Hangfire<br/>ffmpeg + libvips] --> PG
+  end
+  API -->|presign only| R2[(R2 bucket)]
+  WK -->|read originals, write renditions| R2
+  B -->|presigned PUT upload,<br/>presigned GET preview| R2
+  P -->|presigned GET media + releases| R2
+  P --> CACHE[(SD card / NVMe cache)] --> REN[renderer: mpv on KMS/DRM] -->|HDMI| TV[TV]
+```
+
+Processes: `api`, `worker`, `postgres`, `cloudflared` on the server; `signora-agent`, `signora-renderer` and the image-provided `signora-update-guard` on each Pi. Nothing else.
+
+## 3. Technology baseline
+
+| Area | Choice | Notes |
+| --- | --- | --- |
+| Backend runtime | .NET 10 (LTS), ASP.NET Core minimal APIs | One solution, three projects (section 5) |
+| ORM / DB | EF Core 10 + Npgsql, PostgreSQL 18 | PG 18 for native `uuidv7()`; app also generates UUIDv7 with `Guid.CreateVersion7()` |
+| Jobs | Hangfire + Hangfire.PostgreSql | Same database, separate `hangfire` schema |
+| Object storage | AWSSDK.S3 against R2 (`region=auto`, path-style) | Any S3-compatible store; see infrastructure.md for the self-hosted caveat |
+| Ed25519 verify (server) | BouncyCastle.Cryptography | Pure managed. Drop it if the .NET version in use ships native Ed25519 |
+| Media tools | ffmpeg/ffprobe, libvips (`vips`) | Installed in the worker image |
+| Frontend | React + TypeScript, Vite, Tailwind CSS, shadcn/ui, TanStack Query, React Router | Typed client from OpenAPI via `openapi-typescript` + `openapi-fetch` |
+| Admin auth | OIDC authorization code + PKCE, server-side cookie session | Any OIDC provider; Authentik is the reference |
+| Player | Python 3.13 (bundled CPython), httpx, cryptography, pydantic, psutil, Pillow | Bundled interpreter decouples the player from the OS Python |
+| Playback | mpv on KMS/DRM, controlled over its JSON IPC | Confirmed or replaced by the hardware spike |
+| Device OS | Raspberry Pi OS Lite 64-bit (current Debian-based release at image build time) | Read-only overlay root, separate data partition |
+
+## 4. Decision log
+
+Decisions made in this blueprint. Items marked **Δ** change or refine `product-spec.md`. The spec should be updated to match when these are accepted.
+
+| # | Decision | Rationale |
+| --- | --- | --- |
+| D1 Δ | Hostnames: `app.example.com` serves the dashboard and `/api/v1`; `device.example.com` serves `/device/v1` only. Both route to the same `api` container, which enforces host-to-route mapping. | Spec §4.1 asks for same-origin dashboard + API and a separate device hostname. One process is enough at this scale. |
+| D2 Δ | The API container serves the built SPA. No separate frontend container. | One fewer container and proxy config, and cookies stay first-party. |
+| D3 Δ | Media uploads go **browser → R2 directly** via a presigned PUT: `POST /media/uploads`, PUT to R2, then `POST /media/{id}/complete`. Replaces `POST /media/upload`. | Cloudflare caps proxied request bodies at 100 MB on Free/Pro plans, and the upload limit is 2 GB. It also keeps media off the control plane. |
+| D4 Δ | Device access tokens are **opaque random tokens, stored SHA-256-hashed**, valid 15 minutes. Not JWTs. | Revocation becomes immediate (deleting the rows), with no signing keys to manage. A per-request lookup is trivial for hundreds of devices. |
+| D5 Δ | The token exchange is two calls: `POST /device/v1/token/challenge`, then `POST /device/v1/token`. | Spec §4.4 asks for a server challenge. A single-use stored challenge prevents replay. |
+| D6 Δ | A deployment has **one manifest per distinct display configuration** (`deployment_manifest`). Manifests are stored as exact bytes; the ETag is `sha256` of those bytes, and the body carries no hash of itself. | Spec §14.3 resolves display settings per device. Exact bytes let the device verify the body against the ETag. |
+| D7 Δ | Editing a device's display settings re-resolves the manifest of its current desired deployment. The deployment stays the same, the manifest changes. The device compares **manifest hashes**, not deployment IDs. | Rotating a screen should not require redeploying a campaign. Content snapshots stay immutable. |
+| D8 Δ | Full inventory (OS, hardware, EDID) rides in the check-in every 15 minutes. No separate endpoint. | One less endpoint, same data. |
+| D9 | When a device learns it is revoked, it stops playback, deletes its key, deployments and cache, and returns to the pairing screen. | Revocation is used for stolen or decommissioned screens. Re-pairing then needs a fresh admin claim. |
+| D10 | A device belongs to at most one campaign. Deploying campaign B to a device removes it from every other campaign's targets. | Matches "exactly one desired deployment" (§9.4) and keeps "current campaign" truthful. |
+| D11 | Rollback is `POST /deployments/{id}/redeploy`, which re-assigns an existing deployment. It creates no copy. | The device usually still has it cached, and history stays linear. |
+| D12 | The renderer switches to a new deployment at the next item boundary. It does not cut the current ad. | Proof-of-play stays clean, and the switch is still atomic per item. |
+| D13 | If the renderer cannot play any item of a newly activated deployment, the agent switches back to the previous one and reports `activation_failed`. | Bad content never blanks a screen. |
+| D14 | Player releases ship as signed `tar.zst` bundles with an embedded CPython, installed as A/B directories on the data partition. A root-owned guard from the image rolls back unconfirmed releases. There is one global "current" release. | MVP self-update with automatic rollback (§18). Canary and per-device pinning are Phase 2. |
+| D15 | `device_state` holds the latest check-in, updated in place. `device_heartbeat` samples history every 5 minutes. `playback_event` is partitioned monthly. | 300 devices × 2 check-ins/min is fine as updates, wasteful as an append-only log. Thirteen-month proof-of-play retention needs cheap partition drops. |
+| D16 Δ | `GET /api/v1/organization` (the current one) replaces `GET /organizations`. Users are pre-created by email and bound to their OIDC subject on first login. | A single organization in the MVP; no invite system needed. |
+| D17 | MVP device commands are `reboot` and `upload_logs` only. | The spec's check-in returns pending commands, and logs need a trigger. Nothing else is needed yet. |
+| D18 | `device.location` is free text. | Filtering by location only needs text. A location entity is Phase 2 alongside groups. |
+| D19 | Device logs live in journald (persistent, capped). `upload_logs` sends a compressed export. | No custom log files to rotate. |
+| D20 | `/device/v1/media-urls` signs only checksums referenced by the device's desired manifest, its reported active manifest, and the organization fallback. | One device cannot pull another tenant's media. |
+| D21 | Uploads use a single presigned PUT, up to 2 GB. | Ad videos are usually far smaller. Switch to S3 multipart only if large uploads prove unreliable. |
+| D22 | The OpenAPI contract is code-first: generated at build time, committed as `packages/contracts/openapi.json`, and CI fails on drift. | Lowest-friction way to keep the web client and agent fixtures honest. |
+
+## 5. Repository layout (as it will be created)
+
+```
+Signora/
+├── Signora.slnx
+├── apps/
+│   ├── api/Signora.Api/            # ASP.NET Core host: SPA, /api/v1, /device/v1, health
+│   ├── worker/Signora.Worker/      # Hangfire server: media pipeline, maintenance jobs
+│   └── web/                        # React SPA (Vite); build output copied into the api image
+├── packages/
+│   ├── shared/Signora.Core/        # EF Core DbContext, entities, domain services, storage client
+│   └── contracts/openapi.json      # Generated, committed
+├── tests/
+│   ├── Signora.Core.Tests/
+│   └── Signora.Api.Tests/          # Integration tests on Testcontainers PostgreSQL, incl. cross-tenant suite
+├── player/
+│   ├── pyproject.toml              # One Python project, one release artifact
+│   ├── agent/signora_agent/
+│   ├── renderer/signora_renderer/
+│   ├── common/signora_common/      # Paths, IPC protocol, manifest model
+│   ├── tests/
+│   ├── systemd/                    # Unit files, tmpfiles.d, polkit rules
+│   └── image/                      # Image build (pi-gen stage), first-boot scripts, update guard
+├── infrastructure/
+│   ├── docker/                     # Dockerfiles
+│   ├── database/init/              # Role bootstrap script
+│   └── cloudflare/                 # Terraform (written with the first real deployment)
+├── docker-compose.yml
+├── docker-compose.dev.yml
+└── docs/
+```
+
+Directories are created only when code lands in them. `Signora.Core` is the only shared .NET project. The API and the worker both reference it, and neither has further internal layers.
+
+## 6. Cross-cutting rules
+
+- **IDs**: UUIDv7 everywhere. The API renders them as plain UUID strings. Checksums render as `sha256:<64 hex>` in the API and as bare hex on disk and in the database.
+- **Time**: `timestamptz` and ISO 8601 with `Z` everywhere. The server is authoritative for time. The device reports `clockSynced`.
+- **Tenant isolation**: EF Core global query filters, set from the session (management API) or the access token (device API). A save interceptor stamps and validates `organization_id`. Every tenant-owned endpoint gets a cross-tenant test (database-schema.md §3).
+- **Audit**: every mutating management call and every security event writes `audit_log` in the same transaction.
+- **Errors**: RFC 9457 problem details with a stable `code` (api-spec.md §5).
+- **Logging**: structured JSON to stdout (`AddJsonConsole`) on the server, journald on devices. No secrets, tokens, pairing codes or presigned URLs in logs. Codes appear masked, for example `AB**-****`.
+
+## 7. Milestones
+
+Each milestone is a vertical slice that ends in a demo on real hardware and maps to the spec's acceptance criteria (§19). Run the hardware spike (player-spec.md §11) during M0–M1.
+
+| Milestone | Delivers | Exit criteria |
+| --- | --- | --- |
+| **M0 Foundations** | Solution and web scaffolding, dev compose, CI (build, test, OpenAPI drift), migrations baseline, OIDC login, bootstrap owner and org, audit log, tenant filter + cross-tenant test harness | Owner logs in locally. CI is green. A cross-tenant test fails when the filter is removed. |
+| **M1 Pair a Pi** | Pairing, token and check-in endpoints. Agent identity, pairing and check-in. Renderer pairing and idle screens. Devices page, claim, revoke, derived status. | §19 "Device onboarding" passes on a Pi 4 and a Pi 5 |
+| **M2 Media and ads** | Presigned upload, worker pipeline (probe, transcode, thumbnails), media library, advertisement editor with preview and aspect warning | §19 "Advertisement management" passes. A 1 GB HDR phone video becomes a working H.264 rendition. |
+| **M3 Playlists and deploy** | Playlist editor (`If-Match`), campaigns, deploy preview, deployment snapshot and manifests, deployment status page, redeploy | §19 "Playlist management" passes. A deploy to 3 devices with 2 rotations yields 2 manifests. |
+| **M4 Sync and playback** | Manifest fetch with ETag, media URLs, resumable download + verify, staging, atomic activation, renderer playlists with fit and rotation, sync status, proof-of-play | §19 "Deployment" and "Playback" pass, except the offline and power items |
+| **M5 Resilience** | Production image (overlay root, data partition, watchdogs, boot config), cache eviction, activation fallback | 72-hour offline test with a reboot. 20 random power pulls mid-sync with zero broken screens. |
+| **M6 Updates** | Release build + signing in CI, release endpoints, updater, update guard | A remote update installs. A deliberately broken release rolls back by itself. |
+| **M7 Hardening** | Rate limits, Cloudflare WAF/Access rules, backups, security checklist, runbooks | §19 "Security" passes, verified from outside the network |
+
+## 8. Next documents
+
+1. Security threat model (`security.md`): STRIDE over pairing, tokens, media URLs, releases, and a physically stolen device.
+2. Epic and story breakdown from the milestones above.
+3. Operations runbook once M7 lands.

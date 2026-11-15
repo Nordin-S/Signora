@@ -7,24 +7,27 @@ Guidance for Claude Code when working in this repository.
 **Signora** is a self-hosted / privately hosted digital signage platform: a central web app manages ads, playlists and deployments, and Raspberry Pi players pull that content and play it on TVs, offline-first.
 
 - The source of truth for requirements is `docs/product-spec.md`. It still uses the earlier working name **ScreenPilot**; read "ScreenPilot" as "Signora" everywhere (ScreenPilot Cloud = Signora Cloud, ScreenPilot Player = Signora Player, `screenpilot-agent.service` = `signora-agent.service`, `/var/lib/screenpilot` = `/var/lib/signora`).
-- Status: **pre-implementation**. Only the spec exists. The next documents, in order, are: PostgreSQL schema, OpenAPI contract, player state machine, security threat model, then epics/stories.
-- When the spec and code disagree, flag it rather than silently picking one. When a decision changes, update the spec in the same change.
+- Status: **pre-implementation**. The spec and the technical blueprint v1.0 exist; no code yet. Next documents: security threat model, then epics/stories.
+- **Technical blueprint**: start at `docs/technical-blueprint.md` (scope, decision log D1–D22, milestones M0–M7). Concrete design lives in `docs/database-schema.md`, `docs/api-spec.md`, `docs/sync-protocol.md`, `docs/player-spec.md` and `docs/infrastructure.md`. Implement against these. Decisions marked Δ in the log refine `product-spec.md` and take precedence over it.
+- When the docs and the code disagree, flag it rather than silently picking one. When a decision changes, update the affected doc in the same change.
 
 ## Components
 
 | Component | Tech | Planned path |
 | --- | --- | --- |
-| Web dashboard | React + TypeScript, Tailwind CSS, shadcn/ui | `apps/web/` |
-| Backend API | ASP.NET Core, EF Core, PostgreSQL | `apps/api/` |
-| Worker | Hangfire (or equivalent), FFmpeg/ffprobe | `apps/worker/` |
-| Player agent | Python, SQLite (WAL), systemd | `player/agent/` |
-| Player renderer | mpv on KMS/DRM (pending hardware spike) | `player/renderer/` |
+| Web dashboard | React + TypeScript, Vite, Tailwind CSS, shadcn/ui (served by the API container) | `apps/web/` |
+| Backend API | .NET 10 ASP.NET Core, EF Core 10, PostgreSQL 18 | `apps/api/Signora.Api/` |
+| Worker | Hangfire, FFmpeg/ffprobe, libvips | `apps/worker/Signora.Worker/` |
+| Shared .NET core | DbContext, entities, domain services | `packages/shared/Signora.Core/` |
+| API contract | Generated OpenAPI, committed | `packages/contracts/openapi.json` |
+| Player agent | Python 3.13 (bundled), SQLite (WAL), systemd | `player/agent/` |
+| Player renderer | Python controller driving mpv on KMS/DRM (pending hardware spike) | `player/renderer/` |
 | Media storage | S3 API: Cloudflare R2 default, MinIO for full self-hosting | — |
 | Ingress | Cloudflare Tunnel (`cloudflared`) | `infrastructure/cloudflare/` |
 | Auth | OIDC (e.g. Authentik), optional Cloudflare Access on the dashboard | — |
 | Local dev / deploy | Docker Compose | `docker-compose.yml` |
 
-Full planned layout: spec section 21. Create directories only when there is code to put in them.
+Full planned layout: `docs/technical-blueprint.md` §5 (refines spec §21). Create directories only when there is code to put in them.
 
 ## Commands
 
@@ -43,7 +46,8 @@ None yet. Add build, test, lint and run commands here as each component is scaff
 ## Invariants and conventions
 
 **Security**
-- Device identity: Ed25519 key pair generated on the device; private key never leaves it (mode 0600). Devices get 15-minute access tokens by signing a server challenge. No long-lived bearer tokens, ever.
+- Device identity: Ed25519 key pair generated on the device; private key never leaves it (mode 0600). Devices get 15-minute **opaque** access tokens (stored SHA-256-hashed, so revocation is immediate) by signing a single-use server challenge. No long-lived bearer tokens, ever.
+- The server never holds the player release signing key. Releases are signed in CI and verified on the device.
 - Pairing codes: 8 chars, 15-minute expiry, single use, pairing endpoint rate-limited per IP.
 - The generic player image contains no secrets. Tunnel credentials never go to devices.
 - Only Cloudflare Tunnel exposes the app. Do not publish backend or database ports to the host; PostgreSQL stays on internal Docker networks.
@@ -52,8 +56,10 @@ None yet. Add build, test, lint and run commands here as each component is scaff
 
 **API**
 - Management API: `/api/v1/…` (session auth). Device API: `/device/v1/…` (device-token auth). Never mix auth schemes or share route groups.
-- Dashboard and management API share one hostname (no CORS, first-party cookies). The device API has its own hostname.
-- The OpenAPI document in `packages/contracts/` will be the contract; the spec tables are illustrative.
+- Hostnames: `app.example.com` (SPA + `/api/v1`) and `device.example.com` (`/device/v1` only), both served by one `api` process that enforces the split with `RequireHost`.
+- Media uploads go browser → R2 via presigned PUT, never through the API or tunnel (Cloudflare caps proxied bodies at 100 MB).
+- Manifests are stored and served as exact bytes; the ETag is their SHA-256, and devices compare manifest hashes, not deployment IDs.
+- The OpenAPI document is code-first: generated at build into `packages/contracts/openapi.json`, committed, and CI fails on drift.
 
 **Data**
 - UUIDv7 for every primary key. All timestamps UTC. Explicit `position` field for ordering.
