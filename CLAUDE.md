@@ -8,7 +8,7 @@ Guidance for Claude Code when working in this repository.
 
 - The source of truth for requirements is `docs/product-spec.md`. It still uses the earlier working name **ScreenPilot**; read "ScreenPilot" as "Signora" everywhere (ScreenPilot Cloud = Signora Cloud, ScreenPilot Player = Signora Player, `screenpilot-agent.service` = `signora-agent.service`, `/var/lib/screenpilot` = `/var/lib/signora`).
 - Status: **pre-implementation**. The spec and the technical blueprint v1.0 exist; no code yet. Next documents: security threat model, then epics/stories.
-- **Technical blueprint**: start at `docs/technical-blueprint.md` (scope, decision log D1–D22, milestones M0–M7). Concrete design lives in `docs/database-schema.md`, `docs/api-spec.md`, `docs/sync-protocol.md`, `docs/player-spec.md` and `docs/infrastructure.md`. Implement against these. Decisions marked Δ in the log refine `product-spec.md` and take precedence over it.
+- **Technical blueprint**: start at `docs/technical-blueprint.md` (scope, decision log D1–D24, milestones M0–M7). Concrete design lives in `docs/database-schema.md`, `docs/api-spec.md`, `docs/sync-protocol.md`, `docs/player-spec.md` and `docs/infrastructure.md`. Implement against these. Decisions marked Δ in the log refine `product-spec.md` and take precedence over it.
 - When the docs and the code disagree, flag it rather than silently picking one. When a decision changes, update the affected doc in the same change.
 
 ## Components
@@ -105,8 +105,25 @@ This is an MVP. Build only what Phase 1 (spec section 18) and the acceptance cri
 
 Check spec section 23 before relying on any of these: renderer choice (mpv vs GStreamer, pending a one-week Pi 4/Pi 5 spike), 4K in MVP (default no), groups in MVP (default no), image provisioning (one generic signed image), proof-of-play retention (13 months), self-hosted media (S3 API, MinIO supported).
 
-## Git workflow
+## Frontend
+
+- **Mobile-first and fully usable on desktop.** Write base styles for phone width and add `sm:`/`md:`/`lg:` enhancements upward. Never start from desktop and patch down.
+- Follow the rules in `docs/product-spec.md` §15.7: 360 px minimum with no horizontal scroll, 44 px touch targets, no hover-only actions, tables become cards below `md`, and drag-and-drop works by touch and keyboard with move up/down fallbacks.
+- Every end-to-end test runs in both Playwright projects (`phone`, `desktop`). A UI change is done when both pass.
+
+## Workflow
+
+Work is tracked on GitHub: milestones **M0–M7** (from `docs/technical-blueprint.md` §7), labels `area:api|web|player|infra|docs`, and the **Signora** project board (Todo → In progress → In review → Done).
+
+- **The docs own the design, the issues own the state of the work.** Issues link to doc sections instead of copying them. If an issue reveals a design change, update the doc in the same PR.
+- **Picking work:** take a Todo issue in the current milestone with no open blockers (check its "Depends on" list and blocked-by links). Assign it to yourself and move it to In progress **before** starting. Never work an issue that is assigned to someone else or already In progress. This is how parallel agents avoid duplicate work.
+- **Reading an issue:** `gh issue view <n>`, then read the doc sections it links.
+- **Branches:** from `dev`, named `feature/<issue>-<short-name>`, `fix/<issue>-<short-name>` or `docs/<short-name>`. Use one issue per branch and one branch per agent; use a git worktree when agents run in parallel on one machine.
+- **PRs:** target `dev` and include `Closes #<issue>`. Move the issue to In review when the PR opens. Merging closes the issue.
+- **New work found mid-task:** open a new issue (with milestone and labels) instead of widening the current PR.
+
+## Git
 
 - `main`: releasable history only. Do not commit directly.
-- `dev`: integration branch. Branch features from `dev` (`feature/<short-name>`, `fix/<short-name>`) and merge back into `dev` via PR. Merge `dev` into `main` to release.
+- `dev`: integration branch. Every change lands via PR into `dev`. Merge `dev` into `main` to release.
 - Commit or push only when asked.

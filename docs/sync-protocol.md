@@ -42,8 +42,8 @@ sequenceDiagram
   participant S as Server
   participant U as Admin (dashboard)
   A->>S: POST /device/v1/pairing {publicKey, deviceInfo}
-  S-->>A: 201 {code, displayCode, expiresAt}
-  A->>R: show_pairing {displayCode, expiresAt, network}
+  S-->>A: 201 {code, displayCode, expiresAt, claimUrl}
+  A->>R: show_pairing {displayCode, claimUrl, expiresAt, network}
   loop every 5 s until claimed or expired
     A->>S: POST /token/challenge
     S-->>A: {challengeId, nonce}
@@ -59,6 +59,7 @@ sequenceDiagram
 ```
 
 Rules:
+- **QR code:** the renderer encodes `claimUrl` as a QR code next to the typed code (decision D24). The code is in the URL fragment, so scanning it sends nothing new to any server.
 - **Code format:** 8 symbols of Crockford base32 (`0-9 A-Z` without `I L O U`, so about 40 bits). Shown on screen as `XXXX-XXXX`. Codes are unique among unclaimed pairings, and the server retries generation on collision.
 - **Expiry:** 15 minutes. On `410 pairing_expired`, the agent calls `/pairing` again with the **same key** and gets a new code. The screen updates without a flicker to black.
 - **Single use:** the claim sets `claimed_at` and the code stops matching. Other open pairings for that fingerprint are deleted.

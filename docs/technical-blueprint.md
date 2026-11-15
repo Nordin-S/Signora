@@ -55,7 +55,8 @@ Processes: `api`, `worker`, `postgres`, `cloudflared` on the server; `signora-ag
 | Object storage | AWSSDK.S3 against R2 (`region=auto`, path-style) | Any S3-compatible store; see infrastructure.md for the self-hosted caveat |
 | Ed25519 verify (server) | BouncyCastle.Cryptography | Pure managed. Drop it if the .NET version in use ships native Ed25519 |
 | Media tools | ffmpeg/ffprobe, libvips (`vips`) | Installed in the worker image |
-| Frontend | React + TypeScript, Vite, Tailwind CSS, shadcn/ui, TanStack Query, React Router | Typed client from OpenAPI via `openapi-typescript` + `openapi-fetch` |
+| Frontend | React + TypeScript, Vite, Tailwind CSS, shadcn/ui, TanStack Query, React Router, dnd-kit | Mobile-first (D23). Typed client from OpenAPI via `openapi-typescript` + `openapi-fetch`. |
+| Frontend tests | Vitest + Testing Library; Playwright end-to-end with phone (360×780, touch) and desktop (1280×800) projects | Both projects run in CI |
 | Admin auth | OIDC authorization code + PKCE, server-side cookie session | Any OIDC provider; Authentik is the reference |
 | Player | Python 3.13 (bundled CPython), httpx, cryptography, pydantic, psutil, Pillow | Bundled interpreter decouples the player from the OS Python |
 | Playback | mpv on KMS/DRM, controlled over its JSON IPC | Confirmed or replaced by the hardware spike |
@@ -89,6 +90,8 @@ Decisions made in this blueprint. Items marked **Δ** change or refine `product-
 | D20 | `/device/v1/media-urls` signs only checksums referenced by the device's desired manifest, its reported active manifest, and the organization fallback. | One device cannot pull another tenant's media. |
 | D21 | Uploads use a single presigned PUT, up to 2 GB. | Ad videos are usually far smaller. Switch to S3 multipart only if large uploads prove unreliable. |
 | D22 | The OpenAPI contract is code-first: generated at build time, committed as `packages/contracts/openapi.json`, and CI fails on drift. | Lowest-friction way to keep the web client and agent fixtures honest. |
+| D23 Δ | The dashboard is mobile-first and fully usable on phone and desktop, with phone-primary and desktop-primary tasks defined in `product-spec.md` §15.7. Playwright runs every end-to-end test at both sizes. | Installers claim and check screens standing next to the TV. Retrofitting responsiveness costs far more than starting with it. |
+| D24 Δ | The pairing screen shows a QR code for `https://app.example.com/devices/claim#code=<code>`. The server builds it and returns it as `claimUrl`. The code travels in the URL **fragment**, which never reaches servers, proxies or logs. The SPA keeps it in `sessionStorage` across the login redirect. | A scan-to-claim flow on a phone, with no typing. It exposes nothing new, because the code is already on screen. |
 
 ## 5. Repository layout (as it will be created)
 
@@ -131,6 +134,8 @@ Directories are created only when code lands in them. `Signora.Core` is the only
 - **Tenant isolation**: EF Core global query filters, set from the session (management API) or the access token (device API). A save interceptor stamps and validates `organization_id`. Every tenant-owned endpoint gets a cross-tenant test (database-schema.md §3).
 - **Audit**: every mutating management call and every security event writes `audit_log` in the same transaction.
 - **Errors**: RFC 9457 problem details with a stable `code` (api-spec.md §5).
+- **UI**: mobile-first, following the rules in `product-spec.md` §15.7. A UI change is done only when it passes the Playwright phone and desktop projects.
+- **Work tracking**: GitHub milestones M0–M7 and the "Signora" project board. The docs own the design and the issues own the state of the work (`CLAUDE.md`, "Workflow").
 - **Logging**: structured JSON to stdout (`AddJsonConsole`) on the server, journald on devices. No secrets, tokens, pairing codes or presigned URLs in logs. Codes appear masked, for example `AB**-****`.
 
 ## 7. Milestones
@@ -139,8 +144,8 @@ Each milestone is a vertical slice that ends in a demo on real hardware and maps
 
 | Milestone | Delivers | Exit criteria |
 | --- | --- | --- |
-| **M0 Foundations** | Solution and web scaffolding, dev compose, CI (build, test, OpenAPI drift), migrations baseline, OIDC login, bootstrap owner and org, audit log, tenant filter + cross-tenant test harness | Owner logs in locally. CI is green. A cross-tenant test fails when the filter is removed. |
-| **M1 Pair a Pi** | Pairing, token and check-in endpoints. Agent identity, pairing and check-in. Renderer pairing and idle screens. Devices page, claim, revoke, derived status. | §19 "Device onboarding" passes on a Pi 4 and a Pi 5 |
+| **M0 Foundations** | Solution and web scaffolding with a responsive app shell, dev compose, CI (build, test, OpenAPI drift, Playwright phone + desktop), migrations baseline, OIDC login, bootstrap owner and org, audit log, tenant filter + cross-tenant test harness | Owner logs in locally on a phone-size and a desktop viewport. CI is green. A cross-tenant test fails when the filter is removed. |
+| **M1 Pair a Pi** | Pairing, token and check-in endpoints. Agent identity, pairing and check-in. Renderer pairing screen with QR code, and idle screen. Devices page, claim (typed and QR), revoke, derived status. | §19 "Device onboarding" passes on a Pi 4 and a Pi 5, including scan-to-claim from a phone |
 | **M2 Media and ads** | Presigned upload, worker pipeline (probe, transcode, thumbnails), media library, advertisement editor with preview and aspect warning | §19 "Advertisement management" passes. A 1 GB HDR phone video becomes a working H.264 rendition. |
 | **M3 Playlists and deploy** | Playlist editor (`If-Match`), campaigns, deploy preview, deployment snapshot and manifests, deployment status page, redeploy | §19 "Playlist management" passes. A deploy to 3 devices with 2 rotations yields 2 manifests. |
 | **M4 Sync and playback** | Manifest fetch with ETag, media URLs, resumable download + verify, staging, atomic activation, renderer playlists with fit and rotation, sync status, proof-of-play | §19 "Deployment" and "Playback" pass, except the offline and power items |

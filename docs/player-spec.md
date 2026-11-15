@@ -365,7 +365,7 @@ signora_renderer/
 └── health.py       stall detection, watchdog decisions
 ```
 
-Dependencies: `pydantic` (shared manifest model from `signora_common`) and `Pillow`.
+Dependencies: `pydantic` (shared manifest model from `signora_common`), `Pillow`, and `segno` (pure-Python QR encoder) for the pairing screen.
 
 ### 7.2 mpv invocation
 
@@ -407,7 +407,7 @@ Pillow renders PNGs at the output size in logical orientation (portrait size whe
 
 | Screen | Content |
 | --- | --- |
-| Pairing | Signora wordmark, the code in ~20 % screen-height monospace, "Go to *app.example.com* → Devices → Add device and enter this code", expiry countdown (updated each minute), network line ("Ethernet 10.0.0.12" / "Wi-Fi *ssid*" / "No network: connect a cable"), hostname, player version |
+| Pairing | Signora wordmark; the code in ~20 % screen-height monospace; a QR code of `claimUrl` (D24), at least 35 % of the short screen edge, error correction level M, quiet zone 4 modules, black on white, so it scans from about 2 m; "Scan with your phone, or go to *app.example.com* → Devices → Add device and enter this code"; expiry countdown (updated each minute); network line ("Ethernet 10.0.0.12" / "Wi-Fi *ssid*" / "No network: connect a cable"), hostname, player version |
 | Idle | Device name, "Waiting for content", small network and version footer |
 | Black | Used briefly for wipe and on the first start with nothing valid |
 | Fallback | The organization fallback image (from cache), else black |
@@ -435,7 +435,7 @@ Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660,
 | R → A | `play_ended` | full proof-of-play event (sync-protocol.md §11) |
 | R → A | `item_error` | `itemId`, `checksum`, `code` (`open_failed`/`decode_failed`/`suspect_file`), `detail` |
 | A → R | `activate` | `manifestHash` (renderer reads `active`) |
-| A → R | `show_pairing` | `displayCode`, `expiresAt`, `network`, `dashboardHint` |
+| A → R | `show_pairing` | `displayCode`, `claimUrl`, `expiresAt`, `network`, `dashboardHint` |
 | A → R | `show_idle` | `deviceName`, `rotation` |
 | A → R | `show_black` | — |
 | A → R | `ack` | `eventIds` (persisted proof-of-play events; renderer drops them from its queue) |
