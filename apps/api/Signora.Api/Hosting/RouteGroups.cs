@@ -6,11 +6,14 @@ namespace Signora.Api.Hosting;
 /// </summary>
 internal static class RouteGroups
 {
+    public const string AppPrefix = "/api/v1";
+    public const string DevicePrefix = "/device/v1";
+
     /// <summary>Management API, session auth.</summary>
     public static RouteGroupBuilder MapAppApi(this IEndpointRouteBuilder endpoints) =>
-        endpoints.MapGroup("/api/v1").RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App);
+        endpoints.MapGroup(AppPrefix).RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App);
 
     /// <summary>Device API, device-token auth.</summary>
     public static RouteGroupBuilder MapDeviceApi(this IEndpointRouteBuilder endpoints) =>
-        endpoints.MapGroup("/device/v1").RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().Device);
+        endpoints.MapGroup(DevicePrefix).RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().Device);
 }

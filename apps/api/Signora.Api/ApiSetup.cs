@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Signora.Api.Errors;
 using Signora.Api.Hosting;
+using Signora.Core.Audit;
 using Signora.Core.Data;
 
 namespace Signora.Api;
@@ -19,6 +20,9 @@ internal static class ApiSetup
         builder.Services.AddSingleton(ApiHosts.FromServices);
         builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = Problems.Customize);
         builder.Services.AddSignoraDatabase(builder.Configuration);
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddScoped<IAuditActorSource, HttpAuditActorSource>();
+        builder.Services.AddScoped<AuditTrail>();
         // Storage joins readiness with the media pipeline.
         builder.Services.AddHealthChecks()
             .AddCheck<DatabaseReadyCheck>("database", timeout: TimeSpan.FromSeconds(5));
