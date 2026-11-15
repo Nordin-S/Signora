@@ -3,7 +3,8 @@ using Microsoft.AspNetCore.Mvc.Testing;
 
 namespace Signora.Api.Tests;
 
-public sealed class HealthzTests(WebApplicationFactory<Program> factory)
+/// <summary>Smoke test of the real Program (Development environment, localhost accepted).</summary>
+public sealed class ProgramTests(WebApplicationFactory<Program> factory)
     : IClassFixture<WebApplicationFactory<Program>>
 {
     [Fact]

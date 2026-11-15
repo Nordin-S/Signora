@@ -12,5 +12,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Signora.Api.Tests/Signora.Api.Tests.csproj" />
+    <Project Path="tests/Signora.Core.Tests/Signora.Core.Tests.csproj" />
   </Folder>
 </Solution>

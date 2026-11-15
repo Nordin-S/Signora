@@ -1,7 +1,9 @@
+using Signora.Api;
+
 var builder = WebApplication.CreateBuilder(args);
+builder.AddSignoraApi();
 
 var app = builder.Build();
-
-app.MapGet("/healthz", () => "ok");
+app.UseSignoraApi();
 
 app.Run();

@@ -284,7 +284,7 @@ The code depends only on the S3 API (presign GET/PUT, HEAD, GET, PUT, DELETE). F
 
 ## 7. Configuration reference
 
-Settings are environment variables (`__` separates sections). Defaults are shown.
+Settings are environment variables (`__` separates sections). Defaults are shown. `Signora__Hosts__*` are required outside Development: the API refuses to start without them.
 
 | Key | Example / default | Used by |
 | --- | --- | --- |
@@ -370,7 +370,7 @@ volumes: { pgdata-dev: {} }
 
 | Component | Command | Notes |
 | --- | --- | --- |
-| API | `dotnet watch --project apps/api/Signora.Api` | `ASPNETCORE_ENVIRONMENT=Development`: both host bindings accept `localhost`, the device API is served at `http://localhost:5080/device/v1` |
+| API | `dotnet watch --project apps/api/Signora.Api` | `ASPNETCORE_ENVIRONMENT=Development`: both host bindings accept `localhost`, the device API is served at `http://localhost:5080/device/v1`, health at `http://localhost:8081/health/live` |
 | Worker | `dotnet watch --project apps/worker/Signora.Worker` | Needs local `ffmpeg` and `vips` |
 | Web | `npm run dev` in `apps/web` | Vite proxies `/api`, `/auth` and `/healthz` to the API (`SIGNORA_API_URL`, default `http://localhost:5080`) |
 | Player | `uv run signora-agent --data-dir ./.player-data` and `uv run signora-renderer --windowed` | Dev mode: `allow_insecure_http`, mpv `--vo=gpu` in a window, data dir outside `/var/lib` |

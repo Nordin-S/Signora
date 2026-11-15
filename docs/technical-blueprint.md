@@ -137,7 +137,7 @@ Directories are created only when code lands in them. `Signora.Core` is the only
 - **Errors**: RFC 9457 problem details with a stable `code` (api-spec.md §5).
 - **UI**: mobile-first, following the rules in `product-spec.md` §15.7. A UI change is done only when it passes the Playwright phone and desktop projects.
 - **Work tracking**: GitHub milestones M0–M7 and the "Signora" project board. The docs own the design and the issues own the state of the work (`CLAUDE.md`, "Workflow").
-- **Logging**: structured JSON to stdout (`AddJsonConsole`) on the server, journald on devices. No secrets, tokens, pairing codes or presigned URLs in logs. Codes appear masked, for example `AB**-****`.
+- **Logging**: structured JSON to stdout (`AddJsonConsole`) on the server, journald on devices. No secrets, tokens, pairing codes or presigned URLs in logs. Use `Signora.Core.Logging.Redact`: codes appear masked (`AB**-****`), tokens as a SHA-256 fingerprint (`sha256:1a2b3c4d`), URLs without query or user info. The JSON console formatter is configured in `appsettings.json` (`Logging:Console:FormatterName = json`, scopes on, so every request log carries `TraceId`).
 
 ## 7. Milestones
 
