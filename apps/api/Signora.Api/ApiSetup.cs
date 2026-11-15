@@ -68,10 +68,22 @@ internal static class ApiSetup
 
         app.MapGet("/healthz", () => "ok").RequireHost(hosts.App);
 
+        // api-spec.md §2: API responses are never cached by shared caches, nor reused unvalidated.
+        app.Use((context, next) =>
+        {
+            if (context.Request.Path.StartsWithSegments(RouteGroups.AppPrefix)
+                || context.Request.Path.StartsWithSegments(RouteGroups.DevicePrefix))
+            {
+                context.Response.Headers.CacheControl = "private, no-cache";
+            }
+
+            return next(context);
+        });
+
         app.UseAuthentication();
         app.UseTenant();
-        app.MapAppApi().RequireTenant()
-            .MapOrganizationEndpoints();
+        app.RequireTenantForAppApi();
+        app.MapAppApi().MapOrganizationEndpoints();
 
         return app;
     }

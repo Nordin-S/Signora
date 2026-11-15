@@ -90,14 +90,25 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
         }
 
         await using var member = postgres.CreateContext(a.Organization.Id);
-        var adminTenant = new TenantContext();
-        adminTenant.Set(a.Organization.Id, isPlatformAdmin: true);
-        await using var admin = CreateContext(adminTenant);
+        await using var admin = postgres.CreateContext(a.Organization.Id, isPlatformAdmin: true);
+        await using var none = postgres.CreateContext();
 
         var seenByMember = await member.AuditLog.Select(x => x.OrganizationId).Distinct().ToListAsync(Ct);
         Assert.Equal([a.Organization.Id], seenByMember.Cast<Guid>());
         Assert.True(await admin.AuditLog.AnyAsync(x => x.Id == platform.Id, Ct));
         Assert.False(await admin.AuditLog.AnyAsync(x => x.OrganizationId == b.Organization.Id, Ct));
+        // NULL == NULL must not let a context without a tenant see platform rows.
+        Assert.False(await none.AuditLog.AnyAsync(x => x.Id == platform.Id, Ct));
+    }
+
+    [Fact]
+    public async Task An_audit_entry_for_another_organization_throws()
+    {
+        var (a, b) = await SeedTwoTenantsAsync();
+        await using var db = postgres.CreateContext(a.Organization.Id);
+        db.AuditLog.Add(new AuditLog { OrganizationId = b.Organization.Id, ActorType = ActorType.System, Action = "test.foreign" });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync(Ct));
     }
 
     [Fact]
@@ -168,6 +179,18 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
         tenant.Set(Guid.CreateVersion7());
 
         Assert.Throws<InvalidOperationException>(() => tenant.Set(Guid.CreateVersion7()));
+        Assert.Throws<InvalidOperationException>(() => tenant.Set(tenant.OrganizationId!.Value, isPlatformAdmin: true));
+    }
+
+    [Fact]
+    public async Task Current_organization_is_the_tenants_own_or_none()
+    {
+        var (a, _) = await SeedTwoTenantsAsync();
+        await using var asA = postgres.CreateContext(a.Organization.Id);
+        await using var none = postgres.CreateContext();
+
+        Assert.Equal(a.Organization.Id, (await asA.CurrentOrganization.SingleAsync(Ct)).Id);
+        Assert.Empty(await none.CurrentOrganization.ToListAsync(Ct));
     }
 
     /// <summary>database-schema.md §3, step 4.</summary>
@@ -196,13 +219,6 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
         }
 
         return dir?.FullName ?? throw new InvalidOperationException("Signora.slnx not found above the test output.");
-    }
-
-    private SignoraDbContext CreateContext(TenantContext tenant)
-    {
-        var options = new DbContextOptionsBuilder<SignoraDbContext>();
-        DatabaseSetup.Configure(options, postgres.AppConnectionString, new TimestampInterceptor(TimeProvider.System));
-        return new SignoraDbContext(options.Options, tenant);
     }
 
     private async Task<AppUser> SeedUserAsync()

@@ -43,15 +43,19 @@ public sealed class PostgresFixture : IAsyncLifetime
     public ValueTask DisposeAsync() => _container.DisposeAsync();
 
     /// <summary>A signora_app context acting for <paramref name="organizationId"/> (none: no tenant).</summary>
-    public SignoraDbContext CreateContext(Guid? organizationId = null, TimeProvider? time = null) =>
-        CreateContext(AppConnectionString, organizationId, time);
+    public SignoraDbContext CreateContext(Guid? organizationId = null, TimeProvider? time = null, bool isPlatformAdmin = false) =>
+        CreateContext(AppConnectionString, organizationId, time, isPlatformAdmin);
 
-    public static SignoraDbContext CreateContext(string connectionString, Guid? organizationId, TimeProvider? time = null)
+    public static SignoraDbContext CreateContext(
+        string connectionString,
+        Guid? organizationId,
+        TimeProvider? time = null,
+        bool isPlatformAdmin = false)
     {
         var tenant = new TenantContext();
         if (organizationId is { } id)
         {
-            tenant.Set(id);
+            tenant.Set(id, isPlatformAdmin);
         }
 
         var options = new DbContextOptionsBuilder<SignoraDbContext>();

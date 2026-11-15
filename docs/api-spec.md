@@ -30,7 +30,7 @@ The behaviour of device endpoints (when to call what, retries, state transitions
 | Pagination | `?limit=50&cursor=<opaque>` with default 50, max 200. The response is `{ "items": [...], "nextCursor": "..." \| null }`. Cursors encode `(sort key, id)`. |
 | Concurrency | Single-resource GETs return `ETag` (row `xmin`). `PUT /playlists/{id}` **requires** `If-Match` (`428` without it). `PATCH` honors it when present. A mismatch returns `412 precondition_failed`. |
 | Validation | `400` with problem details plus `errors: { field: [messages] }` |
-| Caching | API responses send `Cache-Control: private, no-cache`. SPA hashed assets get `public, max-age=31536000, immutable`; `index.html` gets `no-cache`. |
+| Caching | API responses (`/api/v1`, `/device/v1`) send `Cache-Control: private, no-cache`. SPA hashed assets get `public, max-age=31536000, immutable`; `index.html` gets `no-cache`. |
 | Client IP | Taken from `CF-Connecting-IP`. Trusted because only `cloudflared` can reach the API. |
 | Request size | 1 MB max on all JSON endpoints, 10 MB on `/device/v1/logs` |
 
@@ -424,7 +424,7 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 Writing entries (`AuditTrail` in `Signora.Core`):
 - `Record(action, entity, details?)` adds the row to the same DbContext as the change. The caller's `SaveChanges` therefore commits or rolls back both together. Call it before saving. For a modified entity, `details.changes` is filled from the change tracker as `{"changes": {"name": {"old": "A", "new": "B"}}}`. It lists only fields whose value actually changed, uses camelCase names and snake_case enum values, and leaves out row versions, timestamps and secret-like fields. Detail keys are camelCased. `Record(action, targetType?, targetId?, details?)` covers events without a tracked entity, such as a denied login. Changes made with `ExecuteUpdate`/`ExecuteDelete` must pass their details explicitly.
 - A guard throws if any key the caller passes in `details`, at any depth, contains `token`, `secret`, `password`, `code` or `url` (case-insensitive). Actions must look like `device.revoked`.
-- The actor comes from the request. The principal's `signora:user_id`, `signora:device_id` and `signora:organization_id` claims give the identity. Without an identity (a denied login, a rejected pairing), `/device/v1` requests are device actors and the rest are user actors. The IP is taken from `CF-Connecting-IP`, falling back to the connection address in local development. The user agent is cut to 512 characters.
+- The entry's `organization_id` is the request's tenant (database-schema.md §3), or NULL without one. The actor comes from the request: the principal's `signora:user_id` and `signora:device_id` claims give the identity. Without an identity (a denied login, a rejected pairing), `/device/v1` requests are device actors and the rest are user actors. The IP is taken from `CF-Connecting-IP`, falling back to the connection address in local development. The user agent is cut to 512 characters.
 
 ## 7. Rate limits
 

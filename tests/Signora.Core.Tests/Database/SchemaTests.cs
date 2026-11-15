@@ -24,7 +24,8 @@ public sealed class SchemaTests(PostgresFixture postgres)
     [Fact]
     public async Task App_role_can_insert_and_read_audit_log_but_not_change_it()
     {
-        await using var db = postgres.CreateContext();
+        // A platform row (no organization), read back as a platform admin.
+        await using var db = postgres.CreateContext(Guid.CreateVersion7(), isPlatformAdmin: true);
         var entry = new AuditLog { ActorType = ActorType.System, Action = "test.appended" };
         db.AuditLog.Add(entry);
         await db.SaveChangesAsync(Ct);

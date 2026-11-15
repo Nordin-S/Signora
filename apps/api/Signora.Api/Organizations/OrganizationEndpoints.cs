@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Signora.Core.Data;
 using Signora.Core.Organizations;
-using Signora.Core.Tenancy;
 
 namespace Signora.Api.Organizations;
 
@@ -14,10 +13,9 @@ internal static class OrganizationEndpoints
         return api;
     }
 
-    private static async Task<IResult> GetAsync(SignoraDbContext db, TenantContext tenant, HttpContext http, CancellationToken ct)
+    private static async Task<IResult> GetAsync(SignoraDbContext db, HttpContext http, CancellationToken ct)
     {
-        // organization is a platform table (no tenant filter), so select it by the tenant explicitly.
-        var organization = await db.Organizations.AsNoTracking().SingleOrDefaultAsync(o => o.Id == tenant.OrganizationId, ct);
+        var organization = await db.CurrentOrganization.AsNoTracking().SingleOrDefaultAsync(ct);
         if (organization is null)
         {
             return TypedResults.NotFound();

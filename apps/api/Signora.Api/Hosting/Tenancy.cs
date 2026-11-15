@@ -24,13 +24,20 @@ internal static class Tenancy
         });
 
     /// <summary>
-    /// 401 <c>unauthenticated</c> without a tenant. Fails closed for every tenant-scoped group,
+    /// 401 <c>unauthenticated</c> for any <c>/api/v1</c> request without a tenant, before routing to
+    /// an endpoint: before model binding, and for every kind of endpoint (or none). Fails closed
     /// independent of which authentication scheme ran.
     /// </summary>
-    public static TBuilder RequireTenant<TBuilder>(this TBuilder builder)
-        where TBuilder : IEndpointConventionBuilder =>
-        builder.AddEndpointFilter(async (context, next) =>
-            context.HttpContext.RequestServices.GetRequiredService<TenantContext>().OrganizationId is null
-                ? TypedResults.Problem(statusCode: StatusCodes.Status401Unauthorized)
-                : await next(context));
+    public static IApplicationBuilder RequireTenantForAppApi(this IApplicationBuilder app) =>
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path.StartsWithSegments(RouteGroups.AppPrefix)
+                && context.RequestServices.GetRequiredService<TenantContext>().OrganizationId is null)
+            {
+                await TypedResults.Problem(statusCode: StatusCodes.Status401Unauthorized).ExecuteAsync(context);
+                return;
+            }
+
+            await next(context);
+        });
 }

@@ -19,6 +19,12 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
 
     public TenantContext Tenant { get; } = tenant;
 
+    /// <summary>
+    /// The tenant's own organization row; empty without a tenant. organization is a platform table
+    /// (no filter), so endpoints read "their" organization through this, never by hand.
+    /// </summary>
+    public IQueryable<Organization> CurrentOrganization => Organizations.Where(o => o.Id == Tenant.OrganizationId);
+
     public DbSet<Organization> Organizations => Set<Organization>();
     public DbSet<AppUser> Users => Set<AppUser>();
     public DbSet<Membership> Memberships => Set<Membership>();
@@ -51,8 +57,11 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
             apply.MakeGenericMethod(entity.ClrType).Invoke(this, [modelBuilder]);
         }
 
+        // The explicit null check matters: under EF's C# null semantics NULL == NULL is true, so
+        // without it a context with no tenant would see every platform row.
         modelBuilder.Entity<AuditLog>().HasQueryFilter(TenantFilter, a =>
-            a.OrganizationId == Tenant.OrganizationId || (a.OrganizationId == null && Tenant.IsPlatformAdmin));
+            (Tenant.OrganizationId != null && a.OrganizationId == Tenant.OrganizationId)
+            || (a.OrganizationId == null && Tenant.IsPlatformAdmin));
     }
 
     private void ApplyTenantFilter<TEntity>(ModelBuilder modelBuilder)

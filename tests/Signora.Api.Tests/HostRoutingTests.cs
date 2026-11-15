@@ -20,7 +20,7 @@ public sealed class HostRoutingTests
     [InlineData(TestApi.DeviceHost, "/api/v1/probe", HttpStatusCode.NotFound)]
     public async Task Route_groups_answer_on_their_own_host_only(string host, string path, HttpStatusCode expected)
     {
-        await using var app = await TestApi.StartAsync(MapProbes);
+        await using var app = await TestApi.StartAsync(MapProbes, signedIn: true);
         using var client = app.GetTestClient();
 
         using var response = await client.GetAsync(host + path, TestContext.Current.CancellationToken);
@@ -33,7 +33,7 @@ public sealed class HostRoutingTests
     [InlineData("/device/v1/probe", "device")]
     public async Task Development_accepts_localhost_for_both_groups(string path, string body)
     {
-        await using var app = await TestApi.StartAsync(MapProbes, environment: "Development", configureHosts: false);
+        await using var app = await TestApi.StartAsync(MapProbes, environment: "Development", configureHosts: false, signedIn: true);
         using var client = app.GetTestClient();
         var ct = TestContext.Current.CancellationToken;
 
@@ -47,7 +47,7 @@ public sealed class HostRoutingTests
     public async Task Missing_host_names_fail_startup_outside_Development()
     {
         var error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => TestApi.StartAsync(configureHosts: false));
+            () => TestApi.StartAsync(configureHosts: false, signedIn: true));
 
         Assert.Contains("Signora:Hosts:App", error.Message, StringComparison.Ordinal);
     }

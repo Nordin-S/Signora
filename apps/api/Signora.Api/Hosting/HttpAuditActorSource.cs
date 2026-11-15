@@ -28,7 +28,6 @@ internal sealed class HttpAuditActorSource(IHttpContextAccessor accessor) : IAud
 
         return new AuditActor(
             isDevice ? ActorType.Device : ActorType.User,
-            OrganizationId: GuidClaim(user, SignoraClaimTypes.OrganizationId),
             UserId: isDevice ? null : userId,
             DeviceId: deviceId,
             Ip: ClientIp(context),

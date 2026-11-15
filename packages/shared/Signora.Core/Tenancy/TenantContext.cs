@@ -20,7 +20,7 @@ public sealed class TenantContext
 
     public void Set(Guid organizationId, bool isPlatformAdmin = false)
     {
-        if (OrganizationId is { } current && current != organizationId)
+        if (OrganizationId is { } current && (current != organizationId || IsPlatformAdmin != isPlatformAdmin))
         {
             throw new InvalidOperationException("The tenant of a unit of work cannot change.");
         }

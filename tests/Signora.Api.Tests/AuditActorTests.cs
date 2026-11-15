@@ -20,7 +20,7 @@ public sealed class AuditActorTests
 
         var actor = HttpAuditActorSource.FromRequest(context);
 
-        Assert.Equal(new AuditActor(ActorType.User, OrganizationId, UserId, null, IPAddress.Parse("10.0.0.2")), actor);
+        Assert.Equal(new AuditActor(ActorType.User, UserId, null, IPAddress.Parse("10.0.0.2")), actor);
     }
 
     [Fact]
@@ -32,7 +32,6 @@ public sealed class AuditActorTests
 
         Assert.Equal(ActorType.Device, actor.Type);
         Assert.Equal(DeviceId, actor.DeviceId);
-        Assert.Equal(OrganizationId, actor.OrganizationId);
         Assert.Null(actor.UserId);
     }
 
@@ -55,7 +54,6 @@ public sealed class AuditActorTests
         Assert.Equal(expected, actor.Type);
         Assert.Null(actor.UserId);
         Assert.Null(actor.DeviceId);
-        Assert.Null(actor.OrganizationId);
     }
 
     [Theory]
