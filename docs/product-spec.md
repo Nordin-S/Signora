@@ -913,6 +913,8 @@ The web application should be organized around a simple administrative workflow.
 
 Primary navigation: Dashboard · Devices · Media Library · Advertisements · Playlists · Campaigns · Settings.
 
+On the phone tab bar, Media Library is shortened to "Media" to fit the tab width (§15.7).
+
 ### **15.2 Dashboard**
 
 The dashboard should display:

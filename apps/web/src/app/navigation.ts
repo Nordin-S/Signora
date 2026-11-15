@@ -11,7 +11,10 @@ import {
 
 export interface NavItem {
   to: string
+  /** The section name from product-spec §15.1, used in the sidebar, the More sheet and page titles. */
   label: string
+  /** Shorter label for the phone tab bar, where a tab is about 72 px wide. */
+  shortLabel?: string
   icon: LucideIcon
   description: string
   /** Shown in the phone bottom bar; the rest live behind "More" (product-spec §15.7). */
@@ -36,14 +39,15 @@ export const navItems: NavItem[] = [
   },
   {
     to: '/media',
-    label: 'Media',
+    label: 'Media Library',
+    shortLabel: 'Media',
     icon: Images,
     description: 'Uploaded images and videos.',
     phonePrimary: true,
   },
   {
     to: '/advertisements',
-    label: 'Ads',
+    label: 'Advertisements',
     icon: Megaphone,
     description: 'Media with playback settings.',
     phonePrimary: false,

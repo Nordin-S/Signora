@@ -25,17 +25,20 @@ export function AppShell() {
 
       <Sidebar />
 
-      <header className="sticky top-0 z-30 flex h-14 items-center border-b bg-background/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur lg:hidden">
+      <header className="sticky top-0 z-30 flex h-[calc(3.5rem+env(safe-area-inset-top))] items-center border-b bg-background/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur lg:hidden">
         <Brand />
       </header>
 
-      <main
-        id="main"
-        tabIndex={-1}
-        className="mx-auto w-full max-w-7xl px-4 pt-6 pb-[calc(4.5rem+env(safe-area-inset-bottom))] outline-none sm:px-6 lg:pb-10 lg:pl-[calc(16rem+2rem)] lg:pr-8"
-      >
-        <Outlet />
-      </main>
+      {/* The sidebar offset sits on a wrapper so the centered max-width container starts after it. */}
+      <div className="lg:pl-64">
+        <main
+          id="main"
+          tabIndex={-1}
+          className="mx-auto w-full max-w-7xl px-4 pt-6 pb-[calc(4.5rem+env(safe-area-inset-bottom))] outline-none sm:px-6 lg:px-8 lg:pb-10"
+        >
+          <Outlet />
+        </main>
+      </div>
 
       <BottomNav />
     </div>
@@ -93,14 +96,14 @@ function SidebarLink({ item }: { item: NavItem }) {
 function BottomNav() {
   const [moreOpen, setMoreOpen] = useState(false)
   const { pathname } = useLocation()
-  const moreActive = moreItems.some((item) => pathname.startsWith(item.to))
+  const moreActive = moreItems.some((item) => isWithin(pathname, item.to))
 
   return (
     <nav
       aria-label="Main"
       className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"
     >
-      <ul className="grid grid-cols-5">
+      <ul className="grid auto-cols-fr grid-flow-col">
         {phoneItems.map((item) => (
           <li key={item.to}>
             <TabLink item={item} />
@@ -134,6 +137,11 @@ function BottomNav() {
   )
 }
 
+/** True when `pathname` is `section` or below it, matching whole path segments only. */
+function isWithin(pathname: string, section: string) {
+  return pathname === section || pathname.startsWith(`${section}/`)
+}
+
 function tabClass(active: boolean) {
   return cn(
     'flex min-h-14 w-full flex-col items-center justify-center gap-1 text-xs font-medium text-muted-foreground transition-colors',
@@ -147,7 +155,7 @@ function TabLink({ item }: { item: NavItem }) {
   return (
     <NavLink to={item.to} end={item.to === '/'} className={({ isActive }) => tabClass(isActive)}>
       <Icon aria-hidden className="size-5" />
-      <span>{item.label}</span>
+      <span>{item.shortLabel ?? item.label}</span>
     </NavLink>
   )
 }

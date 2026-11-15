@@ -29,7 +29,7 @@ describe('AppShell', () => {
     renderAt('/')
     const { bottomBar } = navs()
     const tabs = within(bottomBar).getAllByRole('link').map((link) => link.textContent)
-    expect(tabs).toEqual(navItems.filter((i) => i.phonePrimary).map((i) => i.label))
+    expect(tabs).toEqual(navItems.filter((i) => i.phonePrimary).map((i) => i.shortLabel ?? i.label))
 
     await userEvent.click(within(bottomBar).getByRole('button', { name: 'More' }))
     const sheet = await screen.findByRole('dialog', { name: 'More' })
@@ -61,6 +61,11 @@ describe('AppShell', () => {
     expect(screen.getByRole('link', { name: 'Skip to content' })).toHaveFocus()
     await userEvent.tab()
     expect(within(navs().sidebar).getByRole('link', { name: 'Dashboard' })).toHaveFocus()
+  })
+
+  it('does not mark More active for a path that only shares a prefix with a section', () => {
+    renderAt('/playlistsx')
+    expect(within(navs().bottomBar).getByRole('button', { name: 'More' })).not.toHaveAttribute('aria-current')
   })
 
   it('shows a not-found page for unknown routes', () => {
