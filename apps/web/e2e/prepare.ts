@@ -19,4 +19,6 @@ run('docker', [
   '-c', `CREATE DATABASE ${database} OWNER signora_owner`,
 ])
 run('dotnet', ['tool', 'restore'])
+// `dotnet ef` builds Signora.Core but does not restore it (a fresh clone, CI).
+run('dotnet', ['restore', 'packages/shared/Signora.Core', '--locked-mode'])
 run('dotnet', ['ef', 'database', 'update', '--project', 'packages/shared/Signora.Core', '--connection', connectionString('signora_owner')])
