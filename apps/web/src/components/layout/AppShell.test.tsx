@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 
@@ -86,7 +86,12 @@ describe('AppShell', () => {
     const form = signOut.closest('form')!
     expect(form).toHaveAttribute('method', 'post')
     expect(form).toHaveAttribute('action', '/auth/logout')
-    expect(form).toHaveFormValues({ __RequestVerificationToken: 'request+token' })
+
+    // The token is read on submit, so a cookie reissued after render is the one sent.
+    document.cookie = 'XSRF-TOKEN=newer%2Btoken; path=/'
+    document.addEventListener('submit', (event) => event.preventDefault(), { once: true })
+    fireEvent.submit(form)
+    expect(form).toHaveFormValues({ __RequestVerificationToken: 'newer+token' })
   })
 
   it('shows the account and sign-out from the phone header', async () => {

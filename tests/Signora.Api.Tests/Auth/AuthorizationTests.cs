@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Signora.Api.Auth;
 using Signora.Api.Hosting;
 using Signora.Core.Organizations;
@@ -93,6 +95,27 @@ public sealed class AuthorizationTests
     public void Return_urls_stay_on_the_site(string? returnUrl, string expected)
     {
         Assert.Equal(expected, AuthEndpoints.LocalReturnUrl(returnUrl));
+    }
+
+    [Fact]
+    public async Task Logout_ends_the_session_even_when_the_idp_is_unreachable()
+    {
+        await using var app = await TestApi.StartAsync(signedIn: true, configure: builder =>
+        {
+            // Nothing listens on port 1: the end-session metadata cannot be fetched.
+            builder.Configuration["Oidc:Authority"] = "http://127.0.0.1:1/default";
+            builder.Services.PostConfigure<OpenIdConnectOptions>(AuthSetup.OidcScheme, o => o.RequireHttpsMetadata = false);
+        });
+        using var client = app.GetTestClient();
+        using var request = new HttpRequestMessage(HttpMethod.Post, TestApi.AppHost + "/auth/logout");
+        TestAuth.AddAntiforgery(request, app, TestApi.SignedInUser);
+
+        using var response = await client.SendAsync(request, Ct);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.Equal(AuthSetup.SignedOutPath, response.Headers.Location?.ToString());
+        var deleted = Assert.Single(response.Headers.GetValues("Set-Cookie"), c => c.StartsWith(AuthSetup.SessionCookie + "=", StringComparison.Ordinal));
+        Assert.Contains("expires=Thu, 01 Jan 1970", deleted, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

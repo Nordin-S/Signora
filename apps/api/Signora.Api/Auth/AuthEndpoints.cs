@@ -7,7 +7,7 @@ namespace Signora.Api.Auth;
 /// <c>/auth/login</c> and <c>/auth/logout</c> (api-spec.md §3), on the app host. The callback
 /// (<see cref="AuthSetup.CallbackPath"/>) is handled by the OIDC handler itself.
 /// </summary>
-internal static class AuthEndpoints
+internal static partial class AuthEndpoints
 {
     public const string LogoutPath = "/auth/logout";
 
@@ -21,14 +21,37 @@ internal static class AuthEndpoints
 
         // A form POST from the SPA (a navigation, so the IdP redirect can follow), with the
         // antiforgery token as a form field (AuthSetup.RequireAntiforgery).
-        auth.MapPost("/logout", (HttpContext http) => http.User.Identity?.IsAuthenticated == true
-            ? (IResult)TypedResults.SignOut(
-                new AuthenticationProperties { RedirectUri = AuthSetup.SignedOutPath },
-                [AuthSetup.SessionScheme, AuthSetup.OidcScheme])
-            : TypedResults.Redirect(AuthSetup.SignedOutPath));
+        auth.MapPost("/logout", LogoutAsync);
 
         return endpoints;
     }
+
+    /// <summary>
+    /// Ends the session here first, then redirects to the IdP's end-session endpoint. That redirect
+    /// is best effort: an unreachable IdP must not leave the session alive behind a 500.
+    /// </summary>
+    private static async Task<IResult> LogoutAsync(HttpContext http, ILoggerFactory loggers)
+    {
+        if (http.User.Identity?.IsAuthenticated != true)
+        {
+            return TypedResults.Redirect(AuthSetup.SignedOutPath);
+        }
+
+        await http.SignOutAsync(AuthSetup.SessionScheme);
+        try
+        {
+            await http.SignOutAsync(AuthSetup.OidcScheme, new AuthenticationProperties { RedirectUri = AuthSetup.SignedOutPath });
+            return TypedResults.Empty;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            LogIdpSignOutFailed(loggers.CreateLogger(typeof(AuthEndpoints)), e);
+            return TypedResults.Redirect(AuthSetup.SignedOutPath);
+        }
+    }
+
+    [LoggerMessage(LogLevel.Warning, "Signed out locally; the IdP end-session redirect failed")]
+    private static partial void LogIdpSignOutFailed(ILogger logger, Exception exception);
 
     /// <summary>
     /// A path on this site, or <c>/</c>: never another origin (<c>//evil</c>, <c>/\evil</c>), a

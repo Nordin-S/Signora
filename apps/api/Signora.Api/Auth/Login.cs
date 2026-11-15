@@ -44,7 +44,8 @@ internal static class Login
             return;
         }
 
-        // No tenant: a platform-level entry (database-schema.md §3).
+        // Nothing but the audit entry is saved. No tenant: a platform-level entry (database-schema.md §3).
+        db.ChangeTracker.Clear();
         audit.Record("auth.login_denied", details: new Dictionary<string, object?>
         {
             ["reason"] = result.Denial,

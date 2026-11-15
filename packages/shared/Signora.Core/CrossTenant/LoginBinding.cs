@@ -25,8 +25,8 @@ public sealed record LoginResult(AppUser? User, Membership? Membership, bool Bou
 /// <summary>
 /// Binds an OIDC login to a user (database-schema.md §2.1): by (issuer, subject); else an unbound
 /// user with the same verified email is bound; otherwise the login is denied. Runs before the
-/// request has a tenant, and finds the membership across organizations, hence CrossTenant. The
-/// caller saves (together with its audit entry).
+/// request has a tenant, and finds the membership across organizations, hence CrossTenant. Only
+/// an accepted login changes the user; the caller saves (together with its audit entry).
 /// </summary>
 public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
 {
@@ -34,7 +34,7 @@ public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
     {
         var user = await db.Users.SingleOrDefaultAsync(
             u => u.OidcIssuer == identity.Issuer && u.OidcSubject == identity.Subject, ct);
-        var bound = false;
+        var bind = user is null;
         if (user is null)
         {
             if (string.IsNullOrWhiteSpace(identity.Email))
@@ -56,10 +56,6 @@ public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
             {
                 return Denied(LoginDenial.UnknownUser);
             }
-
-            user.OidcIssuer = identity.Issuer;
-            user.OidcSubject = identity.Subject;
-            bound = true;
         }
 
         if (user.DisabledAt is not null)
@@ -77,13 +73,20 @@ public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
             return Denied(LoginDenial.NoMembership);
         }
 
+        // Bound only now: a denied login (disabled, no membership) must not claim the user.
+        if (bind)
+        {
+            user.OidcIssuer = identity.Issuer;
+            user.OidcSubject = identity.Subject;
+        }
+
         user.LastLoginAt = time.GetUtcNow();
         if (!string.IsNullOrWhiteSpace(identity.DisplayName))
         {
             user.DisplayName = identity.DisplayName;
         }
 
-        return new LoginResult(user, membership, bound, null);
+        return new LoginResult(user, membership, bind, null);
     }
 
     private static LoginResult Denied(LoginDenial denial) => new(null, null, false, denial);

@@ -320,8 +320,6 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 - Authorization code flow with PKCE (`S256`). Scopes `openid profile email`.
 - The ID token must carry `email` and `email_verified`, because the API does not call the userinfo endpoint. In Authentik, enable "Include claims in id_token". An email the IdP does not mark verified never binds a pre-created user (database-schema.md §2.1).
 
-The IdP client is a confidential client with the code flow + PKCE. Redirect URI `https://app.example.com/auth/callback`, post-logout URI `https://app.example.com/`, scopes `openid profile email`. `email_verified` must be true for email-based binding.
-
 ## 8. Backups and recovery
 
 | What | How | Retention |

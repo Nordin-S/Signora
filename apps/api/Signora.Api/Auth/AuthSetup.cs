@@ -119,14 +119,13 @@ internal static partial class AuthSetup
     public static IApplicationBuilder RequireAntiforgery(this IApplicationBuilder app) =>
         app.Use(async (context, next) =>
         {
-            var request = context.Request;
-            var unsafeMethod = !(HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method)
-                || HttpMethods.IsOptions(request.Method) || HttpMethods.IsTrace(request.Method));
-            var protectedPath = request.Path.StartsWithSegments(RouteGroups.AppPrefix)
-                || (request.Path.Equals(AuthEndpoints.LogoutPath, StringComparison.OrdinalIgnoreCase)
+            // IsRequestValidAsync itself passes GET, HEAD, OPTIONS and TRACE.
+            var path = context.Request.Path;
+            var protectedPath = path.StartsWithSegments(RouteGroups.AppPrefix)
+                || (path.Equals(AuthEndpoints.LogoutPath, StringComparison.OrdinalIgnoreCase)
                     && context.User.Identity?.IsAuthenticated == true);
 
-            if (unsafeMethod && protectedPath
+            if (protectedPath
                 && !await context.RequestServices.GetRequiredService<IAntiforgery>().IsRequestValidAsync(context))
             {
                 await TypedResults.Problem(

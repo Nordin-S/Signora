@@ -30,7 +30,7 @@ export function RequireSession() {
   return (
     <section aria-labelledby="page-title" className="mx-auto max-w-md p-6">
       <h1 id="page-title" className="text-2xl font-semibold tracking-tight">
-        Signora is not reachable
+        Signora could not load your session
       </h1>
       <p className="mt-2 text-muted-foreground">Check your connection and try again.</p>
       <Button className="mt-6 min-h-11" onClick={() => void refetch()}>

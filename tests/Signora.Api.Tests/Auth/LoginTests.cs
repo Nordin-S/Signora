@@ -117,6 +117,24 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
     }
 
     [Fact]
+    public async Task A_denied_login_does_not_bind_the_user()
+    {
+        // Pre-created, but without a membership.
+        var user = await postgres.UserAsync();
+        await using var app = await StartAsync();
+        using var browser = new Browser(app);
+
+        using var callback = await browser.LoginAsync(Subject(), new { email = user.Email, email_verified = true });
+
+        Assert.Equal(Login.NoAccessPath, callback.Headers.Location?.ToString());
+        Assert.Equal("no_membership", (await DeniedLoginAsync(user.Email)).Reason);
+        await using var db = postgres.CreateContext();
+        var stored = await db.Users.SingleAsync(u => u.Id == user.Id, Ct);
+        Assert.Null(stored.OidcSubject);
+        Assert.Null(stored.LastLoginAt);
+    }
+
+    [Fact]
     public async Task A_user_bound_to_one_subject_is_not_taken_over_by_another()
     {
         var tenant = await postgres.TenantAsync();

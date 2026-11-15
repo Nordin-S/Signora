@@ -25,9 +25,11 @@ internal static class MeEndpoints
         var organization = await db.CurrentOrganization.AsNoTracking()
             .Select(o => new MeOrganization(o.Id, o.Name))
             .SingleOrDefaultAsync(ct);
+        // The session validation found the membership, so this only happens in a race with a
+        // deletion: a session that points at nothing is no session.
         if (user is null || organization is null)
         {
-            return TypedResults.NotFound();
+            return TypedResults.Problem(statusCode: StatusCodes.Status401Unauthorized);
         }
 
         // The request token goes into a cookie the SPA can read (api-spec.md §3); the cookie token

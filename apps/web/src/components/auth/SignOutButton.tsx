@@ -9,8 +9,17 @@ import { xsrfToken } from '@/lib/session'
  */
 export function SignOutButton({ className }: { className?: string }) {
   return (
-    <form method="post" action="/auth/logout" className={className}>
-      <input type="hidden" name="__RequestVerificationToken" value={xsrfToken()} />
+    <form
+      method="post"
+      action="/auth/logout"
+      className={className}
+      // Read when submitted, not rendered: the cookie may have been reissued since.
+      onSubmit={(event) => {
+        const field = event.currentTarget.elements.namedItem('__RequestVerificationToken') as HTMLInputElement
+        field.value = xsrfToken()
+      }}
+    >
+      <input type="hidden" name="__RequestVerificationToken" defaultValue="" />
       <Button type="submit" variant="outline" className="min-h-11 w-full">
         <LogOut aria-hidden />
         Sign out

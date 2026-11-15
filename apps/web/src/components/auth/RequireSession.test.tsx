@@ -34,7 +34,7 @@ describe('RequireSession', () => {
 
     renderApp('/')
 
-    expect(await screen.findByRole('heading', { name: 'Signora is not reachable' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Signora could not load your session' })).toBeInTheDocument()
     expect(navigate).not.toHaveBeenCalled()
     stubMe(owner)
     await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
