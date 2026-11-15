@@ -1,0 +1,334 @@
+# Signora Device Synchronization Protocol v1.0
+
+How a Signora Player becomes a trusted device, learns what to play, fetches it, switches to it safely, and reports back. Payload shapes are in [api-spec.md §8](api-spec.md#8-device-api-endpoints). Device-side implementation is in [player-spec.md](player-spec.md).
+
+## 1. Principles
+
+1. **The device pulls.** Every connection is outbound HTTPS from the Pi. The server never connects to a device.
+2. **Desired vs reported.** The server says which manifest a device *should* play (`desired.manifestHash`). The device says what it *does* play (`active.manifestHash`). The protocol drives the two toward equality.
+3. **Content-addressed and immutable.** Manifests are immutable and identified by the SHA-256 of their bytes. Media files are identified by the SHA-256 of their content. Anything with a known hash can be cached forever and verified locally.
+4. **Playback never waits for the network.** The renderer only reads local files. Every protocol failure leaves the current content playing.
+5. **Idempotent everywhere.** Every request can be retried safely: check-in is a state report, the manifest is a GET, sync status is last-write-wins, and playback events carry their own IDs.
+
+## 2. Transport
+
+| Aspect | Rule |
+| --- | --- |
+| Base URL | `api_base_url` from `/boot/firmware/signora/signora.toml`, e.g. `https://device.example.com` |
+| TLS | System CA store, TLS ≥ 1.2, hostname verification on. HTTP is refused unless the dev flag `allow_insecure_http = true` is set (development images only). |
+| Timeouts | Connect 10 s. Read 30 s for API calls, 60 s idle for media downloads. |
+| User-Agent | `Signora-Player/<version> (<model>)` |
+| Compression | Requests: JSON bodies over 8 KB are gzipped (`Content-Encoding: gzip`). Responses: `Accept-Encoding: gzip`. |
+| Retries | Only on network errors, `429`, `502`, `503`, `504`. Honor `Retry-After`. Otherwise use exponential backoff with full jitter: `min(cap, base · 2^n) · random(0.5, 1.0)`. |
+| Backoff | Check-in: base 30 s, cap 5 min. Downloads: base 5 s, cap 5 min. Token: base 5 s, cap 2 min. |
+| Thundering herd | The first check-in after boot waits `random(0, 10)` s. Every interval is jittered ±10 %. |
+| Clock | The device never validates server timestamps against its own clock. `serverTime` is used only to log skew. |
+
+## 3. Device identity and pairing
+
+### 3.1 Key material
+
+- On first boot (no `/var/lib/signora/identity/device_key.pem`), the agent generates an **Ed25519** key pair with `cryptography`. It writes the private key as PKCS#8 PEM, mode `0600`, owner `signora`, using write-then-rename.
+- `keyFingerprint = hex(sha256(raw 32-byte public key))`
+- The private key never leaves the device and never appears in logs, inventory or uploads.
+
+### 3.2 Pairing sequence
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant R as Renderer (TV)
+  participant A as Agent
+  participant S as Server
+  participant U as Admin (dashboard)
+  A->>S: POST /device/v1/pairing {publicKey, deviceInfo}
+  S-->>A: 201 {code, displayCode, expiresAt}
+  A->>R: show_pairing {displayCode, expiresAt, network}
+  loop every 5 s until claimed or expired
+    A->>S: POST /token/challenge
+    S-->>A: {challengeId, nonce}
+    A->>S: POST /token {challengeId, keyFingerprint, signature}
+    S-->>A: 409 pairing_pending
+  end
+  U->>S: POST /api/v1/devices/claim {code, name, ...}
+  S->>S: create device_credential(active) from pairing.public_key
+  A->>S: POST /token (signed)
+  S-->>A: 200 {accessToken, deviceId, organizationId}
+  A->>A: write identity/device.json
+  A->>R: show_idle {deviceName} (after first check-in)
+```
+
+Rules:
+- **Code format:** 8 symbols of Crockford base32 (`0-9 A-Z` without `I L O U`, so about 40 bits). Shown on screen as `XXXX-XXXX`. Codes are unique among unclaimed pairings, and the server retries generation on collision.
+- **Expiry:** 15 minutes. On `410 pairing_expired`, the agent calls `/pairing` again with the **same key** and gets a new code. The screen updates without a flicker to black.
+- **Single use:** the claim sets `claimed_at` and the code stops matching. Other open pairings for that fingerprint are deleted.
+- **Rate limits:** see api-spec.md §7. If pairing returns `429`, the screen shows the last code until it expires, then "Pairing temporarily unavailable, retrying" with the retry time.
+- **Already bound:** `/pairing` with a key that already has an active credential returns `409 device_has_credential`, and the agent goes straight to `/token`. This covers an agent that lost `device.json` but kept its key.
+
+### 3.3 Access tokens
+
+- Challenge: 32 random bytes, valid 60 s, single use (`consumed_at` is set atomically with `UPDATE … WHERE consumed_at IS NULL AND expires_at > now()`).
+- Signature input: `"signora-device-token-v1\n{challengeId}\n{nonce}\n{keyFingerprint}"` (UTF-8). The domain-separation prefix prevents the key from signing anything else usable.
+- Token: 32 random bytes, base64url. The server stores `sha256(token)` in `device_access_token` with `expires_at = now + 15 min` and updates `device_credential.last_used_at`.
+- The agent refreshes when 80 % of the lifetime has passed (12 min), or immediately on `401 token_expired | token_invalid`. It refreshes at most once per failed request, so a broken token cannot cause a loop.
+- Every authenticated request validates the token by hash lookup joined to an `active` credential. **Revocation is immediate** (decision D4).
+
+### 3.4 Revocation as seen by the device
+
+1. The next authenticated request returns `401 token_invalid`.
+2. The agent refreshes the token. `POST /token` returns `403 device_revoked`.
+3. The agent asks the renderer for a black screen, deletes `identity/`, `deployments/`, `cache/`, the `active`/`previous` links and the agent database, and restarts into first boot. That generates a new key and shows a new pairing code (decision D9).
+
+`403 device_revoked` is the **only** response that wipes a device. Every other `4xx` or `5xx` keeps the current content playing.
+
+## 4. Check-in cycle
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Agent
+  participant S as Server
+  participant O as Object storage
+  A->>S: POST /check-in {active, sync, health, ...}
+  S-->>A: {desired, release, commands, config}
+  alt desired.manifestHash == active.manifestHash
+    Note over A: nothing to do
+  else differs and not in backoff for that hash
+    A->>S: GET /deployments/{id} (If-None-Match)
+    S-->>A: 200 manifest (ETag = sha256 of body)
+    A->>A: verify sha256(body) == ETag == desired.manifestHash
+    A->>A: plan: missing checksums, space check, eviction
+    A->>S: POST /media-urls {missing checksums}
+    S-->>A: presigned URLs (15 min)
+    A->>O: GET (Range resume) each missing file
+    A->>A: verify sha256 + size, move into cache
+    A->>S: POST /sync-status {staged}
+    A->>A: atomic switch of active link, notify renderer
+    A->>S: POST /sync-status {active}
+  end
+```
+
+**Cadence.** Check-ins run every `checkInIntervalSeconds` (30 s), jittered, on a timer that is independent of sync work. A long download never delays check-ins, so the dashboard keeps showing the device online with progress.
+
+**Desired is null.** No deployment is assigned. The agent keeps whatever is active (if anything) and the renderer keeps playing it. A device with nothing active shows the idle screen. Unassigning content from a screen is a Phase 2 feature: the MVP has no "clear" action, so redeploy something else instead.
+
+**Config.** Intervals and the fallback reference in `config` take effect immediately and are persisted. The fallback asset is synced like any manifest asset: fetched, verified and protected from eviction.
+
+**Server side of a check-in.** In one transaction it: updates `device_state`; samples into `device_heartbeat` (database-schema.md §2.3); applies `commandResults`; marks open `device_deployment` rows `active` when `active.manifestHash` equals their manifest hash; reads the desired manifest, pending commands and the current release. Target latency is 20 ms or less at p95.
+
+## 5. Sync state machine (device)
+
+```mermaid
+stateDiagram-v2
+  [*] --> Idle
+  Idle --> FetchingManifest: desired ≠ active
+  FetchingManifest --> Planning: manifest verified
+  FetchingManifest --> Failed: manifest_invalid / hash mismatch
+  Planning --> Downloading: missing files fit
+  Planning --> Staged: nothing missing
+  Planning --> Failed: insufficient_storage
+  Downloading --> Staged: all files verified
+  Downloading --> Failed: download_failed / checksum_mismatch (after retries)
+  Staged --> Activating
+  Activating --> Idle: renderer confirmed (active = desired)
+  Activating --> Failed: activation_failed (reverted to previous)
+  Failed --> Idle: backoff elapsed or desired changed
+  FetchingManifest --> Idle: desired changed (abort)
+  Downloading --> Idle: desired changed (abort, keep verified files)
+```
+
+- **One sync at a time.** If `desired` changes mid-sync, the current sync is aborted. Files already verified stay in the cache, because they are content-addressed and harmless. The new sync starts from `FetchingManifest`.
+- **Failure backoff** is per manifest hash, stored in SQLite (`manifest_attempt`): 1 min, 5 min, 15 min, then every 60 min. A different desired hash resets it. `insufficient_storage` retries every 15 min, because space may free up as other manifests age out.
+- **Display-only changes** (same assets, new rotation) go `Planning → Staged → Activating` in a second or so.
+
+## 6. Manifest format v1
+
+### 6.1 Example
+
+```json
+{
+  "schemaVersion": 1,
+  "deploymentId": "0193a1c2-7d00-7e4b-9a51-6b0f3f8c2a10",
+  "deploymentVersion": 5,
+  "campaignId": "0193a1c2-6a00-7c11-8f2e-1d2a3b4c5d6e",
+  "createdAt": "2026-11-15T10:00:00.000Z",
+  "display": { "rotation": 90, "width": 1920, "height": 1080 },
+  "fallback": { "checksum": "sha256:77aa...", "mimeType": "image/jpeg", "sizeBytes": 183211 },
+  "items": [
+    {
+      "id": "0193a1c2-8100-7000-8000-000000000001",
+      "advertisementId": "0193a1c2-5000-7000-8000-0000000000a1",
+      "type": "image",
+      "asset": { "checksum": "sha256:abc1...", "mimeType": "image/jpeg", "sizeBytes": 1234567,
+                 "width": 1080, "height": 1920, "durationMs": null, "rendition": "image_1080p" },
+      "durationSeconds": 15,
+      "fit": "contain",
+      "background": "#000000"
+    },
+    {
+      "id": "0193a1c2-8100-7000-8000-000000000002",
+      "advertisementId": "0193a1c2-5000-7000-8000-0000000000a2",
+      "type": "video",
+      "asset": { "checksum": "sha256:def4...", "mimeType": "video/mp4", "sizeBytes": 9876543,
+                 "width": 1080, "height": 1920, "durationMs": 20000, "rendition": "h264_1080p30" },
+      "durationSeconds": null,
+      "fit": "contain",
+      "background": "#000000"
+    }
+  ]
+}
+```
+
+### 6.2 Rules
+
+- **Serialization:** System.Text.Json with properties in declaration order, no indentation, `null`s included, UTF-8. The stored bytes are served verbatim. The device computes `sha256(body)` and requires it to equal the `ETag` and `desired.manifestHash`. Any mismatch is `manifest_invalid`, and the manifest is discarded.
+- **Fully resolved:** every item carries its final `durationSeconds` (images) or `null` (video: play to end), plus its final `fit` and `background`. The renderer needs no inheritance logic.
+- **No URLs, no secrets.** Assets are referenced by checksum only.
+- **Validation on device** (pydantic): `schemaVersion == 1`; at least one item; every checksum is `sha256:` + 64 hex; types and mime types come from the allowed set; image items have `durationSeconds` of 1 or more; video items have `null`. Unknown fields are ignored. An unknown `schemaVersion` is `manifest_invalid` with message `unsupported_schema`, and the device keeps playing.
+- **Ordering:** `items` order is playback order. Item `id`s are the snapshotted `playlist_item` IDs and stay stable across redeploys of the same deployment.
+- **The same asset may appear twice.** It is downloaded once.
+
+### 6.3 Display resolution (server, at publish or display change)
+
+| Field | Resolution |
+| --- | --- |
+| `rotation` | `device.rotation` |
+| `width`/`height` | `device.resolution_override_*` if set. Otherwise the detected mode capped to 1920×1080 (4K TVs are driven at 1080p in the MVP). Otherwise 1920×1080. This is the *output mode* in landscape terms; rotation is applied on top. |
+| item `fit` | `advertisement.fit` → `device.default_fit` → `organization.default_fit` |
+| item `background` | `advertisement.background_color` → `organization.default_background_color` |
+| `fallback` | `organization.fallback_asset_id`'s `image_1080p` rendition, or `null` (black) |
+
+## 7. Media fetch
+
+1. **Plan.** `missing = distinct(item checksums ∪ fallback) − files present in cache with matching size`. Cached files are trusted by size. Their full hash was verified on download, and the renderer reports decode errors that trigger re-verification (§13).
+2. **Space.** `needed = Σ size(missing)`. Run eviction (player-spec.md §6.5) until `free − needed ≥ 15 % of partition`. If that is impossible without touching protected files, fail with `insufficient_storage` (message carries needed and available bytes) and keep playing.
+3. **URLs.** `POST /media-urls` in batches of 100. Request URLs lazily: one batch at a time, refreshing when a URL is within 2 min of `expiresAt` or a GET returns `403`.
+4. **Download.** Up to 2 files in parallel, smallest first, so that small manifests activate fast. Each downloads into `cache/tmp/<hex>.part`:
+   - If a `.part` exists, re-hash it, then `GET` with `Range: bytes=<partSize>-`. On `206`, append. On `200` (range ignored), truncate and restart. On `416`, verify what is there.
+   - Hash while streaming. At the end, require `size == sizeBytes` and `sha256 == checksum`, then `fsync(file)`, `rename` to `cache/sha256/<hex>.<ext>`, `fsync(dir)`, and insert a `cache_entry` row.
+   - On a checksum mismatch, delete the part and retry once from zero. A second mismatch is `checksum_mismatch` (likely a storage or proxy problem).
+5. **Progress.** `POST /sync-status {downloading, bytesDone, ...}` at most every 10 s, and on every file completion.
+
+Downloads go directly to object storage (R2's S3 endpoint), never through the tunnel. The agent sends no auth headers to storage, because the presigned URL is the authorization.
+
+## 8. Staging and activation
+
+### 8.1 On-disk layout (data partition, `/var/lib/signora`)
+
+```
+deployments/<manifestHex>/manifest.json   exact bytes as received
+deployments/<manifestHex>/ready           empty marker, written last
+active   -> deployments/<manifestHex>      symlink
+previous -> deployments/<manifestHex>      symlink
+cache/sha256/<hex>.<ext>                   media, content-addressed
+```
+
+### 8.2 Activation algorithm
+
+```
+stage(m):
+  write deployments/<m>/manifest.json   (tmp + fsync + rename + fsync dir)
+  verify every referenced file exists with the right size
+  write deployments/<m>/ready           (tmp + fsync + rename + fsync dir)
+  report staged
+
+activate(m):
+  old = readlink(active)                          # may be none
+  if old: symlink(old, previous.tmp); rename(previous.tmp, previous)
+  symlink(deployments/<m>, active.tmp); rename(active.tmp, active); fsync(/var/lib/signora)
+  send renderer {"type":"activate","manifestHash":m}
+  wait ≤ 60 s for renderer "activated" (first item started) or "activation_failed"
+  on activated:  report active; record last_sync; gc_deployments()
+  on failure or timeout: rename previous → active (if previous exists), send activate(previous),
+                         report failed(activation_failed), mark m failed (backoff)       # decision D13
+```
+
+- `rename(2)` of a symlink is atomic. After a power cut at any point, `active` points either to the old or the new complete deployment.
+- **Boot check:** if `active` points to a directory without `ready`, or with a manifest whose hash does not match its directory name, the agent and the renderer both fall back to `previous`. With neither valid, the renderer shows idle or fallback.
+- **Renderer switch** happens at the next item boundary (decision D12). A long video delays the switch by at most its remaining length. "Activated" is reported when the first item of the new manifest starts.
+- `gc_deployments()` deletes `deployments/*` directories other than `active`, `previous` and the one currently staging.
+
+## 9. Server-side deployment state
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: deploy / redeploy / display change
+  pending --> downloading: sync-status downloading
+  pending --> staged: sync-status staged
+  downloading --> staged
+  staged --> active: sync-status active, or check-in active.manifestHash matches
+  downloading --> failed
+  staged --> failed
+  pending --> failed
+  failed --> downloading: device retries
+  failed --> active: device retries and succeeds
+  active --> pending: display change re-resolves manifest
+  pending --> [*]: superseded
+  downloading --> [*]: superseded
+  staged --> [*]: superseded
+  active --> [*]: superseded
+  failed --> [*]: superseded
+```
+
+Superseding closes the row (`superseded_at`) and does not change its last status, which keeps history readable.
+
+## 10. Commands
+
+| Type | Payload | Device action | Result |
+| --- | --- | --- | --- |
+| `upload_logs` | `{ sinceHours: 1..168 }` (default 24) | `journalctl -o json --since -<h>h -u 'signora-*' -u systemd-timesyncd -k` → gzip, capped at 10 MiB (oldest entries cut) → `POST /logs` | `{ logId }` or `{ error }` |
+| `reboot` | `{}` | Report `succeeded` in the **next** check-in, *then* `systemctl reboot` via polkit. Persisted as `pending_reboot` so the result is sent before rebooting. | `{}` |
+
+Commands are executed once each: the agent records executed command IDs in SQLite and ignores redelivery. Unknown types return `failed` with `{ error: "unsupported_command" }`.
+
+## 11. Proof of play
+
+1. The renderer emits `play_ended` over IPC for every item that started, with `status` set to `completed` (natural end or image duration elapsed), `interrupted` (switch, shutdown or restart) or `failed` (decode or open error). The event ID is a UUIDv7 generated at `start-file`.
+2. The agent appends events to SQLite (`playback_event` buffer) in the same transaction that acknowledges the IPC message.
+3. Every `playbackUploadIntervalSeconds` (5 min), and on reconnect, the agent uploads the oldest ≤ 1000 events and deletes them on `200`. It repeats until the buffer is empty.
+4. The buffer is capped at 200,000 events (about 35 days at one event per 15 s). On overflow the oldest are dropped, and the count is reported in `health` as `droppedPlaybackEvents`.
+5. `clockSynced` is recorded per event at start time.
+
+## 12. Player self-update
+
+1. The check-in returns `release.version`. If it differs from the running version, and that version is not marked failed locally within the last 24 h, the agent calls `GET /release`.
+2. The agent downloads `url` into `releases/tmp/<version>.tar.zst.part`, with resume, and verifies `sha256` and `sizeBytes`.
+3. It verifies `signature` (Ed25519) over `"signora-release-v1\n{version}\n{sha256}"` with the public key named by `signingKeyId`, from `/etc/signora/release-keys/<id>.pub` in the read-only image. A key or signature failure means the release is never installed (`update.failedVersion`, reason `signature_invalid`).
+4. It extracts into `releases/<version>.tmp/`, `fsync`s, and renames to `releases/<version>/`.
+5. It writes `releases/state.json`: `{ current, previous, pending: version, pendingSince }` (tmp + rename). It switches `releases/previous` and `releases/current` symlinks atomically, starts `signora-update-guard.service`, and restarts `signora-agent` and `signora-renderer` via polkit.
+6. The new agent confirms health once it has (a) completed a check-in **and** (b) received a renderer `status` showing playback, idle or pairing within 180 s of start. Confirmation writes `releases/confirmed-<version>`.
+7. `signora-update-guard` (root, from the image) waits for that file. On timeout it points `current` back at `previous`, records `failed: {version, at, reason: "health_timeout"}`, and restarts both services. The old agent reports `update.failedVersion` at its next check-in.
+8. The guard also runs at boot when `pending` is set, which covers a power cut during the trial.
+
+There is one global current release (decision D14). A downgrade is just a different current version.
+
+## 13. Failure matrix
+
+| Failure | Detection | Device behavior | Reported as |
+| --- | --- | --- | --- |
+| No network / DNS / TLS failure | request error | Keep playing. Check-in backs off up to 5 min. | Server: `offline` after 90 s |
+| Server `5xx` / `503` | status | Same as above, honoring `Retry-After` | — |
+| Token rejected (`401`) | status | Refresh once. If refresh fails non-terminally, back off. | — |
+| Device revoked (`403 device_revoked`) | `/token` | Wipe and re-pair (§3.4) | Server: `revoked` |
+| Manifest hash mismatch / invalid | verify | Discard, keep playing, backoff | `sync failed manifest_invalid` |
+| Presigned URL expired mid-download | `403` from storage | Fetch a new URL, resume | — |
+| Download stalls | 60 s no bytes | Abort the request, resume with backoff | progress stops; `download_failed` after 10 attempts |
+| Checksum mismatch | verify | Retry once, then fail | `checksum_mismatch` |
+| Not enough space | planning | Evict LRU. If still short, fail and keep playing. | `insufficient_storage` |
+| Disk I/O error / read-only remount | `OSError` | Keep playing from memory and cache if possible | `status=error`, `storage_error` |
+| Item fails to play | renderer `item_error` | Skip to the next item, record a `failed` event | `lastPlaybackError` → `degraded` |
+| All items fail | renderer | Show fallback | `status=fallback` → `degraded` |
+| New deployment unplayable | activation timeout | Revert to previous (D13) | `activation_failed` |
+| Cached file corrupt | renderer decode error on a previously good file | Agent re-hashes that file. On mismatch: delete it, mark the manifest for re-sync (re-download). | `checksum_mismatch` (cache) |
+| Renderer hung | systemd watchdog (5 s) | Restart within 10 s, resume from item 0 | `interrupted` event |
+| Agent crash | systemd | Restart. Playback unaffected. | gap in check-ins |
+| Power loss mid-sync | boot check (§8.2) | Old or new complete deployment plays; `.part` downloads resume | — |
+| Clock not synced | `timedatectl` | Normal operation. Events flagged. | `clockSynced=false` |
+| HDMI disconnected / TV off | DRM connector status | Keep the renderer running and re-probe every 10 s | `display.connected=false` → `degraded` |
+| Bad player release | guard timeout | Automatic rollback (§12) | `update.failedVersion` |
+
+## 14. Compatibility and versioning
+
+- The device API path version (`/device/v1`) changes only for breaking changes. The server keeps the previous version alive until no device reports a player version that needs it.
+- The manifest `schemaVersion` is independent of the API version. Players reject unknown versions safely (§6.2). The server only produces `schemaVersion: 1` until all devices report a player that understands the next one.
+- The server records `playerVersion` from every check-in. A future minimum-version policy can refuse very old players with `426`. That is not needed in the MVP, since one global release keeps the fleet uniform.

@@ -1,0 +1,378 @@
+# Signora Infrastructure v1.0
+
+Server-side runtime: containers, networks, secrets, configuration, Cloudflare, object storage, backups, and local development.
+
+## 1. Environments
+
+| Environment | Where | Ingress | Storage | IdP |
+| --- | --- | --- | --- | --- |
+| `dev` | Developer machine | `localhost` (API on host via `dotnet watch`, Vite dev server) | Local S3 container | `mock-oauth2-server` container |
+| `staging` | Same shape as production, separate host or VM | Its own tunnel and hostnames (`app.staging.example.com`, `device.staging.example.com`) | Separate R2 bucket | Real IdP, separate client |
+| `production` | Private host (VM or bare metal), Docker Engine + Compose v2 | Cloudflare Tunnel only | R2 | Real IdP |
+
+Production host minimums for hundreds of devices: 4 vCPU, 8 GB RAM, 100 GB SSD for PostgreSQL (proof-of-play dominates, database-schema.md §6), and 50 GB scratch for transcoding. Video transcoding is the main CPU consumer. One worker transcodes one file at a time by default.
+
+## 2. Container topology
+
+```mermaid
+flowchart LR
+  subgraph egress[network: egress]
+    CFD[cloudflared]
+  end
+  subgraph both[egress + internal]
+    API[api :8080 public, :8081 health]
+    WK[worker]
+  end
+  subgraph internal[network: internal, internal: true]
+    PG[(postgres)]
+    MIG[migrate - one-shot]
+  end
+  CFD -->|http://api:8080| API
+  API --> PG
+  WK --> PG
+  MIG --> PG
+  API -.->|HTTPS| R2[(R2)]
+  WK -.->|HTTPS| R2
+  API -.->|HTTPS| IDP[OIDC provider]
+```
+
+- **No `ports:` in production compose.** The host publishes nothing. Only `cloudflared` dials out.
+- `internal` is `internal: true` and has no route to the internet. PostgreSQL sits only on it.
+- `api` and `worker` also join `egress`, because they need R2 and the IdP. `cloudflared` joins `egress` and reaches `api` there.
+- Host firewall: default deny inbound. Admin SSH to the host goes through a separate Access-protected tunnel route or a VPN, never a public port.
+
+## 3. `docker-compose.yml` (production)
+
+```yaml
+name: signora
+
+x-app: &app
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+  env_file: .env
+  environment: &app-env
+    ConnectionStrings__Signora: "Host=postgres;Database=signora;Username=signora_app"
+    Database__PasswordFile: /run/secrets/postgres_app_password
+    Storage__SecretAccessKeyFile: /run/secrets/storage_secret_key
+    Oidc__ClientSecretFile: /run/secrets/oidc_client_secret
+  secrets: [postgres_app_password, storage_secret_key, oidc_client_secret]
+
+services:
+  postgres:
+    image: postgres:18                      # pin exact minor + digest at implementation time
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+    secrets: [postgres_superuser_password, postgres_owner_password, postgres_app_password]
+    volumes:
+      - pgdata:/var/lib/postgresql          # PG 18 images keep PGDATA under /var/lib/postgresql/18/docker
+      - ./infrastructure/database/init:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d signora"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: ghcr.io/${GITHUB_OWNER}/signora-migrate:${SIGNORA_VERSION}
+    restart: "no"
+    environment:
+      MIGRATE_CONNECTION: "Host=postgres;Database=signora;Username=signora_owner"
+      MIGRATE_PASSWORD_FILE: /run/secrets/postgres_owner_password
+    secrets: [postgres_owner_password]
+    networks: [internal]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    image: ghcr.io/${GITHUB_OWNER}/signora-api:${SIGNORA_VERSION}
+    networks: [internal, egress]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *app
+    image: ghcr.io/${GITHUB_OWNER}/signora-worker:${SIGNORA_VERSION}
+    tmpfs: ["/tmp:size=1g"]
+    volumes:
+      - worker-scratch:/scratch             # originals + renditions during processing
+    environment:
+      <<: *app-env
+      Media__ScratchPath: /scratch
+    networks: [internal, egress]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  cloudflared:
+    image: cloudflare/cloudflared:2025.11.1  # example; pin a current release + digest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    networks: [egress]
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    depends_on: [api]
+
+networks:
+  internal:
+    internal: true
+  egress: {}
+
+volumes:
+  pgdata: {}
+  worker-scratch: {}
+
+secrets:
+  postgres_superuser_password: { file: ./secrets/postgres_superuser_password }
+  postgres_owner_password:     { file: ./secrets/postgres_owner_password }
+  postgres_app_password:       { file: ./secrets/postgres_app_password }
+  storage_secret_key:          { file: ./secrets/storage_secret_key }
+  oidc_client_secret:          { file: ./secrets/oidc_client_secret }
+```
+
+Notes:
+- **Secrets** are files in `./secrets/` (mode `0600`, owned by the deploy user, git-ignored). `Signora.Core` reads every `*File` setting from its file at startup. For example, `Database__PasswordFile` is added to the connection string as `Password`. No secret ever sits in an environment variable. The tunnel token sits in `.env` (`0600`), because `cloudflared` reads it from the environment.
+- **Migrations** run once per deploy in `migrate`, an EF Core migration bundle (`efbundle`) image, as `signora_owner`. `api` and `worker` start only after it exits 0, and they run as `signora_app`, which cannot change the schema.
+- `infrastructure/database/init/01-roles.sh` runs on the first database init only. It creates `signora_owner` and `signora_app` with passwords read from `/run/secrets/*` and creates the `signora` database (database-schema.md §1).
+
+## 4. Images
+
+| Image | Base | Contents |
+| --- | --- | --- |
+| `signora-api` | `mcr.microsoft.com/dotnet/aspnet:10.0` (Debian) | Published `Signora.Api` + SPA build in `wwwroot`. Runs as the non-root `app` user. |
+| `signora-worker` | `mcr.microsoft.com/dotnet/runtime:10.0` (Debian) + `ffmpeg`, `libvips-tools` | Published `Signora.Worker`. Build-time check: `ffmpeg -filters` includes `zscale` (HDR tonemapping) and `vips --version` ≥ 8.15. |
+| `signora-migrate` | `mcr.microsoft.com/dotnet/runtime-deps:10.0` | `efbundle` + entrypoint script |
+
+All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z` plus the commit SHA. Production pins `SIGNORA_VERSION`.
+
+### 4.1 Media pipeline (worker job `ProcessMediaAsset`)
+
+1. Download the original to `/scratch/<assetId>/`. Probe it: `ffprobe -v error -show_streams -show_format -of json` for video, `vipsheader -a` for images. Store a trimmed `probe`.
+2. Validate: allowed container/codec readable; video duration ≤ `Media:MaxVideoSeconds` (default 1800); image ≤ 100 MP; at least one video stream for `kind=video`. Failures set `status=failed` with a `failure_code`. Validation failures are not retried. I/O or storage errors get 3 retries with backoff.
+3. Checksum the original (streaming SHA-256).
+4. Produce the rendition:
+   - **Video → `h264_1080p30`.** The box is 1920×1080 for landscape sources and 1080×1920 for portrait (after the rotation side-data is applied). There is no upscaling. Frame rate: keep it if ≤ 30, halve it if 50/60, else cap at 30. HDR (`smpte2084`/`arib-std-b67`) is tonemapped to BT.709 SDR. Interlaced sources are deinterlaced (`bwdif`).
+     ```
+     ffmpeg -hide_banner -nostdin -y -i in \
+       -map 0:v:0 -map 0:a:0? -map_metadata -1 -map_chapters -1 \
+       -vf "[hdr:zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,]
+            [interlaced:bwdif,]scale='min(BOXW,iw)':'min(BOXH,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,
+            fps=RATE,format=yuv420p" \
+       -c:v libx264 -preset medium -profile:v high -level:v 4.1 -crf 20 -maxrate 12M -bufsize 24M -g RATE*2 \
+       -c:a aac -b:a 128k -ar 48000 -ac 2 \
+       -movflags +faststart out.mp4
+     ```
+     (Bracketed filter parts are included only when they apply.)
+   - **Image → `image_1080p`.** `vips thumbnail in out.jpg[Q=88,strip,optimize_coding] 1920 --height 1080 --size down` for landscape, with the box swapped for portrait. EXIF orientation is applied automatically. Sources with alpha produce PNG (`[compression=6,strip]`) instead.
+   - **Thumbnail.** 480 px wide WebP. For video, the frame at `min(1 s, duration/2)`.
+5. Hash the outputs. Upload to `renditions/<org>/<sha256>.<ext>` and `thumbnails/<org>/<assetId>.webp`. Upsert `media_rendition`, then set `status=ready` and `processed_at`.
+6. Delete `/scratch/<assetId>/` in a `finally` block.
+
+Hangfire queues are `media` (worker count 1, configurable) and `maintenance` (worker count 1).
+
+## 5. Cloudflare
+
+### 5.1 DNS and Tunnel
+
+The tunnel is a **remotely managed tunnel** named `signora-prod`. Its routes are defined in the dashboard first and in Terraform (`infrastructure/cloudflare/`) once the first production deployment exists.
+
+| Public hostname | Path | Service | Origin settings |
+| --- | --- | --- | --- |
+| `app.example.com` | — | `http://api:8080` | defaults (Host header preserved) |
+| `device.example.com` | — | `http://api:8080` | defaults |
+| catch-all | — | `http_status:404` | — |
+
+The equivalent locally managed config, for reference and for testing:
+
+```yaml
+tunnel: signora-prod
+ingress:
+  - hostname: app.example.com
+    service: http://api:8080
+  - hostname: device.example.com
+    service: http://api:8080
+  - service: http_status:404
+```
+
+The DNS records are proxied CNAMEs to `<tunnel-id>.cfargotunnel.com`, created automatically by the public-hostname routes.
+
+### 5.2 Zone settings
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| SSL/TLS | Edge certificates, min TLS 1.2, Always Use HTTPS on, HSTS on `app` (max-age 6 months, no preload initially) | |
+| Bot Fight Mode | **Off** | On Free/Pro plans it is zone-wide and cannot be skipped per hostname. It would challenge the Python agent. |
+| Browser Integrity Check | Off for `device.example.com` (Configuration Rule) | The agent is not a browser |
+| Security Level / challenges | Never challenge `device.example.com` | Devices cannot solve challenges |
+| Caching | Default. `/api/*` and `/device/*` are dynamic (no cache). SPA assets are cached by extension. | |
+| Max upload | Proxied bodies are limited to 100 MB (Free/Pro) | That is why media uploads go straight to R2 (D3), and device logs are capped at 10 MiB |
+
+### 5.3 Access (dashboard only, optional)
+
+- Self-hosted Access application on `app.example.com`, with a policy allowing the organization's IdP group or email domain. Session 24 h.
+- Bypass policy for `app.example.com/healthz`, for external uptime checks.
+- **Never** put `device.example.com` behind interactive Access. If a future Access policy is required there, devices must present a service token (`CF-Access-Client-Id`/`Secret`) *in addition to* their device token. That is not needed in the MVP.
+- With Access enabled, users authenticate twice (Access, then app OIDC) unless both use the same IdP with SSO. Configure the same IdP for both.
+
+### 5.4 WAF
+
+| Rule | Expression (summary) | Action |
+| --- | --- | --- |
+| Device host is device-only | `http.host eq "device.example.com" and not starts_with(http.request.uri.path, "/device/v1/")` | Block |
+| App host never serves device API | `http.host eq "app.example.com" and starts_with(http.request.uri.path, "/device/")` | Block |
+| Pairing/challenge rate limit | `http.host eq "device.example.com" and http.request.uri.path in {"/device/v1/pairing" "/device/v1/token/challenge"}`, per IP, 30 req / 10 s | Block 60 s |
+
+These duplicate the app's own checks (api-spec.md §7) as an outer layer. The app stays correct without them.
+
+## 6. Object storage (R2)
+
+| Item | Value |
+| --- | --- |
+| Bucket | `signora-media` (staging: `signora-media-staging`). Public access **off**, `r2.dev` **off**, no custom domain in the MVP. |
+| Location | Jurisdiction or location hint chosen at creation (e.g. EU jurisdiction for EU customers). It cannot be changed later. |
+| Endpoint | `https://<account-id>.r2.cloudflarestorage.com` (S3 API). Presigned URLs work only on this endpoint. |
+| Credentials | One R2 API token, **Object Read & Write**, scoped to this bucket only |
+| SDK settings | `AWSSDK.S3`: `ServiceURL` = endpoint, `AuthenticationRegion = "auto"`, `ForcePathStyle = true`. If the SDK version adds default integrity checksums that R2 rejects, set `RequestChecksumCalculation`/`ResponseChecksumValidation` to `WHEN_REQUIRED`. |
+
+Key layout:
+
+```
+originals/<orgId>/<assetId>                 uploaded files (kept for re-processing)
+renditions/<orgId>/<sha256>.<ext>           device-facing files
+thumbnails/<orgId>/<assetId>.webp
+logs/<orgId>/<deviceId>/<logId>.jsonl.gz    device log bundles
+releases/signora-player-<version>-linux-aarch64.tar.zst
+```
+
+CORS, so the browser can upload directly:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://app.example.com"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["content-type"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+`GET`s for previews and thumbnails are plain `<img>`/`<video>` loads of presigned URLs and need no CORS.
+
+Lifecycle rules: `logs/` expires after 30 days; incomplete multipart uploads abort after 1 day (defensive, since MVP uploads are single-PUT).
+
+Presigned URL lifetimes: device media 15 min; dashboard previews and thumbnails 15 min; upload PUT 1 h; release download 15 min; log download 5 min.
+
+### 6.1 Fully self-hosted storage
+
+The code depends only on the S3 API (presign GET/PUT, HEAD, GET, PUT, DELETE). For a fully self-hosted deployment, swap the endpoint, credentials and `ForcePathStyle`. Two caveats:
+- Browsers and devices must reach the store's presigned URLs directly. If it is exposed through Cloudflare Tunnel (e.g. `media.example.com`), the 100 MB proxied upload limit applies to dashboard uploads on Free/Pro plans.
+- MinIO's community distribution changed significantly during 2025. Before committing to it, re-check its licensing and distribution status, and evaluate Garage or SeaweedFS as alternatives. The choice is deployment-only, with no code change.
+
+## 7. Configuration reference
+
+Settings are environment variables (`__` separates sections). Defaults are shown.
+
+| Key | Example / default | Used by |
+| --- | --- | --- |
+| `Signora__Hosts__App` | `app.example.com` | api (RequireHost, cookie, CORS-free same origin) |
+| `Signora__Hosts__Device` | `device.example.com` | api |
+| `Signora__PublicAppUrl` | `https://app.example.com` | api (OIDC redirect, pairing screen hint is device-side) |
+| `Bootstrap__OrganizationName` | `Example AB` | api (first start only) |
+| `Bootstrap__OwnerEmail` | `owner@example.com` | api (first start only) |
+| `Oidc__Authority` | `https://auth.example.com/application/o/signora/` | api |
+| `Oidc__ClientId` | `signora-dashboard` | api |
+| `Oidc__ClientSecretFile` | `/run/secrets/oidc_client_secret` | api |
+| `Storage__ServiceUrl` | `https://<account>.r2.cloudflarestorage.com` | api, worker |
+| `Storage__Bucket` | `signora-media` | api, worker |
+| `Storage__AccessKeyId` | — | api, worker |
+| `Storage__SecretAccessKeyFile` | `/run/secrets/storage_secret_key` | api, worker |
+| `Storage__ForcePathStyle` | `true` | api, worker |
+| `Media__MaxUploadBytes` | `2147483648` | api |
+| `Media__MaxVideoSeconds` | `1800` | worker |
+| `Media__ScratchPath` | `/scratch` | worker |
+| `Device__CheckInIntervalSeconds` | `30` | api (sent in check-in `config`) |
+| `Device__InventoryIntervalSeconds` | `900` | api |
+| `Device__PlaybackUploadIntervalSeconds` | `300` | api |
+| `Device__OnlineThresholdSeconds` | `90` | api |
+| `Device__PairingCodeLifetimeMinutes` | `15` | api |
+| `Device__AccessTokenLifetimeMinutes` | `15` | api |
+| `Retention__HeartbeatDays` | `30` | worker |
+| `Retention__PlaybackMonths` | `13` | worker |
+
+The IdP client is a confidential client with the code flow + PKCE. Redirect URI `https://app.example.com/auth/callback`, post-logout URI `https://app.example.com/`, scopes `openid profile email`. `email_verified` must be true for email-based binding.
+
+## 8. Backups and recovery
+
+| What | How | Retention |
+| --- | --- | --- |
+| PostgreSQL | Nightly `pg_dump -Fc` from a host cron job (`docker compose exec -T postgres pg_dump ...`), encrypted with `age`, uploaded to a **separate** R2 bucket `signora-backups` using a token that can only write to it | 30 daily, 12 monthly (lifecycle rules) |
+| Originals | Live in R2 (11 nines durability). Renditions and thumbnails can be regenerated with `reprocess`. | — |
+| Secrets, `.env`, compose | Password manager / ops vault | — |
+
+Restore drill (each quarter, and before go-live): restore the latest dump into staging and verify devices reconnect. Devices have no server state to lose: if the database is lost entirely, they keep playing, and they are re-paired after a rebuild.
+
+Recovery point and time objectives for the MVP: RPO 24 h, RTO 4 h. Screens are unaffected by server outages (offline-first), which is what makes these generous targets acceptable.
+
+## 9. Observability
+
+- **Logs:** JSON to stdout, via Docker `json-file` with rotation. Read with `docker compose logs`. Every request log carries `traceId`, `organizationId` and `deviceId` (device API). Shipping logs elsewhere is a later decision.
+- **Health:** `/health/ready` on 8081 inside the network; `/healthz` publicly for an external uptime monitor (for example a free monitoring service pinging `https://app.example.com/healthz` every minute).
+- **Device fleet:** the dashboard is the monitoring tool (statuses, alerts, desired vs reported). Server-side metrics (Prometheus or OpenTelemetry) are deferred until there is a measured need.
+
+## 10. Deploy and upgrade
+
+```bash
+# on the host, in the deploy directory (compose file, .env, secrets/)
+export SIGNORA_VERSION=v1.3.0
+docker compose pull
+docker compose up -d              # migrate runs first; api/worker restart after it succeeds
+docker compose ps                 # all healthy, migrate exited 0
+```
+
+- Migrations must be **additive** within a release, so the old API version can still run during the restart. Destructive changes ship in a later release, after the code that stopped using the columns.
+- During an API restart (seconds), devices see connection errors and back off. Screens are unaffected.
+- Rollback: set the previous `SIGNORA_VERSION` and run `up -d`. Additive migrations make that safe. Restore from backup only for a bad destructive migration.
+
+## 11. Local development
+
+`docker-compose.dev.yml` runs only the dependencies. Apps run on the host for fast reloads.
+
+```yaml
+name: signora-dev
+services:
+  postgres:
+    image: postgres:18
+    environment: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: signora }
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata-dev:/var/lib/postgresql]
+  s3:
+    image: <S3-compatible dev store, e.g. garage or minio>   # pin a version; see §6.1
+    ports: ["127.0.0.1:9000:9000"]
+  oidc:
+    image: ghcr.io/navikt/mock-oauth2-server:<version>
+    ports: ["127.0.0.1:8090:8080"]
+volumes: { pgdata-dev: {} }
+```
+
+| Component | Command | Notes |
+| --- | --- | --- |
+| API | `dotnet watch --project apps/api/Signora.Api` | `ASPNETCORE_ENVIRONMENT=Development`: both host bindings accept `localhost`, the device API is served at `http://localhost:5080/device/v1` |
+| Worker | `dotnet watch --project apps/worker/Signora.Worker` | Needs local `ffmpeg` and `vips` |
+| Web | `npm run dev` in `apps/web` | Vite proxies `/api` and `/auth` to the API |
+| Player | `uv run signora-agent --data-dir ./.player-data` and `uv run signora-renderer --windowed` | Dev mode: `allow_insecure_http`, mpv `--vo=gpu` in a window, data dir outside `/var/lib` |
+
+Commands will be added to `CLAUDE.md` as each component is scaffolded.
