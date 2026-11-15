@@ -81,8 +81,18 @@ internal static partial class AuthSetup
                 };
                 options.Events.OnRedirectToIdentityProviderForSignOut = context =>
                 {
-                    context.ProtocolMessage.PostLogoutRedirectUri = settings.PublicAppUrl + SignedOutPath;
-                    context.ProtocolMessage.ClientId = settings.ClientId;
+                    var message = context.ProtocolMessage;
+                    if (string.IsNullOrEmpty(message.IssuerAddress))
+                    {
+                        throw new InvalidOperationException("The IdP has no end_session_endpoint.");
+                    }
+
+                    message.PostLogoutRedirectUri = settings.PublicAppUrl + SignedOutPath;
+                    message.ClientId = settings.ClientId;
+                    // Redirected here rather than by the handler, which would add a state for its
+                    // signed-out callback. The IdP returns straight to the SPA, so no state is read.
+                    context.Response.Redirect(message.CreateLogoutRequestUrl());
+                    context.HandleResponse();
                     return Task.CompletedTask;
                 };
                 // Cancelled at the IdP, an expired or replayed callback: back to the SPA, never a 500.

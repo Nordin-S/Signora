@@ -73,17 +73,24 @@ public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
             return Denied(LoginDenial.NoMembership);
         }
 
-        // Bound only now: a denied login (disabled, no membership) must not claim the user.
+        var now = time.GetUtcNow();
+        var displayName = string.IsNullOrWhiteSpace(identity.DisplayName) ? null : identity.DisplayName;
         if (bind)
         {
+            // Bound only now: a denied login (disabled, no membership) must not claim the user.
+            // Saved with the caller's audit entry; the row version stops a concurrent binding.
             user.OidcIssuer = identity.Issuer;
             user.OidcSubject = identity.Subject;
+            user.LastLoginAt = now;
+            user.DisplayName = displayName ?? user.DisplayName;
         }
-
-        user.LastLoginAt = time.GetUtcNow();
-        if (!string.IsNullOrWhiteSpace(identity.DisplayName))
+        else
         {
-            user.DisplayName = identity.DisplayName;
+            // Bookkeeping only, so without the row version check: concurrent logins of one
+            // user (two tabs, phone and laptop) must not fail each other.
+            await db.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(
+                s => s.SetProperty(u => u.LastLoginAt, now).SetProperty(u => u.DisplayName, u => displayName ?? u.DisplayName),
+                ct);
         }
 
         return new LoginResult(user, membership, bind, null);
