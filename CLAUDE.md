@@ -54,7 +54,7 @@ dotnet ef migrations add <Name> --project packages/shared/Signora.Core --output-
 dotnet ef migrations bundle --project packages/shared/Signora.Core -o artifacts/efbundle --force   # the migrate job; run: artifacts/efbundle --connection "$OWNER"
 ```
 
-Migrations always run as `signora_owner`, and the apps always connect as `signora_app` (`/health/ready` is 503 until migrations are applied). Hand-written SQL in a migration (grants, expression indexes) goes through `migrationBuilder.Sql`. After adding a migration, check that the generated DDL still matches `docs/database-schema.md`. Database tests use Testcontainers (`tests/Signora.Core.Tests/Database/PostgresFixture.cs`) and need Docker.
+Migrations always run as `signora_owner` (the first migration refuses any other role, because the grants to `signora_app` are `signora_owner`'s default privileges), and the apps always connect as `signora_app` (`/health/ready` is 503 until migrations are applied). Hand-written SQL in a migration (grants, expression indexes) goes through `migrationBuilder.Sql`. After adding a migration, check that the generated DDL still matches `docs/database-schema.md`. Database tests use Testcontainers (`tests/Signora.Core.Tests/Database/PostgresFixture.cs`) and need Docker.
 
 **.NET** (repo root, .NET 10 SDK; `global.json` pins the 10.0.1xx SDK band (`latestPatch`, so CI and local use the same band) and opts `dotnet test` into Microsoft Testing Platform):
 

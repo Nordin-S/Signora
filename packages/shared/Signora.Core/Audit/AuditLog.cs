@@ -53,7 +53,7 @@ internal sealed class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
         e.HasOne<Organization>().WithMany().HasForeignKey(a => a.OrganizationId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("audit_log_organization_id_fkey");
         e.Property(a => a.OccurredAt).HasDefaultValueSql("now()").ValueGeneratedOnAdd();
-        e.Property(a => a.ActorType).HasConversion<LowercaseEnumConverter<ActorType>>();
+        e.Property(a => a.ActorType).HasConversion<SnakeCaseEnumConverter<ActorType>>();
         e.Property(a => a.Details).HasColumnType("jsonb").HasDefaultValueSql("'{}'");
         e.HasIndex(a => new { a.OrganizationId, a.OccurredAt })
             .IsDescending(false, true)

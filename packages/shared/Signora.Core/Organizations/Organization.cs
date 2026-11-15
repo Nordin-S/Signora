@@ -44,9 +44,8 @@ internal sealed class OrganizationConfiguration : IEntityTypeConfiguration<Organ
                 "organization_default_background_color_check",
                 "default_background_color ~ '^#[0-9a-f]{6}$'");
         });
-        e.Property(o => o.Name);
         e.Property(o => o.DefaultFit)
-            .HasConversion<LowercaseEnumConverter<Fit>>()
+            .HasConversion<SnakeCaseEnumConverter<Fit>>()
             .HasDefaultValueSql("'contain'");
         e.Property(o => o.DefaultBackgroundColor).HasDefaultValueSql("'#000000'");
         e.Property(o => o.Version).IsRowVersion();

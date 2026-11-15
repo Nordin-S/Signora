@@ -94,6 +94,52 @@ public sealed class SchemaTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Updating_a_detached_entity_keeps_created_at()
+    {
+        var clock = new ManualTime(new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero));
+        var organization = new Organization { Name = "Detached AB" };
+        await using (var db = postgres.CreateContext(clock))
+        {
+            db.Organizations.Add(organization);
+            await db.SaveChangesAsync(Ct);
+        }
+
+        var created = clock.Now;
+        clock.Now = created.AddHours(1);
+        await using (var db = postgres.CreateContext(clock))
+        {
+            var detached = await db.Organizations.AsNoTracking().SingleAsync(o => o.Id == organization.Id, Ct);
+            detached.CreatedAt = default;
+            detached.Name = "Detached AB 2";
+            db.Organizations.Update(detached);
+            await db.SaveChangesAsync(Ct);
+        }
+
+        await using var check = postgres.CreateContext();
+        var stored = await check.Organizations.SingleAsync(o => o.Id == organization.Id, Ct);
+        Assert.Equal("Detached AB 2", stored.Name);
+        Assert.Equal(created, stored.CreatedAt);
+        Assert.Equal(clock.Now, stored.UpdatedAt);
+    }
+
+    [Fact]
+    public async Task Deleting_the_user_who_granted_a_role_keeps_the_membership()
+    {
+        var organization = new Organization { Name = "Grants AB" };
+        var admin = new AppUser { Email = "granter@example.com" };
+        var member = new AppUser { Email = "granted@example.com" };
+        var membership = new Membership { OrganizationId = organization.Id, UserId = member.Id, Role = Role.Editor, CreatedBy = admin.Id };
+        await using var db = postgres.CreateContext();
+        db.AddRange(organization, admin, member, membership);
+        await db.SaveChangesAsync(Ct);
+
+        await db.Users.Where(u => u.Id == admin.Id).ExecuteDeleteAsync(Ct);
+
+        var stored = await db.Memberships.AsNoTracking().SingleAsync(m => m.Id == membership.Id, Ct);
+        Assert.Null(stored.CreatedBy);
+    }
+
+    [Fact]
     public async Task Concurrent_updates_are_detected_by_xmin()
     {
         var organization = new Organization { Name = "Race AB" };

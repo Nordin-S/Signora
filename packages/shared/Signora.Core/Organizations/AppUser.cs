@@ -10,8 +10,15 @@ namespace Signora.Core.Organizations;
 /// </summary>
 public sealed class AppUser : Entity, IHasCreatedAt
 {
-    /// <summary>Stored lowercased; unique on <c>lower(email)</c>.</summary>
-    public required string Email { get; set; }
+    /// <summary>
+    /// Lowercased on assignment, so lookups (login binding by verified email) can compare with
+    /// <c>==</c>. Unique on <c>lower(email)</c>.
+    /// </summary>
+    public required string Email
+    {
+        get;
+        set => field = value.ToLowerInvariant();
+    }
     public string? DisplayName { get; set; }
 
     /// <summary>Null until the first login binds the user (both or neither).</summary>
@@ -30,12 +37,8 @@ public sealed class AppUser : Entity, IHasCreatedAt
 
 internal sealed class AppUserConfiguration : IEntityTypeConfiguration<AppUser>
 {
-    /// <summary>
-    /// Expression index on <c>lower(email)</c>. EF Core cannot model it, so the migration creates it
-    /// with SQL. Adding the index here as well would create a second, plain one.
-    /// </summary>
-    public const string EmailIndexName = "app_user_email_key";
-
+    // app_user_email_key is an expression index on lower(email). EF Core cannot model it, so the
+    // first migration creates it with SQL; declaring it here too would add a second, plain index.
     public void Configure(EntityTypeBuilder<AppUser> e)
     {
         e.ToTable("app_user", t => t.HasCheckConstraint(

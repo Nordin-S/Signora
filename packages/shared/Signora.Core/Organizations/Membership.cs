@@ -32,13 +32,14 @@ internal sealed class MembershipConfiguration : IEntityTypeConfiguration<Members
         e.ToTable("membership", t => t.HasCheckConstraint(
             "membership_role_check",
             "role IN ('owner','administrator','editor','viewer')"));
-        e.Property(m => m.Role).HasConversion<LowercaseEnumConverter<Role>>();
+        e.Property(m => m.Role).HasConversion<SnakeCaseEnumConverter<Role>>();
         e.HasOne<Organization>().WithMany().HasForeignKey(m => m.OrganizationId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("membership_organization_id_fkey");
         e.HasOne<AppUser>().WithMany().HasForeignKey(m => m.UserId)
             .OnDelete(DeleteBehavior.Cascade).HasConstraintName("membership_user_id_fkey");
+        // Who granted the role is informational; deleting that user must not be blocked by it.
         e.HasOne<AppUser>().WithMany().HasForeignKey(m => m.CreatedBy)
-            .OnDelete(DeleteBehavior.NoAction).HasConstraintName("membership_created_by_fkey");
+            .OnDelete(DeleteBehavior.SetNull).HasConstraintName("membership_created_by_fkey");
         e.HasIndex(m => new { m.OrganizationId, m.UserId }).IsUnique()
             .HasDatabaseName("membership_organization_id_user_id_key");
         // The role is read from membership by user on every request (api-spec.md §3).

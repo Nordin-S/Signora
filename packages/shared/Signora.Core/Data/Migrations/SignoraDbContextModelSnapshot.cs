@@ -287,7 +287,7 @@ namespace Signora.Core.Data.Migrations
                     b.HasOne("Signora.Core.Organizations.AppUser", null)
                         .WithMany()
                         .HasForeignKey("CreatedBy")
-                        .OnDelete(DeleteBehavior.NoAction)
+                        .OnDelete(DeleteBehavior.SetNull)
                         .HasConstraintName("membership_created_by_fkey");
 
                     b.HasOne("Signora.Core.Organizations.Organization", null)

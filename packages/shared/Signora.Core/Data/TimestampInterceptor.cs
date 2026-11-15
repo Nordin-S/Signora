@@ -34,9 +34,17 @@ public sealed class TimestampInterceptor(TimeProvider time) : SaveChangesInterce
         var now = time.GetUtcNow();
         foreach (var entry in context.ChangeTracker.Entries())
         {
-            if (entry.State == EntityState.Added && entry.Entity is IHasCreatedAt created)
+            if (entry.Entity is IHasCreatedAt created)
             {
-                created.CreatedAt = now;
+                if (entry.State == EntityState.Added)
+                {
+                    created.CreatedAt = now;
+                }
+                else if (entry.State == EntityState.Modified)
+                {
+                    // An attached, fully "modified" entity (DbSet.Update) must not rewrite created_at.
+                    entry.Property(nameof(IHasCreatedAt.CreatedAt)).IsModified = false;
+                }
             }
 
             if (entry.State is EntityState.Added or EntityState.Modified && entry.Entity is IHasUpdatedAt updated)

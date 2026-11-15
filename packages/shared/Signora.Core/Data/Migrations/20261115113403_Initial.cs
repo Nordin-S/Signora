@@ -13,9 +13,18 @@ namespace Signora.Core.Data.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             // Hand-written: privileges and an expression index, which EF Core does not model
-            // (database-schema.md §1, §2.1, §2.8). Runs as signora_owner. Default privileges
-            // first, so they cover every table created below and in later migrations.
+            // (database-schema.md §1, §2.1, §2.8). The grants to signora_app are default
+            // privileges of signora_owner, so running as any other role would leave the app
+            // without access: refuse. Default privileges come first, so they cover every table
+            // created below and in later migrations.
             migrationBuilder.Sql("""
+                DO $$
+                BEGIN
+                  IF current_user <> 'signora_owner' THEN
+                    RAISE EXCEPTION 'Run migrations as signora_owner, not %', current_user;
+                  END IF;
+                END
+                $$;
                 ALTER DEFAULT PRIVILEGES FOR ROLE signora_owner IN SCHEMA public
                   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO signora_app;
                 """);
@@ -110,7 +119,8 @@ namespace Signora.Core.Data.Migrations
                         name: "membership_created_by_fkey",
                         column: x => x.created_by,
                         principalTable: "app_user",
-                        principalColumn: "id");
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.SetNull);
                     table.ForeignKey(
                         name: "membership_organization_id_fkey",
                         column: x => x.organization_id,

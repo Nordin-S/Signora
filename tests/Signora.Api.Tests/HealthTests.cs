@@ -6,9 +6,9 @@ namespace Signora.Api.Tests;
 public sealed class HealthTests
 {
     [Theory]
-    [InlineData("/health/live")]
-    [InlineData("/health/ready")]
-    public async Task Health_endpoints_answer_on_8081_only(string path)
+    [InlineData("/health/live", HttpStatusCode.OK)]
+    [InlineData("/health/ready", HttpStatusCode.ServiceUnavailable)] // the test database is unreachable
+    public async Task Health_endpoints_answer_on_8081_only(string path, HttpStatusCode expected)
     {
         await using var app = await TestApi.StartAsync();
         using var client = app.GetTestClient();
@@ -17,8 +17,7 @@ public sealed class HealthTests
         using var internalPort = await client.GetAsync($"{TestApi.AppHost}:8081{path}", ct);
         using var publicPort = await client.GetAsync($"{TestApi.AppHost}:8080{path}", ct);
 
-        // Ready is 503 here, because the test database is unreachable; it still answers on 8081.
-        Assert.NotEqual(HttpStatusCode.NotFound, internalPort.StatusCode);
+        Assert.Equal(expected, internalPort.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, publicPort.StatusCode);
     }
 

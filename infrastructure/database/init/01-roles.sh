@@ -5,8 +5,8 @@
 # first migration, which runs as signora_owner.
 set -eu
 
-owner_password=$(cat "${SIGNORA_OWNER_PASSWORD_FILE:-/run/secrets/postgres_owner_password}")
-app_password=$(cat "${SIGNORA_APP_PASSWORD_FILE:-/run/secrets/postgres_app_password}")
+owner_password=$(cat /run/secrets/postgres_owner_password)
+app_password=$(cat /run/secrets/postgres_app_password)
 
 psql -v ON_ERROR_STOP=1 --no-psqlrc --username "$POSTGRES_USER" --dbname postgres \
   -v owner_password="$owner_password" -v app_password="$app_password" <<'SQL'

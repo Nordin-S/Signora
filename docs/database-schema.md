@@ -71,7 +71,7 @@ CREATE TABLE membership (
   user_id          uuid NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
   role             text NOT NULL CHECK (role IN ('owner','administrator','editor','viewer')),
   created_at       timestamptz NOT NULL DEFAULT now(),
-  created_by       uuid NULL REFERENCES app_user(id)
+  created_by       uuid NULL REFERENCES app_user(id) ON DELETE SET NULL
 );
 CREATE UNIQUE INDEX membership_organization_id_user_id_key ON membership (organization_id, user_id);
 CREATE INDEX membership_user_id_idx ON membership (user_id);   -- role lookup on every request

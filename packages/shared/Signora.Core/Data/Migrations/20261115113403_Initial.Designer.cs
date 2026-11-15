@@ -13,7 +13,7 @@ using Signora.Core.Data;
 namespace Signora.Core.Data.Migrations
 {
     [DbContext(typeof(SignoraDbContext))]
-    [Migration("20261115112243_Initial")]
+    [Migration("20261115113403_Initial")]
     partial class Initial
     {
         /// <inheritdoc />
@@ -290,7 +290,7 @@ namespace Signora.Core.Data.Migrations
                     b.HasOne("Signora.Core.Organizations.AppUser", null)
                         .WithMany()
                         .HasForeignKey("CreatedBy")
-                        .OnDelete(DeleteBehavior.NoAction)
+                        .OnDelete(DeleteBehavior.SetNull)
                         .HasConstraintName("membership_created_by_fkey");
 
                     b.HasOne("Signora.Core.Organizations.Organization", null)
