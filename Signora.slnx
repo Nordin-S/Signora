@@ -1,0 +1,16 @@
+<Solution>
+  <Folder Name="/apps/" />
+  <Folder Name="/apps/api/">
+    <Project Path="apps/api/Signora.Api/Signora.Api.csproj" />
+  </Folder>
+  <Folder Name="/apps/worker/">
+    <Project Path="apps/worker/Signora.Worker/Signora.Worker.csproj" />
+  </Folder>
+  <Folder Name="/packages/" />
+  <Folder Name="/packages/shared/">
+    <Project Path="packages/shared/Signora.Core/Signora.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Signora.Api.Tests/Signora.Api.Tests.csproj" />
+  </Folder>
+</Solution>

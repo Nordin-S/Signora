@@ -33,6 +33,18 @@ Full planned layout: `docs/technical-blueprint.md` §5 (refines spec §21). Crea
 
 Add commands here as each component is scaffolded.
 
+**.NET** (repo root, .NET 10 SDK; `global.json` pins the SDK band and opts `dotnet test` into Microsoft Testing Platform):
+
+```bash
+dotnet build                                      # whole Signora.slnx; warnings are errors
+dotnet test                                       # xUnit v3 test projects under tests/ (a test project is added with its first test)
+dotnet format --verify-no-changes                 # .editorconfig rules; run `dotnet format` to fix
+dotnet run --project apps/api/Signora.Api         # API on http://localhost:5080 (GET /healthz → ok)
+dotnet run --project apps/worker/Signora.Worker   # worker host; stops on Ctrl+C / SIGTERM
+```
+
+Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`.
+
 **Web** (`apps/web`, Node ≥ 22.12):
 
 ```bash
@@ -131,7 +143,7 @@ Work is tracked on GitHub: milestones **M0–M7** (from `docs/technical-blueprin
 - **Picking work:** take a Todo issue in the current milestone with no open blockers (check its "Depends on" list and blocked-by links). Assign it to yourself and move it to In progress **before** starting. Never work an issue that is assigned to someone else or already In progress. This is how parallel agents avoid duplicate work.
 - **Reading an issue:** `gh issue view <n>`, then read the doc sections it links.
 - **Branches:** from `dev`, named `feature/<issue>-<short-name>`, `fix/<issue>-<short-name>` or `docs/<short-name>`. Use one issue per branch and one branch per agent; use a git worktree when agents run in parallel on one machine.
-- **PRs:** target `dev` and include `Closes #<issue>`. Move the issue to In review when the PR opens. Merging closes the issue.
+- **PRs:** target `dev` and include `Closes #<issue>`. Move the issue to In review when the PR opens. After merging, close the issue and move it to Done by hand: `Closes #` only auto-closes on merges into the default branch (`main`), not `dev`.
 - **New work found mid-task:** open a new issue (with milestone and labels) instead of widening the current PR.
 
 ## Git
