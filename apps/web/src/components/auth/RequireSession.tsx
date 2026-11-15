@@ -1,8 +1,9 @@
 import { useEffect } from 'react'
 import { Outlet, useLocation } from 'react-router'
 
+import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
-import { ApiError, browser, loginUrl, useMe } from '@/lib/session'
+import { browser, loginUrl, useMe } from '@/lib/session'
 
 /**
  * Renders its routes only with a session. A 401 from `/api/v1/me` sends the browser to the

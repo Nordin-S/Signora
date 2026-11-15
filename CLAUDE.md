@@ -67,9 +67,11 @@ dotnet run --project apps/api/Signora.Api         # API on http://localhost:5080
 dotnet run --project apps/worker/Signora.Worker   # Hangfire server on the dev database; stops on Ctrl+C / SIGTERM
 ```
 
+**API contract** (api-spec.md §1): `dotnet build` regenerates `packages/contracts/openapi.json`. Commit it with the endpoint change, then run `npm run api:types` in `apps/web` and commit `src/api/schema.d.ts`. CI fails when either file is stale. The web app calls the API only through the typed client in `apps/web/src/api/client.ts`.
+
 Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`. Each project commits a `packages.lock.json`: run `dotnet restore` after changing packages (or after a rebase that touched them) and commit the lock files, because CI restores with `--locked-mode`.
 
-**CI** (`.github/workflows/ci.yml`): runs on PRs into and pushes to `dev` and `main`. The `.NET` job runs restore (locked), format check, Release build and tests. The `Web` job runs `npm ci`, lint, typecheck, tests and build. The `End-to-end` job runs `npm run e2e` (both Playwright projects) and uploads traces and screenshots when it fails. Run the same commands locally before pushing.
+**CI** (`.github/workflows/ci.yml`): runs on PRs into and pushes to `dev` and `main`. The `.NET` job runs restore (locked), format check, Release build, the OpenAPI drift check and tests. The `Web` job runs `npm ci`, the API-types drift check, lint, typecheck, tests and build. The `End-to-end` job runs `npm run e2e` (both Playwright projects) and uploads traces and screenshots when it fails. Run the same commands locally before pushing.
 
 **Web** (`apps/web`, Node ≥ 26, the version CI tests):
 
