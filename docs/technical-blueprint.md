@@ -93,6 +93,7 @@ Decisions made in this blueprint. Items marked **Δ** change or refine `product-
 | D22 | The OpenAPI contract is code-first: generated at build time, committed as `packages/contracts/openapi.json`, and CI fails on drift. | Lowest-friction way to keep the web client and agent fixtures honest. |
 | D23 Δ | The dashboard is mobile-first and fully usable on phone and desktop, with phone-primary and desktop-primary tasks defined in `product-spec.md` §15.7. Playwright runs every end-to-end test at both sizes. | Installers claim and check screens standing next to the TV. Retrofitting responsiveness costs far more than starting with it. |
 | D24 Δ | The pairing screen shows a QR code for `https://app.example.com/devices/claim#code=<code>`. The server builds it and returns it as `claimUrl`. The code travels in the URL **fragment**, which never reaches servers, proxies or logs. The SPA keeps it in `sessionStorage` across the login redirect. | A scan-to-claim flow on a phone, with no typing. It exposes nothing new, because the code is already on screen. |
+| D25 Δ | The local S3 store is **Garage** (single-node mode, region `auto`). For fully self-hosted media, Garage is the documented example instead of MinIO; any S3-compatible store still works (infrastructure.md §6.1). | MinIO stopped publishing community images in October 2025 and archived its community repository in 2026. Spec §4 and §23 named MinIO and now name Garage. |
 
 ## 5. Repository layout (as it will be created)
 

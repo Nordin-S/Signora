@@ -280,7 +280,8 @@ Presigned URL lifetimes: device media 15 min; dashboard previews and thumbnails 
 
 The code depends only on the S3 API (presign GET/PUT, HEAD, GET, PUT, DELETE). For a fully self-hosted deployment, swap the endpoint, credentials and `ForcePathStyle`. Two caveats:
 - Browsers and devices must reach the store's presigned URLs directly. If it is exposed through Cloudflare Tunnel (e.g. `media.example.com`), the 100 MB proxied upload limit applies to dashboard uploads on Free/Pro plans.
-- MinIO's community distribution changed significantly during 2025. Before committing to it, re-check its licensing and distribution status, and evaluate Garage or SeaweedFS as alternatives. The choice is deployment-only, with no code change.
+- **Use Garage, not MinIO** (blueprint D25). MinIO stopped publishing community binaries and images in October 2025, put the community edition into maintenance mode in December 2025, and archived the repository in 2026. Garage (AGPL-3.0, Rust) is what local development runs (§11), so the code is exercised against it. SeaweedFS is another option. The choice is deployment-only, with no code change.
+- Garage settings that matter for Signora: set `s3_region = "auto"`, so the S3 client config matches R2. Set the bucket CORS through the S3 API (`PutBucketCors`), because the `garage` CLI has no CORS command. Garage access keys look like `GK` + 24 hex characters.
 
 ## 7. Configuration reference
 
@@ -349,24 +350,16 @@ docker compose ps                 # all healthy, migrate exited 0
 
 ## 11. Local development
 
-`docker-compose.dev.yml` runs only the dependencies. Apps run on the host for fast reloads.
+`docker-compose.dev.yml` (repo root) runs only the dependencies. Apps run on the host for fast reloads. Images are pinned by exact tag and digest. Every port binds to `127.0.0.1`. `.env.example` documents each setting; the compose file has the same defaults, so no `.env` is needed unless something collides.
 
-```yaml
-name: signora-dev
-services:
-  postgres:
-    image: postgres:18
-    environment: { POSTGRES_USER: postgres, POSTGRES_PASSWORD: postgres, POSTGRES_DB: signora }
-    ports: ["127.0.0.1:5432:5432"]
-    volumes: [pgdata-dev:/var/lib/postgresql]
-  s3:
-    image: <S3-compatible dev store, e.g. garage or minio>   # pin a version; see §6.1
-    ports: ["127.0.0.1:9000:9000"]
-  oidc:
-    image: ghcr.io/navikt/mock-oauth2-server:<version>
-    ports: ["127.0.0.1:8090:8080"]
-volumes: { pgdata-dev: {} }
-```
+| Service | Image | Host address | Notes |
+| --- | --- | --- | --- |
+| `postgres` | `postgres:18.7` | `127.0.0.1:${POSTGRES_PORT:-5432}` | Superuser `postgres`, database `signora` |
+| `s3` | `dxflrs/garage:v2.5.0` | `http://localhost:9000` | `--single-node --default-bucket` creates the layout, the access key and bucket `signora-media` on first start. Config: `infrastructure/dev/garage.toml` |
+| `s3-init` | `amazon/aws-cli:2.40.3` | — | One-shot. It sets the §6 bucket CORS (`PUT` from `WEB_ORIGIN`, default `http://localhost:5173`) and exits 0. Idempotent. |
+| `oidc` | `ghcr.io/navikt/mock-oauth2-server:6.1.5` | `http://localhost:8090` | Issuer `http://localhost:8090/default`. It accepts any client. |
+
+`docker compose -f docker-compose.dev.yml up -d --wait` returns once everything is healthy. `down -v` resets all dev data.
 
 | Component | Command | Notes |
 | --- | --- | --- |
