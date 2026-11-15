@@ -1,8 +1,8 @@
 name: CI
 
 on:
+  # Every PR, including stacked PRs onto feature branches, so `gh pr checks` is never empty.
   pull_request:
-    branches: [dev, main]
   push:
     branches: [dev, main]
 
@@ -10,8 +10,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  # Superseded PR runs are cancelled; every push to dev/main runs to completion.
+  # PR runs share a group per branch, so a new push cancels the superseded run. Push runs get a
+  # group per commit: GitHub keeps only one pending run per group, so a shared group would drop
+  # queued pushes to dev/main and leave those commits without a result.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -40,7 +42,7 @@ jobs:
       - name: Build
         run: dotnet build --no-restore --configuration Release
 
-      # Testcontainers (from #6) uses the runner's Docker daemon.
+      # Database tests (Testcontainers, arriving with #6) will use the runner's Docker daemon.
       - name: Test
         run: dotnet test --no-build --configuration Release
 
