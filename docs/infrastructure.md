@@ -372,7 +372,7 @@ volumes: { pgdata-dev: {} }
 | --- | --- | --- |
 | API | `dotnet watch --project apps/api/Signora.Api` | `ASPNETCORE_ENVIRONMENT=Development`: both host bindings accept `localhost`, the device API is served at `http://localhost:5080/device/v1` |
 | Worker | `dotnet watch --project apps/worker/Signora.Worker` | Needs local `ffmpeg` and `vips` |
-| Web | `npm run dev` in `apps/web` | Vite proxies `/api` and `/auth` to the API |
+| Web | `npm run dev` in `apps/web` | Vite proxies `/api`, `/auth` and `/healthz` to the API (`SIGNORA_API_URL`, default `http://localhost:5080`) |
 | Player | `uv run signora-agent --data-dir ./.player-data` and `uv run signora-renderer --windowed` | Dev mode: `allow_insecure_http`, mpv `--vo=gpu` in a window, data dir outside `/var/lib` |
 
 Commands will be added to `CLAUDE.md` as each component is scaffolded.
