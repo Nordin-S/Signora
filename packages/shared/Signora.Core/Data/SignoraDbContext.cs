@@ -1,16 +1,30 @@
+using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Signora.Core.Audit;
 using Signora.Core.Organizations;
+using Signora.Core.Tenancy;
 
 namespace Signora.Core.Data;
 
 /// <summary>
 /// The one DbContext for the API and the worker. Naming is snake_case (EFCore.NamingConventions);
-/// conventions shared by every table are applied in <see cref="ApplyTableConventions"/>.
+/// conventions shared by every table are applied in <see cref="ApplyTableConventions"/>. Tenant
+/// isolation lives here and in <see cref="TenantInterceptor"/> only (database-schema.md §3).
 /// </summary>
-public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options) : DbContext(options)
+public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options, TenantContext tenant) : DbContext(options)
 {
+    /// <summary>The query filter name. Bypassing it is allowed only in <c>Signora.Core/CrossTenant/</c>.</summary>
+    public const string TenantFilter = "tenant";
+
+    public TenantContext Tenant { get; } = tenant;
+
+    /// <summary>
+    /// The tenant's own organization row; empty without a tenant. organization is a platform table
+    /// (no filter), so endpoints read "their" organization through this, never by hand.
+    /// </summary>
+    public IQueryable<Organization> CurrentOrganization => Organizations.Where(o => o.Id == Tenant.OrganizationId);
+
     public DbSet<Organization> Organizations => Set<Organization>();
     public DbSet<AppUser> Users => Set<AppUser>();
     public DbSet<Membership> Memberships => Set<Membership>();
@@ -27,7 +41,32 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(SignoraDbContext).Assembly);
         ApplyTableConventions(modelBuilder);
+        ApplyTenantFilters(modelBuilder);
     }
+
+    /// <summary>
+    /// Every <see cref="ITenantOwned"/> entity sees only the current tenant's rows; with no tenant,
+    /// none. audit_log has a nullable organization: platform admins also see the NULL (platform) rows.
+    /// The filters read <see cref="Tenant"/> per context instance, so one cached model serves all.
+    /// </summary>
+    private void ApplyTenantFilters(ModelBuilder modelBuilder)
+    {
+        var apply = typeof(SignoraDbContext).GetMethod(nameof(ApplyTenantFilter), BindingFlags.NonPublic | BindingFlags.Instance)!;
+        foreach (var entity in modelBuilder.Model.GetEntityTypes().Where(e => typeof(ITenantOwned).IsAssignableFrom(e.ClrType)))
+        {
+            apply.MakeGenericMethod(entity.ClrType).Invoke(this, [modelBuilder]);
+        }
+
+        // The explicit null check matters: under EF's C# null semantics NULL == NULL is true, so
+        // without it a context with no tenant would see every platform row.
+        modelBuilder.Entity<AuditLog>().HasQueryFilter(TenantFilter, a =>
+            (Tenant.OrganizationId != null && a.OrganizationId == Tenant.OrganizationId)
+            || (a.OrganizationId == null && Tenant.IsPlatformAdmin));
+    }
+
+    private void ApplyTenantFilter<TEntity>(ModelBuilder modelBuilder)
+        where TEntity : class, ITenantOwned =>
+        modelBuilder.Entity<TEntity>().HasQueryFilter(TenantFilter, e => e.OrganizationId == Tenant.OrganizationId);
 
     /// <summary>database-schema.md §1, applied to every entity so no table can miss one.</summary>
     private static void ApplyTableConventions(ModelBuilder modelBuilder)

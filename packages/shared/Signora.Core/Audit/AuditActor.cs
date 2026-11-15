@@ -2,10 +2,12 @@ using System.Net;
 
 namespace Signora.Core.Audit;
 
-/// <summary>Who did it, from where (database-schema.md §2.8). Built per request or per job.</summary>
+/// <summary>
+/// Who did it, from where (database-schema.md §2.8). Built per request or per job. The entry's
+/// organization is the unit of work's tenant, not part of the actor.
+/// </summary>
 public sealed record AuditActor(
     ActorType Type,
-    Guid? OrganizationId = null,
     Guid? UserId = null,
     Guid? DeviceId = null,
     IPAddress? Ip = null,

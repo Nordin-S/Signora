@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
+using Signora.Core.Tenancy;
 
 namespace Signora.Core.Data;
 
@@ -41,6 +42,7 @@ public static class DatabaseSetup
         var connectionString = GetConnectionString(configuration);
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<TimestampInterceptor>();
+        services.AddScoped<TenantContext>();
         services.AddDbContext<SignoraDbContext>((provider, options) => Configure(
             options, connectionString, provider.GetRequiredService<TimestampInterceptor>()));
         return services;
@@ -54,5 +56,8 @@ public static class DatabaseSetup
         options
             .UseNpgsql(connectionString)
             .UseSnakeCaseNamingConvention()
-            .AddInterceptors(timestamps);
+            .AddInterceptors(timestamps, Tenants);
+
+    /// <summary>Stateless: it reads the tenant from the context it intercepts.</summary>
+    private static readonly TenantInterceptor Tenants = new();
 }

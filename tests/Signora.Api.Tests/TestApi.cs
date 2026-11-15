@@ -14,17 +14,29 @@ internal static class TestApi
     public const string AppHost = "http://app.example.com";
     public const string DeviceHost = "http://device.example.com";
 
+    public static readonly Guid SignedInUser = Guid.CreateVersion7();
+    public static readonly Guid SignedInOrganization = Guid.CreateVersion7();
+
     /// <summary>Nothing listens on port 1, so the database is "down" and fails fast.</summary>
     public const string UnreachableDatabase = "Host=127.0.0.1;Port=1;Database=signora;Username=signora_app;Timeout=1";
 
+    /// <param name="connectionString">Defaults to <see cref="UnreachableDatabase"/>.</param>
+    /// <param name="testAuth">Adds <see cref="TestAuth"/>, so a request can act as any user and tenant.</param>
+    /// <param name="signedIn">
+    /// Every request without test headers acts as <see cref="SignedInOrganization"/>: for tests of
+    /// /api/v1 behaviour that is not about authentication. Implies <paramref name="testAuth"/>.
+    /// </param>
     public static async Task<WebApplication> StartAsync(
         Action<WebApplication>? map = null,
         string environment = "Production",
-        bool configureHosts = true)
+        bool configureHosts = true,
+        string? connectionString = null,
+        bool testAuth = false,
+        bool signedIn = false)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
         builder.WebHost.UseTestServer();
-        builder.Configuration["ConnectionStrings:Signora"] = UnreachableDatabase;
+        builder.Configuration["ConnectionStrings:Signora"] = connectionString ?? UnreachableDatabase;
         if (configureHosts)
         {
             builder.Configuration["Signora:Hosts:App"] = "app.example.com";
@@ -32,6 +44,10 @@ internal static class TestApi
         }
 
         builder.AddSignoraApi();
+        if (testAuth || signedIn)
+        {
+            TestAuth.Add(builder.Services, signedIn ? (SignedInUser, SignedInOrganization) : null);
+        }
 
         var app = builder.Build();
         try

@@ -1,16 +1,18 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Signora.Core.Data;
+using Signora.Core.Tenancy;
 using Testcontainers.PostgreSql;
 
-[assembly: AssemblyFixture(typeof(Signora.Core.Tests.Database.PostgresFixture))]
+[assembly: AssemblyFixture(typeof(Signora.Testing.PostgresFixture))]
 
-namespace Signora.Core.Tests.Database;
+namespace Signora.Testing;
 
 /// <summary>
-/// One PostgreSQL 18 container per test run, set up like production: the init script creates
+/// One PostgreSQL 18 container per test assembly, set up like production: the init script creates
 /// signora_owner and signora_app, the migrations run as signora_owner, and tests connect as
-/// signora_app unless they say otherwise.
+/// signora_app unless they say otherwise. Shared source: linked into each test project that needs
+/// a database (tests/Shared).
 /// </summary>
 public sealed class PostgresFixture : IAsyncLifetime
 {
@@ -34,19 +36,31 @@ public sealed class PostgresFixture : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         await _container.StartAsync();
-        await using var db = CreateContext(OwnerConnectionString);
+        await using var db = CreateContext(OwnerConnectionString, null);
         await db.Database.MigrateAsync();
     }
 
     public ValueTask DisposeAsync() => _container.DisposeAsync();
 
-    public SignoraDbContext CreateContext(TimeProvider? time = null) => CreateContext(AppConnectionString, time);
+    /// <summary>A signora_app context acting for <paramref name="organizationId"/> (none: no tenant).</summary>
+    public SignoraDbContext CreateContext(Guid? organizationId = null, TimeProvider? time = null, bool isPlatformAdmin = false) =>
+        CreateContext(AppConnectionString, organizationId, time, isPlatformAdmin);
 
-    public static SignoraDbContext CreateContext(string connectionString, TimeProvider? time = null)
+    public static SignoraDbContext CreateContext(
+        string connectionString,
+        Guid? organizationId,
+        TimeProvider? time = null,
+        bool isPlatformAdmin = false)
     {
+        var tenant = new TenantContext();
+        if (organizationId is { } id)
+        {
+            tenant.Set(id, isPlatformAdmin);
+        }
+
         var options = new DbContextOptionsBuilder<SignoraDbContext>();
         DatabaseSetup.Configure(options, connectionString, new TimestampInterceptor(time ?? TimeProvider.System));
-        return new SignoraDbContext(options.Options);
+        return new SignoraDbContext(options.Options, tenant);
     }
 
     private string ConnectionString(string user, string password) =>

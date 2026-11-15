@@ -1,0 +1,8 @@
+<Project>
+  <!-- Import into a test project that needs PostgreSQL: the shared fixture plus the production init script. -->
+  <ItemGroup>
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <Compile Include="$(MSBuildThisFileDirectory)PostgresFixture.cs" Link="Shared/PostgresFixture.cs" />
+    <None Include="$(MSBuildThisFileDirectory)../../infrastructure/database/init/01-roles.sh" Link="Database/01-roles.sh" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

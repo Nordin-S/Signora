@@ -43,7 +43,7 @@ public sealed class ProblemDetailsTests
     [Fact]
     public async Task Unknown_route_is_404_not_found()
     {
-        await using var app = await TestApi.StartAsync(MapEndpoints);
+        await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
         using var client = app.GetTestClient();
 
         using var response = await client.GetAsync($"{TestApi.AppHost}/api/v1/nope", TestContext.Current.CancellationToken);
@@ -54,7 +54,7 @@ public sealed class ProblemDetailsTests
     [Fact]
     public async Task Validation_errors_are_400_with_an_errors_map()
     {
-        await using var app = await TestApi.StartAsync(MapEndpoints);
+        await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
         using var client = app.GetTestClient();
 
         using var response = await client.PostAsync($"{TestApi.AppHost}/api/v1/validate", null, TestContext.Current.CancellationToken);
@@ -68,7 +68,7 @@ public sealed class ProblemDetailsTests
     [InlineData("Development")]
     public async Task Malformed_json_is_400(string environment)
     {
-        await using var app = await TestApi.StartAsync(MapEndpoints, environment);
+        await using var app = await TestApi.StartAsync(MapEndpoints, environment, signedIn: true);
         using var client = app.GetTestClient();
         using var content = new StringContent("{ not json", Encoding.UTF8, "application/json");
 
@@ -82,7 +82,7 @@ public sealed class ProblemDetailsTests
     [InlineData("Development")]
     public async Task Unhandled_exception_is_500_without_details(string environment)
     {
-        await using var app = await TestApi.StartAsync(MapEndpoints, environment);
+        await using var app = await TestApi.StartAsync(MapEndpoints, environment, signedIn: true);
         using var client = app.GetTestClient();
 
         using var response = await client.GetAsync($"{TestApi.AppHost}/api/v1/boom", TestContext.Current.CancellationToken);
@@ -97,7 +97,7 @@ public sealed class ProblemDetailsTests
     [Fact]
     public async Task Endpoint_codes_are_kept()
     {
-        await using var app = await TestApi.StartAsync(MapEndpoints);
+        await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
         using var client = app.GetTestClient();
 
         using var response = await client.DeleteAsync($"{TestApi.AppHost}/api/v1/in-use", TestContext.Current.CancellationToken);

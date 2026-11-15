@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Signora.Core.Audit;
 using Signora.Core.Data;
 using Signora.Core.Organizations;
-using Signora.Core.Tests.Database;
+using Signora.Testing;
 
 namespace Signora.Core.Tests.Audit;
 
@@ -18,8 +18,8 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     public async Task A_rolled_back_transaction_leaves_no_audit_row()
     {
         var organization = await SeedOrganizationAsync("Rollback AB");
-        await using var db = postgres.CreateContext();
-        var audit = Trail(db, organization.Id);
+        await using var db = postgres.CreateContext(organization.Id);
+        var audit = Trail(db);
 
         await using (var transaction = await db.Database.BeginTransactionAsync(Ct))
         {
@@ -30,7 +30,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
             await transaction.RollbackAsync(Ct);
         }
 
-        await using var check = postgres.CreateContext();
+        await using var check = postgres.CreateContext(organization.Id);
         Assert.False(await check.AuditLog.AnyAsync(a => a.TargetId == organization.Id, Ct));
         Assert.Equal("Rollback AB", (await check.Organizations.SingleAsync(o => o.Id == organization.Id, Ct)).Name);
     }
@@ -39,14 +39,14 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     public async Task A_failed_save_writes_neither_the_change_nor_the_audit_row()
     {
         var organization = await SeedOrganizationAsync("Failing AB");
-        await using var db = postgres.CreateContext();
+        await using var db = postgres.CreateContext(organization.Id);
         var loaded = await db.Organizations.SingleAsync(o => o.Id == organization.Id, Ct);
         loaded.Name = new string('x', 201); // organization_name_check
-        Trail(db, organization.Id).Record("organization.updated", loaded);
+        Trail(db).Record("organization.updated", loaded);
 
         await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync(Ct));
 
-        await using var check = postgres.CreateContext();
+        await using var check = postgres.CreateContext(organization.Id);
         Assert.False(await check.AuditLog.AnyAsync(a => a.TargetId == organization.Id, Ct));
     }
 
@@ -54,14 +54,14 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     public async Task Changed_fields_are_recorded_with_old_and_new_values()
     {
         var organization = await SeedOrganizationAsync("Changes AB");
-        await using var db = postgres.CreateContext();
+        await using var db = postgres.CreateContext(organization.Id);
         var loaded = await db.Organizations.SingleAsync(o => o.Id == organization.Id, Ct);
         loaded.Name = "Changes AB 2";
         loaded.DefaultFit = Fit.Cover;
-        var row = Trail(db, organization.Id).Record("organization.updated", loaded);
+        var row = Trail(db).Record("organization.updated", loaded);
         await db.SaveChangesAsync(Ct);
 
-        await using var check = postgres.CreateContext();
+        await using var check = postgres.CreateContext(organization.Id);
         var stored = await check.AuditLog.SingleAsync(a => a.Id == row.Id, Ct);
         using var details = JsonDocument.Parse(stored.Details);
         var changes = details.RootElement.GetProperty("changes");
@@ -79,11 +79,11 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     public async Task An_entity_attached_with_update_records_no_unchanged_fields()
     {
         var organization = await SeedOrganizationAsync("Attached AB");
-        await using var db = postgres.CreateContext();
+        await using var db = postgres.CreateContext(organization.Id);
         var detached = await db.Organizations.AsNoTracking().SingleAsync(o => o.Id == organization.Id, Ct);
         db.Organizations.Update(detached); // every property IsModified, old == new
 
-        var row = Trail(db, organization.Id).Record("organization.updated", detached);
+        var row = Trail(db).Record("organization.updated", detached);
 
         Assert.Equal("{}", row.Details);
     }
@@ -93,7 +93,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     {
         using var db = postgres.CreateContext();
 
-        var row = Trail(db, null).Record("device.updated", details: new Dictionary<string, object?>
+        var row = Trail(db).Record("device.updated", details: new Dictionary<string, object?>
         {
             ["Reason"] = "moved",
             ["lastIp"] = IPAddress.Parse("2001:db8::7"),
@@ -106,13 +106,13 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     public async Task The_actor_is_recorded()
     {
         var organization = await SeedOrganizationAsync("Actor AB");
-        var actor = new AuditActor(ActorType.User, organization.Id, OwnerId, null, IPAddress.Parse("203.0.113.7"), "Firefox/150");
-        await using var db = postgres.CreateContext();
+        var actor = new AuditActor(ActorType.User, OwnerId, null, IPAddress.Parse("203.0.113.7"), "Firefox/150");
+        await using var db = postgres.CreateContext(organization.Id);
         var row = new AuditTrail(db, new FixedActor(actor)).Record(
             "member.removed", "membership", Guid.CreateVersion7(), new Dictionary<string, object?> { ["role"] = Role.Editor });
         await db.SaveChangesAsync(Ct);
 
-        await using var check = postgres.CreateContext();
+        await using var check = postgres.CreateContext(organization.Id);
         var stored = await check.AuditLog.SingleAsync(a => a.Id == row.Id, Ct);
         Assert.Equal(ActorType.User, stored.ActorType);
         Assert.Equal(organization.Id, stored.OrganizationId);
@@ -134,7 +134,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     public void Secret_looking_detail_keys_are_rejected(string key)
     {
         using var db = postgres.CreateContext();
-        var audit = Trail(db, null);
+        var audit = Trail(db);
 
         Assert.Throws<ArgumentException>(() =>
             audit.Record("device.claimed", details: new Dictionary<string, object?> { [key] = "x" }));
@@ -163,7 +163,7 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     {
         using var db = postgres.CreateContext();
 
-        Assert.Throws<ArgumentException>(() => Trail(db, null).Record(action));
+        Assert.Throws<ArgumentException>(() => Trail(db).Record(action));
     }
 
     [Fact]
@@ -174,12 +174,12 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
         db.Organizations.Attach(organization);
         organization.Name = "Reserved AB 2";
 
-        Assert.Throws<ArgumentException>(() => Trail(db, null).Record(
+        Assert.Throws<ArgumentException>(() => Trail(db).Record(
             "organization.updated", organization, new Dictionary<string, object?> { ["changes"] = "mine" }));
     }
 
-    private static AuditTrail Trail(SignoraDbContext db, Guid? organizationId) =>
-        new(db, new FixedActor(new AuditActor(ActorType.User, organizationId, OwnerId)));
+    /// <summary>The entry's organization is the context's tenant.</summary>
+    private static AuditTrail Trail(SignoraDbContext db) => new(db, new FixedActor(new AuditActor(ActorType.User, OwnerId)));
 
     private async Task<Organization> SeedOrganizationAsync(string name)
     {

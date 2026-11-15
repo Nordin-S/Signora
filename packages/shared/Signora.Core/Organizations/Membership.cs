@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Signora.Core.Data;
+using Signora.Core.Tenancy;
 
 namespace Signora.Core.Organizations;
 
@@ -14,7 +15,7 @@ public enum Role
 }
 
 /// <summary>A user's role in one organization (database-schema.md §2.1).</summary>
-public sealed class Membership : Entity, IHasCreatedAt
+public sealed class Membership : Entity, IHasCreatedAt, ITenantOwned
 {
     public Guid OrganizationId { get; set; }
     public Guid UserId { get; set; }

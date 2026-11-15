@@ -13,6 +13,6 @@ internal sealed class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<S
     {
         var options = new DbContextOptionsBuilder<SignoraDbContext>();
         DatabaseSetup.Configure(options, "Host=localhost;Database=signora;Username=signora_owner", new TimestampInterceptor(TimeProvider.System));
-        return new SignoraDbContext(options.Options);
+        return new SignoraDbContext(options.Options, new Tenancy.TenantContext());
     }
 }

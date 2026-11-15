@@ -97,7 +97,9 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
         var actor = actors.Current;
         var row = new AuditLog
         {
-            OrganizationId = actor.OrganizationId,
+            // The tenant, so the entry can only ever land in the organization the change is for.
+            // No tenant (a denied login, platform events): a platform-level row.
+            OrganizationId = db.Tenant.OrganizationId,
             ActorType = actor.Type,
             ActorUserId = actor.UserId,
             ActorDeviceId = actor.DeviceId,
