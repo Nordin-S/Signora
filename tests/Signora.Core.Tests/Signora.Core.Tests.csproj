@@ -1,9 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <!-- Signora.Core has no code yet, so zero tests run (MTP exit code 8). Remove with the first Core test (#6). -->
-    <TestingPlatformCommandLineArguments>$(TestingPlatformCommandLineArguments) --ignore-exit-code 8</TestingPlatformCommandLineArguments>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="../../packages/shared/Signora.Core/Signora.Core.csproj" />
-  </ItemGroup>
-</Project>
