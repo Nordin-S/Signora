@@ -1,7 +1,7 @@
 import { LogOut } from 'lucide-react'
 
+import { xsrfToken } from '@/api/client'
 import { Button } from '@/components/ui/button'
-import { xsrfToken } from '@/lib/session'
 
 /**
  * A form POST, not fetch: logout ends with a redirect to the IdP, which only a navigation can

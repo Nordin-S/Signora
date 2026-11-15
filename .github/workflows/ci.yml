@@ -42,6 +42,15 @@ jobs:
       - name: Build
         run: dotnet build --no-restore --configuration Release
 
+      # api-spec.md §1: the build regenerated the contract; any change means it was not committed.
+      - name: OpenAPI contract is committed
+        run: |
+          if [ -n "$(git status --porcelain -- packages/contracts)" ]; then
+            git add -N packages/contracts && git diff -- packages/contracts
+            echo "::error::packages/contracts is stale: build Signora.Api and commit the result."
+            exit 1
+          fi
+
       # Database tests start PostgreSQL with Testcontainers on the runner's Docker daemon.
       - name: Test
         run: dotnet test --no-build --configuration Release
@@ -60,10 +69,21 @@ jobs:
         with:
           node-version: 26
           cache: npm
-          cache-dependency-path: apps/web/package-lock.json
+          cache-dependency-path: |
+            apps/web/package-lock.json
+            apps/web/tools/openapi/package-lock.json
 
       - name: Install
         run: npm ci
+
+      - name: API types match the contract
+        run: |
+          npm run api:types
+          if [ -n "$(git status --porcelain -- src/api)" ]; then
+            git add -N src/api && git diff -- src/api
+            echo "::error::src/api/schema.d.ts is stale: run npm run api:types and commit the result."
+            exit 1
+          fi
 
       - name: Lint
         run: npm run lint

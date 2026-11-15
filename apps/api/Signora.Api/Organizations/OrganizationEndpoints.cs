@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Signora.Core.Data;
 using Signora.Core.Organizations;
@@ -13,7 +14,7 @@ internal static class OrganizationEndpoints
         return api;
     }
 
-    private static async Task<IResult> GetAsync(SignoraDbContext db, HttpContext http, CancellationToken ct)
+    private static async Task<Results<Ok<OrganizationResponse>, NotFound>> GetAsync(SignoraDbContext db, HttpContext http, CancellationToken ct)
     {
         var organization = await db.CurrentOrganization.AsNoTracking().SingleOrDefaultAsync(ct);
         if (organization is null)

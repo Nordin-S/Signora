@@ -13,7 +13,10 @@ internal static partial class AuthEndpoints
 
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var auth = endpoints.MapGroup("/auth").RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App);
+        // Browser navigations, not API calls: left out of the OpenAPI contract.
+        var auth = endpoints.MapGroup("/auth")
+            .RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App)
+            .ExcludeFromDescription();
 
         auth.MapGet("/login", (string? returnUrl) => TypedResults.Challenge(
             new AuthenticationProperties { RedirectUri = LocalReturnUrl(returnUrl) },

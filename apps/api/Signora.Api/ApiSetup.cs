@@ -21,6 +21,7 @@ internal static class ApiSetup
 
     public static WebApplicationBuilder AddSignoraApi(this WebApplicationBuilder builder)
     {
+        builder.AddOpenApiContract();
         builder.Services.AddSingleton(ApiHosts.FromServices);
         builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = Problems.Customize);
         builder.Services.AddSignoraDatabase(builder.Configuration);
@@ -76,7 +77,7 @@ internal static class ApiSetup
             return next(context);
         });
 
-        app.MapGet("/healthz", () => "ok").RequireHost(hosts.App);
+        app.MapGet("/healthz", () => "ok").RequireHost(hosts.App).ExcludeFromDescription();
 
         // api-spec.md §2: API responses are never cached by shared caches, nor reused unvalidated.
         app.Use((context, next) =>

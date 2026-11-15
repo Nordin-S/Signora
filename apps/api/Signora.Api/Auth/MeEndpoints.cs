@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Signora.Core.Auth;
 using Signora.Core.Data;
@@ -15,7 +16,7 @@ internal static class MeEndpoints
         return api;
     }
 
-    private static async Task<IResult> GetAsync(SignoraDbContext db, HttpContext http, IAntiforgery antiforgery, CancellationToken ct)
+    private static async Task<Results<Ok<MeResponse>, ProblemHttpResult>> GetAsync(SignoraDbContext db, HttpContext http, IAntiforgery antiforgery, CancellationToken ct)
     {
         var userId = Guid.Parse(http.User.FindFirst(SignoraClaimTypes.UserId)!.Value);
         var user = await db.Users.AsNoTracking()

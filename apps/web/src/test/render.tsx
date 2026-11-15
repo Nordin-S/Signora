@@ -14,7 +14,7 @@ export const owner: Me = {
 
 /** `GET /api/v1/me` answers with `me`, or with `status` when it is not 200. */
 export function stubMe(me: Me | null = owner, status = me ? 200 : 401) {
-  const fetchMock = vi.fn(async () =>
+  const fetchMock = vi.fn(async (_request: Request) =>
     me && status === 200
       ? new Response(JSON.stringify(me), { status, headers: { 'Content-Type': 'application/json' } })
       : new Response(null, { status }),

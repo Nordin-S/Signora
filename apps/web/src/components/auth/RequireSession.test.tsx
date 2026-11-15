@@ -25,7 +25,7 @@ describe('RequireSession', () => {
     renderApp('/media')
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Media Library' })).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledWith('/api/v1/me', expect.anything())
+    expect(fetchMock.mock.calls[0]![0].url).toBe(`${location.origin}/api/v1/me`)
   })
 
   it('offers a retry when the API cannot be reached', async () => {

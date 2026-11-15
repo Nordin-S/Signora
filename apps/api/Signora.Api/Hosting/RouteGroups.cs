@@ -14,12 +14,15 @@ internal static class RouteGroups
 
     /// <summary>
     /// Management API, session auth. Every endpoint needs at least <see cref="Role.Viewer"/>; an
-    /// endpoint raises that with <see cref="RolePolicies.RequireMinimumRole"/>.
+    /// endpoint raises that with <see cref="RolePolicies.RequireMinimumRole"/>. The contract lists the
+    /// session's 401 and the role's 403 on every endpoint.
     /// </summary>
     public static RouteGroupBuilder MapAppApi(this IEndpointRouteBuilder endpoints) =>
         endpoints.MapGroup(AppPrefix)
             .RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App)
-            .RequireMinimumRole(Role.Viewer);
+            .RequireMinimumRole(Role.Viewer)
+            .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden);
 
     /// <summary>Device API, device-token auth.</summary>
     public static RouteGroupBuilder MapDeviceApi(this IEndpointRouteBuilder endpoints) =>
