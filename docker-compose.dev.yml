@@ -14,9 +14,12 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
-      POSTGRES_DB: signora
     ports: ["127.0.0.1:${POSTGRES_PORT:-5432}:5432"]
-    volumes: [pgdata:/var/lib/postgresql]   # PG 18 images keep PGDATA under /var/lib/postgresql/18/docker
+    # The production init script creates signora_owner, signora_app and the signora database.
+    secrets: [postgres_owner_password, postgres_app_password]
+    volumes:
+      - pgdata:/var/lib/postgresql          # PG 18 images keep PGDATA under /var/lib/postgresql/18/docker
+      - ./infrastructure/database/init:/docker-entrypoint-initdb.d:ro
     shm_size: 256mb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d signora"]   # TCP: the init-time server listens on the socket only
@@ -75,6 +78,10 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+secrets:
+  postgres_owner_password: { file: ./infrastructure/dev/secrets/postgres_owner_password }
+  postgres_app_password:   { file: ./infrastructure/dev/secrets/postgres_app_password }
 
 volumes:
   pgdata: {}

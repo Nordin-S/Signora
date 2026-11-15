@@ -6,9 +6,9 @@ namespace Signora.Api.Tests;
 public sealed class HealthTests
 {
     [Theory]
-    [InlineData("/health/live")]
-    [InlineData("/health/ready")]
-    public async Task Health_endpoints_answer_on_8081_only(string path)
+    [InlineData("/health/live", HttpStatusCode.OK)]
+    [InlineData("/health/ready", HttpStatusCode.ServiceUnavailable)] // the test database is unreachable
+    public async Task Health_endpoints_answer_on_8081_only(string path, HttpStatusCode expected)
     {
         await using var app = await TestApi.StartAsync();
         using var client = app.GetTestClient();
@@ -17,9 +17,24 @@ public sealed class HealthTests
         using var internalPort = await client.GetAsync($"{TestApi.AppHost}:8081{path}", ct);
         using var publicPort = await client.GetAsync($"{TestApi.AppHost}:8080{path}", ct);
 
-        Assert.Equal(HttpStatusCode.OK, internalPort.StatusCode);
-        Assert.Equal("Healthy", await internalPort.Content.ReadAsStringAsync(ct));
+        Assert.Equal(expected, internalPort.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, publicPort.StatusCode);
+    }
+
+    [Fact]
+    public async Task Live_ignores_the_database_and_ready_requires_it()
+    {
+        await using var app = await TestApi.StartAsync();
+        using var client = app.GetTestClient();
+        var ct = TestContext.Current.CancellationToken;
+
+        using var live = await client.GetAsync($"{TestApi.AppHost}:8081/health/live", ct);
+        using var ready = await client.GetAsync($"{TestApi.AppHost}:8081/health/ready", ct);
+
+        Assert.Equal(HttpStatusCode.OK, live.StatusCode);
+        Assert.Equal("Healthy", await live.Content.ReadAsStringAsync(ct));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, ready.StatusCode);
+        Assert.Equal("Unhealthy", await ready.Content.ReadAsStringAsync(ct));
     }
 
     [Theory]

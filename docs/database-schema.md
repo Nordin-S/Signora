@@ -11,7 +11,8 @@ PostgreSQL 18. This DDL is the **target** that EF Core migrations must produce. 
 - Every tenant-owned table has `organization_id uuid NOT NULL`. Tables without it are listed in §3.
 - Optimistic concurrency uses PostgreSQL's `xmin` system column, mapped in EF Core as a `uint` row version. The management API exposes it as the ETag.
 - Soft deletion (`deleted_at`) is used only where history must survive (`media_asset`). Everything else is hard-deleted, guarded by "in use" checks.
-- Naming: snake_case tables in the singular, `<table>_<cols>_idx` / `_key` for indexes. EFCore.NamingConventions handles the mapping.
+- Naming: snake_case tables in the singular, `<table>_<cols>_idx` / `_key` for indexes. EFCore.NamingConventions handles the mapping. Primary keys are `<table>_pkey`, foreign keys `<table>_<col>_fkey`, checks `<table>_<col>_check`, all named explicitly so they match the PostgreSQL defaults.
+- Every index is declared explicitly. EF Core's automatic index per foreign key is turned off, because a foreign key alone does not justify an index.
 
 ### Database roles
 
@@ -25,6 +26,8 @@ PostgreSQL 18. This DDL is the **target** that EF Core migrations must produce. 
 CREATE ROLE signora_owner LOGIN PASSWORD :'owner_password';
 CREATE ROLE signora_app   LOGIN PASSWORD :'app_password';
 CREATE DATABASE signora OWNER signora_owner;
+\connect signora
+CREATE SCHEMA hangfire AUTHORIZATION signora_app;   -- Hangfire installs its own tables here
 -- In the first migration:
 ALTER DEFAULT PRIVILEGES FOR ROLE signora_owner IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO signora_app;
@@ -57,7 +60,7 @@ CREATE TABLE app_user (                                -- "user" is reserved in 
   created_at         timestamptz NOT NULL DEFAULT now(),
   last_login_at      timestamptz NULL,
   disabled_at        timestamptz NULL,
-  CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL))
+  CONSTRAINT app_user_oidc_check CHECK ((oidc_issuer IS NULL) = (oidc_subject IS NULL))
 );
 CREATE UNIQUE INDEX app_user_email_key ON app_user (lower(email));
 CREATE UNIQUE INDEX app_user_oidc_key  ON app_user (oidc_issuer, oidc_subject);
@@ -68,9 +71,10 @@ CREATE TABLE membership (
   user_id          uuid NOT NULL REFERENCES app_user(id) ON DELETE CASCADE,
   role             text NOT NULL CHECK (role IN ('owner','administrator','editor','viewer')),
   created_at       timestamptz NOT NULL DEFAULT now(),
-  created_by       uuid NULL REFERENCES app_user(id),
-  UNIQUE (organization_id, user_id)
+  created_by       uuid NULL REFERENCES app_user(id) ON DELETE SET NULL
 );
+CREATE UNIQUE INDEX membership_organization_id_user_id_key ON membership (organization_id, user_id);
+CREATE INDEX membership_user_id_idx ON membership (user_id);   -- role lookup on every request
 ```
 
 **Login binding.** On OIDC callback, look up `(issuer, subject)`. If it is not found, look for an unbound user with the same verified email and bind it. Otherwise reject the login with "no access". On first start, the `Bootstrap:OwnerEmail` and `Bootstrap:OrganizationName` settings create the organization and the owner if no organization exists.

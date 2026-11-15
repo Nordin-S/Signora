@@ -39,8 +39,23 @@ Add commands here as each component is scaffolded.
 docker compose -f docker-compose.dev.yml up -d --wait   # start and wait until healthy (s3-init exits 0 after setting bucket CORS)
 docker compose -f docker-compose.dev.yml ps -a          # status
 docker compose -f docker-compose.dev.yml down           # stop, keep data; add -v to wipe the database and bucket
-# PostgreSQL localhost:5432 (postgres/postgres, db signora) · S3 http://localhost:9000 (bucket signora-media, region auto) · OIDC issuer http://localhost:8090/default
+# PostgreSQL localhost:5432, db signora: signora_app/signora_app_dev (apps), signora_owner/signora_owner_dev (migrations), postgres/postgres (superuser)
+# S3 http://localhost:9000 (bucket signora-media, region auto) · OIDC issuer http://localhost:8090/default
 ```
+
+The roles come from `infrastructure/database/init/01-roles.sh`, which runs only on an empty volume: after a change to it, `down -v` and `up` again.
+
+**Database** (EF Core 10; the DbContext and migrations live in `packages/shared/Signora.Core/Data/`; `dotnet tool restore` once for `dotnet ef`):
+
+```bash
+OWNER="Host=localhost;Port=5432;Database=signora;Username=signora_owner;Password=signora_owner_dev"
+dotnet ef database update --project packages/shared/Signora.Core --connection "$OWNER"   # apply migrations to the dev database
+dotnet ef migrations add <Name> --project packages/shared/Signora.Core --output-dir Data/Migrations
+dotnet ef migrations bundle --project packages/shared/Signora.Core -o artifacts/efbundle --force   # the migrate job; run: artifacts/efbundle --connection "$OWNER"
+git checkout packages/shared/Signora.Core/packages.lock.json   # the bundle re-restores Core for your RID and rewrites its lock file; never commit that
+```
+
+Migrations always run as `signora_owner` (the first migration refuses any other role, because the grants to `signora_app` are `signora_owner`'s default privileges), and the apps always connect as `signora_app` (`/health/ready` is 503 until migrations are applied). Hand-written SQL in a migration (grants, expression indexes) goes through `migrationBuilder.Sql`. After adding a migration, check that the generated DDL still matches `docs/database-schema.md`. Database tests use Testcontainers (`tests/Signora.Core.Tests/Database/PostgresFixture.cs`) and need Docker.
 
 **.NET** (repo root, .NET 10 SDK; `global.json` pins the 10.0.1xx SDK band (`latestPatch`, so CI and local use the same band) and opts `dotnet test` into Microsoft Testing Platform):
 
@@ -49,7 +64,7 @@ dotnet build                                      # whole Signora.slnx; warnings
 dotnet test                                       # xUnit v3 test projects under tests/ (a test project is added with its first test)
 dotnet format --verify-no-changes                 # .editorconfig rules; run `dotnet format` to fix
 dotnet run --project apps/api/Signora.Api         # API on http://localhost:5080 (GET /healthz → ok); health on :8081 (/health/live, /health/ready)
-dotnet run --project apps/worker/Signora.Worker   # worker host; stops on Ctrl+C / SIGTERM
+dotnet run --project apps/worker/Signora.Worker   # Hangfire server on the dev database; stops on Ctrl+C / SIGTERM
 ```
 
 Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`. Each project commits a `packages.lock.json`: run `dotnet restore` after changing packages (or after a rebase that touched them) and commit the lock files, because CI restores with `--locked-mode`.

@@ -77,7 +77,7 @@ services:
     networks: [internal]
     shm_size: 256mb
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d signora"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d signora"]   # TCP: the init-time server listens on the socket only
       interval: 5s
       timeout: 3s
       retries: 20
@@ -145,7 +145,8 @@ secrets:
 Notes:
 - **Secrets** are files in `./secrets/` (mode `0600`, owned by the deploy user, git-ignored). `Signora.Core` reads every `*File` setting from its file at startup. For example, `Database__PasswordFile` is added to the connection string as `Password`. No secret ever sits in an environment variable. The tunnel token sits in `.env` (`0600`), because `cloudflared` reads it from the environment.
 - **Migrations** run once per deploy in `migrate`, an EF Core migration bundle (`efbundle`) image, as `signora_owner`. `api` and `worker` start only after it exits 0, and they run as `signora_app`, which cannot change the schema.
-- `infrastructure/database/init/01-roles.sh` runs on the first database init only. It creates `signora_owner` and `signora_app` with passwords read from `/run/secrets/*` and creates the `signora` database (database-schema.md §1).
+- `infrastructure/database/init/01-roles.sh` runs on the first database init only. It creates `signora_owner` and `signora_app` with passwords read from `/run/secrets/*`, creates the `signora` database owned by `signora_owner`, and creates the `hangfire` schema owned by `signora_app`. The worker installs and upgrades Hangfire's tables there at startup (database-schema.md §1). The first migration grants `signora_app` its table privileges.
+- The `migrate` image is the EF Core bundle: `dotnet ef migrations bundle --project packages/shared/Signora.Core`, run as `efbundle --connection "<signora_owner connection string>"`. Its image build arrives with the release pipeline.
 
 ## 4. Images
 
@@ -354,12 +355,12 @@ docker compose ps                 # all healthy, migrate exited 0
 
 | Service | Image | Host address | Notes |
 | --- | --- | --- | --- |
-| `postgres` | `postgres:18.7` | `127.0.0.1:${POSTGRES_PORT:-5432}` | Superuser `postgres`, database `signora` |
+| `postgres` | `postgres:18.7` | `127.0.0.1:${POSTGRES_PORT:-5432}` | Same init script as production (§3): `signora_owner` and `signora_app`, with dev passwords from `infrastructure/dev/secrets/`. The superuser is `postgres`/`postgres`. |
 | `s3` | `dxflrs/garage:v2.5.0` | `http://localhost:9000` | `--single-node --default-bucket` creates the layout, the access key and bucket `signora-media` on first start. Config: `infrastructure/dev/garage.toml` |
 | `s3-init` | `amazon/aws-cli:2.40.3` | — | One-shot. It sets the §6 bucket CORS (`PUT` from `WEB_ORIGIN`, default `http://localhost:5173`) and exits 0. Idempotent. |
 | `oidc` | `ghcr.io/navikt/mock-oauth2-server:6.1.5` | `http://localhost:8090` | Issuer `http://localhost:8090/default`. It accepts any client. |
 
-`docker compose -f docker-compose.dev.yml up -d --wait` returns once everything is healthy. `down -v` resets all dev data.
+`docker compose -f docker-compose.dev.yml up -d --wait` returns once everything is healthy. `down -v` resets all dev data, and the init script runs again on the next `up`. Migrations are not applied automatically in dev: run `dotnet ef database update` as `signora_owner` (CLAUDE.md → Commands).
 
 | Component | Command | Notes |
 | --- | --- | --- |
