@@ -19,14 +19,17 @@ internal sealed class HttpAuditActorSource(IHttpContextAccessor accessor) : IAud
     internal static AuditActor FromRequest(HttpContext context)
     {
         var user = context.User;
+        var userId = GuidClaim(user, SignoraClaimTypes.UserId);
         var deviceId = GuidClaim(user, SignoraClaimTypes.DeviceId);
-        var isDevice = deviceId is not null || context.Request.Path.StartsWithSegments(RouteGroups.DevicePrefix);
+        // An identity decides; only an anonymous request falls back to its route group.
+        var isDevice = deviceId is not null
+            || (userId is null && context.Request.Path.StartsWithSegments(RouteGroups.DevicePrefix));
         var userAgent = context.Request.Headers.UserAgent.ToString();
 
         return new AuditActor(
             isDevice ? ActorType.Device : ActorType.User,
             OrganizationId: GuidClaim(user, SignoraClaimTypes.OrganizationId),
-            UserId: isDevice ? null : GuidClaim(user, SignoraClaimTypes.UserId),
+            UserId: isDevice ? null : userId,
             DeviceId: deviceId,
             Ip: ClientIp(context),
             UserAgent: userAgent.Length == 0 ? null : userAgent[..Math.Min(userAgent.Length, MaxUserAgentLength)]);

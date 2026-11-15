@@ -36,6 +36,15 @@ public sealed class AuditActorTests
         Assert.Null(actor.UserId);
     }
 
+    [Fact]
+    public void A_user_identity_wins_over_the_device_route_group()
+    {
+        var actor = HttpAuditActorSource.FromRequest(Request("/device/v1/check-in", (SignoraClaimTypes.UserId, UserId)));
+
+        Assert.Equal(ActorType.User, actor.Type);
+        Assert.Equal(UserId, actor.UserId);
+    }
+
     [Theory]
     [InlineData("/auth/callback", ActorType.User)]
     [InlineData("/device/v1/pairing", ActorType.Device)]

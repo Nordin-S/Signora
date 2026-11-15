@@ -76,6 +76,33 @@ public sealed class AuditTrailTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task An_entity_attached_with_update_records_no_unchanged_fields()
+    {
+        var organization = await SeedOrganizationAsync("Attached AB");
+        await using var db = postgres.CreateContext();
+        var detached = await db.Organizations.AsNoTracking().SingleAsync(o => o.Id == organization.Id, Ct);
+        db.Organizations.Update(detached); // every property IsModified, old == new
+
+        var row = Trail(db, organization.Id).Record("organization.updated", detached);
+
+        Assert.Equal("{}", row.Details);
+    }
+
+    [Fact]
+    public void Detail_keys_are_camel_cased_and_ip_addresses_are_strings()
+    {
+        using var db = postgres.CreateContext();
+
+        var row = Trail(db, null).Record("device.updated", details: new Dictionary<string, object?>
+        {
+            ["Reason"] = "moved",
+            ["lastIp"] = IPAddress.Parse("2001:db8::7"),
+        });
+
+        Assert.Equal("""{"reason":"moved","lastIp":"2001:db8::7"}""", row.Details);
+    }
+
+    [Fact]
     public async Task The_actor_is_recorded()
     {
         var organization = await SeedOrganizationAsync("Actor AB");

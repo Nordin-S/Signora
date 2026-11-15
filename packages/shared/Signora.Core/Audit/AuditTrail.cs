@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
@@ -16,19 +17,20 @@ namespace Signora.Core.Audit;
 /// </summary>
 public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource actors)
 {
-    /// <summary>Same JSON shape as the API: camelCase names, snake_case enum values.</summary>
+    /// <summary>Same JSON shape as the API: camelCase names and keys, snake_case enum values.</summary>
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower) },
+        DictionaryKeyPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower), new IpAddressConverter() },
     };
 
-    /// <summary>Maintained by EF Core or the timestamp interceptor, not changes anyone made.</summary>
-    private static readonly HashSet<string> Bookkeeping =
-        [nameof(Organizations.Organization.Version), nameof(IHasCreatedAt.CreatedAt), nameof(IHasUpdatedAt.UpdatedAt)];
+    /// <summary>Set by the timestamp interceptor, not changes anyone made. Row versions are found by metadata.</summary>
+    private static readonly HashSet<string> Timestamps = [nameof(IHasCreatedAt.CreatedAt), nameof(IHasUpdatedAt.UpdatedAt)];
 
     /// <summary>
     /// Records an action on a tracked entity. If it is modified, <c>details.changes</c> lists each
-    /// modified field with its old and new value: <c>{"changes":{"name":{"old":"A","new":"B"}}}</c>.
+    /// field whose value changed, with old and new: <c>{"changes":{"name":{"old":"A","new":"B"}}}</c>.
+    /// Fields with secret-like names (<see cref="IsSecretLike"/>) are left out, not recorded.
     /// </summary>
     public AuditLog Record(string action, Entity target, IReadOnlyDictionary<string, object?>? details = null)
     {
@@ -36,9 +38,21 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
         var changes = new JsonObject();
         if (entry.State == EntityState.Modified)
         {
-            foreach (var property in entry.Properties.Where(p => p.IsModified && !Bookkeeping.Contains(p.Metadata.Name)))
+            // IsModified alone is not enough: DbSet.Update marks every property modified.
+            var changed = entry.Properties.Where(p =>
+                p.IsModified
+                && !Equals(p.OriginalValue, p.CurrentValue)
+                && !p.Metadata.IsConcurrencyToken
+                && !Timestamps.Contains(p.Metadata.Name));
+            foreach (var property in changed)
             {
-                changes[JsonNamingPolicy.CamelCase.ConvertName(property.Metadata.Name)] = new JsonObject
+                var name = JsonNamingPolicy.CamelCase.ConvertName(property.Metadata.Name);
+                if (IsSecretLike(name))
+                {
+                    continue;
+                }
+
+                changes[name] = new JsonObject
                 {
                     ["old"] = JsonSerializer.SerializeToNode(property.OriginalValue, Json),
                     ["new"] = JsonSerializer.SerializeToNode(property.CurrentValue, Json),
@@ -128,6 +142,16 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
 
                 break;
         }
+    }
+
+    /// <summary>inet columns map to <see cref="IPAddress"/>, which System.Text.Json cannot write.</summary>
+    private sealed class IpAddressConverter : JsonConverter<IPAddress>
+    {
+        public override IPAddress Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            IPAddress.Parse(reader.GetString()!);
+
+        public override void Write(Utf8JsonWriter writer, IPAddress value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value.ToString());
     }
 
     [GeneratedRegex("token|secret|password|code|url", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
