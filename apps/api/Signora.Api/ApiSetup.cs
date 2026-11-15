@@ -30,9 +30,13 @@ internal static class ApiSetup
         builder.Services.AddScoped<AuditTrail>();
         // The management session; the device token scheme arrives with pairing (M1).
         builder.Services.AddSignoraAuth(builder.Configuration, builder.Environment);
-        // api-spec.md §2: camelCase (the default) and snake_case enum values, as stored.
+        // api-spec.md §2: camelCase (the default) and snake_case enum values, as stored. Numbers
+        // are JSON numbers only; the web default would also accept "5", and the contract would say so.
         builder.Services.ConfigureHttpJsonOptions(options =>
-            options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower)));
+        {
+            options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower));
+            options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict;
+        });
         // Storage joins readiness with the media pipeline.
         builder.Services.AddHealthChecks()
             .AddCheck<DatabaseReadyCheck>("database", timeout: TimeSpan.FromSeconds(5));

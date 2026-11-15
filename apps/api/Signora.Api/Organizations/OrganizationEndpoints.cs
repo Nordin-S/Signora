@@ -10,16 +10,16 @@ internal static class OrganizationEndpoints
 {
     public static RouteGroupBuilder MapOrganizationEndpoints(this RouteGroupBuilder api)
     {
-        api.MapGet("/organization", GetAsync);
+        api.MapGet("/organization", GetAsync).ProducesProblem(StatusCodes.Status404NotFound);
         return api;
     }
 
-    private static async Task<Results<Ok<OrganizationResponse>, NotFound>> GetAsync(SignoraDbContext db, HttpContext http, CancellationToken ct)
+    private static async Task<Results<Ok<OrganizationResponse>, ProblemHttpResult>> GetAsync(SignoraDbContext db, HttpContext http, CancellationToken ct)
     {
         var organization = await db.CurrentOrganization.AsNoTracking().SingleOrDefaultAsync(ct);
         if (organization is null)
         {
-            return TypedResults.NotFound();
+            return TypedResults.Problem(statusCode: StatusCodes.Status404NotFound);
         }
 
         http.Response.Headers.ETag = $"\"{organization.Version}\"";

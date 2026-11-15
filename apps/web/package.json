@@ -13,7 +13,7 @@
     "test:watch": "vitest",
     "e2e": "node e2e/prepare.ts && playwright test",
     "e2e:prepare": "node e2e/prepare.ts",
-    "api:types": "npm ci --prefix tools/openapi --no-audit --no-fund --loglevel=error && tools/openapi/node_modules/.bin/openapi-typescript ../../packages/contracts/openapi.json --output src/api/schema.d.ts"
+    "api:types": "npm install --prefix tools/openapi --no-audit --no-fund --loglevel=error && tools/openapi/node_modules/.bin/openapi-typescript ../../packages/contracts/openapi.json --output src/api/schema.d.ts"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",

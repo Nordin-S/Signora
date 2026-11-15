@@ -39,6 +39,7 @@ export const antiforgery: Middleware = {
 /** The management API on this origin, typed by path, method and status. */
 export const api = createClient<paths>({
   baseUrl: globalThis.location.origin,
+  headers: { Accept: 'application/json' },
   // Resolved per call rather than captured at import, so tests can stub `fetch`.
   fetch: (request) => globalThis.fetch(request),
 })

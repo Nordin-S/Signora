@@ -47,7 +47,7 @@ internal static class OpenApiContract
             });
             options.AddSchemaTransformer((schema, context, _) =>
             {
-                if (context.JsonTypeInfo.Type == typeof(ProblemDetails))
+                if (context.JsonTypeInfo.Type.IsAssignableTo(typeof(ProblemDetails)))
                 {
                     AddProblemExtensions(schema);
                 }
@@ -58,7 +58,10 @@ internal static class OpenApiContract
         return builder;
     }
 
-    /// <summary>The members <see cref="Errors.Problems"/> adds to every problem (api-spec.md §5).</summary>
+    /// <summary>
+    /// The members <see cref="Errors.Problems"/> adds to every problem, validation problems
+    /// included (api-spec.md §5).
+    /// </summary>
     private static void AddProblemExtensions(OpenApiSchema schema)
     {
         schema.Properties ??= new Dictionary<string, IOpenApiSchema>();
