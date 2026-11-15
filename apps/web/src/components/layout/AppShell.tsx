@@ -1,9 +1,11 @@
-import { Ellipsis } from 'lucide-react'
+import { CircleUserRound, Ellipsis } from 'lucide-react'
 import { useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router'
 
 import { navItems, type NavItem } from '@/app/navigation'
+import { SignOutButton } from '@/components/auth/SignOutButton'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
+import { roleLabels, useMe } from '@/lib/session'
 import { cn } from '@/lib/utils'
 
 const phoneItems = navItems.filter((item) => item.phonePrimary)
@@ -25,8 +27,9 @@ export function AppShell() {
 
       <Sidebar />
 
-      <header className="sticky top-0 z-30 flex h-[calc(3.5rem+env(safe-area-inset-top))] items-center border-b bg-background/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur lg:hidden">
+      <header className="sticky top-0 z-30 flex h-[calc(3.5rem+env(safe-area-inset-top))] items-center justify-between border-b bg-background/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur lg:hidden">
         <Brand />
+        <AccountSheet />
       </header>
 
       {/* The sidebar offset sits on a wrapper so the centered max-width container starts after it. */}
@@ -68,7 +71,54 @@ function Sidebar() {
           ))}
         </ul>
       </nav>
+      <div className="border-t p-3">
+        <Account />
+        <SignOutButton className="mt-3" />
+      </div>
     </aside>
+  )
+}
+
+/** Who is signed in, in which organization and role. Rendered under the session guard. */
+function Account() {
+  const { data: me } = useMe()
+  if (!me) return null
+  const name = me.user.displayName ?? me.user.email
+  return (
+    <div className="min-w-0 px-3 text-sm">
+      <p className="truncate font-medium">{name}</p>
+      {me.user.displayName && <p className="truncate text-muted-foreground">{me.user.email}</p>}
+      <p className="truncate text-muted-foreground">
+        {roleLabels[me.role]} · {me.organization.name}
+      </p>
+    </div>
+  )
+}
+
+/** The phone's way to the account and sign-out, which live in the sidebar from `lg` up. */
+function AccountSheet() {
+  return (
+    <Sheet>
+      <SheetTrigger asChild>
+        <button
+          type="button"
+          aria-label="Account"
+          className="-mr-2 flex size-11 items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <CircleUserRound aria-hidden className="size-6" />
+        </button>
+      </SheetTrigger>
+      <SheetContent side="bottom" className="pb-[calc(1rem+env(safe-area-inset-bottom))]">
+        <SheetHeader>
+          <SheetTitle>Account</SheetTitle>
+          <SheetDescription className="sr-only">Signed-in user and sign-out</SheetDescription>
+        </SheetHeader>
+        <div className="px-1">
+          <Account />
+          <SignOutButton className="mt-4 px-3" />
+        </div>
+      </SheetContent>
+    </Sheet>
   )
 }
 

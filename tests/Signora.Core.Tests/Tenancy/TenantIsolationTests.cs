@@ -115,7 +115,7 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
     public async Task New_rows_are_stamped_with_the_current_tenant()
     {
         var (a, _) = await SeedTwoTenantsAsync();
-        var user = await SeedUserAsync();
+        var user = await postgres.UserAsync();
         var membership = new Membership { UserId = user.Id, Role = Role.Viewer };
 
         await using var db = postgres.CreateContext(a.Organization.Id);
@@ -129,7 +129,7 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
     public async Task Writing_another_tenants_row_throws()
     {
         var (a, b) = await SeedTwoTenantsAsync();
-        var user = await SeedUserAsync();
+        var user = await postgres.UserAsync();
 
         // Add for another organization.
         await using (var db = postgres.CreateContext(a.Organization.Id))
@@ -165,7 +165,7 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
     public async Task Writing_a_tenant_owned_row_without_a_tenant_throws()
     {
         var (a, _) = await SeedTwoTenantsAsync();
-        var user = await SeedUserAsync();
+        var user = await postgres.UserAsync();
         await using var db = postgres.CreateContext();
         db.Memberships.Add(new Membership { OrganizationId = a.Organization.Id, UserId = user.Id, Role = Role.Viewer });
 
@@ -221,37 +221,6 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
         return dir?.FullName ?? throw new InvalidOperationException("Signora.slnx not found above the test output.");
     }
 
-    private async Task<AppUser> SeedUserAsync()
-    {
-        var user = new AppUser { Email = $"{Guid.CreateVersion7()}@example.com" };
-        await using var db = postgres.CreateContext();
-        db.Users.Add(user);
-        await db.SaveChangesAsync(Ct);
-        return user;
-    }
-
-    private async Task<(Tenant A, Tenant B)> SeedTwoTenantsAsync() =>
-        (await SeedTenantAsync(Role.Owner), await SeedTenantAsync(Role.Editor));
-
-    private async Task<Tenant> SeedTenantAsync(Role role)
-    {
-        var organization = new Organization { Name = $"Tenant {Guid.CreateVersion7()}"[..20] };
-        var user = new AppUser { Email = $"{Guid.CreateVersion7()}@example.com" };
-        await using (var db = postgres.CreateContext())
-        {
-            db.AddRange(organization, user);
-            await db.SaveChangesAsync(Ct);
-        }
-
-        var membership = new Membership { UserId = user.Id, Role = role };
-        await using (var db = postgres.CreateContext(organization.Id))
-        {
-            db.Memberships.Add(membership);
-            await db.SaveChangesAsync(Ct);
-        }
-
-        return new Tenant(organization, membership);
-    }
-
-    private sealed record Tenant(Organization Organization, Membership Membership);
+    private async Task<(SeededTenant A, SeededTenant B)> SeedTwoTenantsAsync() =>
+        (await postgres.TenantAsync(Role.Owner), await postgres.TenantAsync(Role.Editor));
 }

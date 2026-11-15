@@ -40,6 +40,28 @@ public sealed class PostgresFixture : IAsyncLifetime
         await db.Database.MigrateAsync();
     }
 
+    /// <summary>
+    /// A new, migrated database in the same container, for a test that needs one nobody else writes
+    /// to (first-start behaviour). Returns its signora_app connection string.
+    /// </summary>
+    public async Task<string> CreateDatabaseAsync()
+    {
+        var name = "signora_" + Guid.CreateVersion7().ToString("N");
+        await using (var superuser = new NpgsqlConnection(_container.GetConnectionString()))
+        {
+            await superuser.OpenAsync();
+            await using var create = new NpgsqlCommand($"CREATE DATABASE {name} OWNER signora_owner", superuser);
+            await create.ExecuteNonQueryAsync();
+        }
+
+        await using var db = CreateContext(WithDatabase(OwnerConnectionString, name), null);
+        await db.Database.MigrateAsync();
+        return WithDatabase(AppConnectionString, name);
+    }
+
+    private static string WithDatabase(string connectionString, string database) =>
+        new NpgsqlConnectionStringBuilder(connectionString) { Database = database }.ConnectionString;
+
     public ValueTask DisposeAsync() => _container.DisposeAsync();
 
     /// <summary>A signora_app context acting for <paramref name="organizationId"/> (none: no tenant).</summary>

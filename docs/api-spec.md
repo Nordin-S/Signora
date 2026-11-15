@@ -36,12 +36,13 @@ The behaviour of device endpoints (when to call what, retries, state transitions
 
 ## 3. Management API authentication
 
-- `GET /auth/login?returnUrl=/devices` → 302 to the IdP (authorization code + PKCE).
-- `GET /auth/callback` handles the OIDC callback, binds the user (database-schema.md §2.1) and sets the cookie.
-- `POST /auth/logout` clears the session and redirects to the IdP's end-session endpoint.
-- Cookie: `__Host-signora`, `Secure`, `HttpOnly`, `SameSite=Lax`, 12 h sliding expiry. The session holds only user ID, organization ID and role. The role is re-read from `membership` on every request (cached for 60 s), so demotions apply quickly.
-- CSRF: ASP.NET Core antiforgery. `GET /api/v1/me` also sets the `XSRF-TOKEN` cookie (readable by JS). Unsafe methods must send `X-XSRF-TOKEN`.
-- An unauthenticated `/api/v1/*` request gets `401` (never a redirect). The SPA then navigates to `/auth/login`.
+- `GET /auth/login?returnUrl=/devices` → 302 to the IdP (authorization code + PKCE, `response_mode=query`, scopes `openid profile email`). `returnUrl` must be a local path. Anything else (another origin, `//host`, `/\host`, control characters, a path under `/auth`) becomes `/`.
+- `GET /auth/callback` handles the OIDC callback, binds the user (database-schema.md §2.1), sets the cookie and redirects to `returnUrl`. A denied login redirects to the SPA's `/no-access` page. A failed or cancelled one (an IdP error, an expired or replayed callback) redirects to `/signed-out?error=sign_in_failed`.
+- `POST /auth/logout` is a form POST, so the browser can follow the redirect. It carries the antiforgery token as the form field `__RequestVerificationToken` (or the header). It clears the session and redirects to the IdP's end-session endpoint with `client_id` and `post_logout_redirect_uri=<PublicAppUrl>/signed-out`. No ID token is kept, so there is no `id_token_hint`. The session is cleared first: if the IdP cannot be reached, the browser still goes to `/signed-out`, signed out locally. Without a session it redirects straight to `/signed-out`.
+- The redirect URIs are built from `Signora:PublicAppUrl` (infrastructure.md §7), not from the request, which arrives over plain HTTP from `cloudflared`. The API treats every request as HTTPS, which is true behind the tunnel and holds for `http://localhost` in development, because browsers count it as a secure context.
+- Cookie: `__Host-signora`, `Secure`, `HttpOnly`, `SameSite=Lax`, 12 h sliding expiry. The session holds only the user ID and organization ID. The role (and `is_platform_admin`) is re-read from `membership` on every request (cached for 60 s), so demotions apply quickly. A user who is disabled or no longer a member is signed out on their next request after the cache expires.
+- CSRF: ASP.NET Core antiforgery. `GET /api/v1/me` also sets the `XSRF-TOKEN` cookie (readable by JS, `Secure`, `SameSite=Strict`) next to the HttpOnly cookie token `__Host-signora-af`. Unsafe methods (anything but GET, HEAD, OPTIONS and TRACE) on `/api/v1` must send the `XSRF-TOKEN` value in `X-XSRF-TOKEN`. Without it they get `400 antiforgery_failed`. Tokens are bound to the user, not the role. `/me` responses are `Cache-Control: no-cache, no-store`.
+- An unauthenticated `/api/v1/*` request gets `401` (never a redirect). The SPA then navigates to `/auth/login?returnUrl=<current URL>`. Every `/api/v1` endpoint requires at least Viewer. A role below an endpoint's minimum gets `403 forbidden`.
 
 ### 3.1 Roles
 
@@ -400,7 +401,7 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 
 | Status | Codes |
 | --- | --- |
-| 400 | `validation_failed`, `unsupported_media_type`, `file_too_large` |
+| 400 | `validation_failed`, `unsupported_media_type`, `file_too_large`, `antiforgery_failed` (mgmt) |
 | 401 | `unauthenticated` (mgmt) · `token_invalid`, `token_expired`, `unknown_key`, `challenge_invalid` (device) |
 | 403 | `forbidden` · `device_revoked`, `asset_not_allowed` (device) |
 | 404 | `not_found`, `pairing_code_invalid` · `deployment_not_assigned` (device) |

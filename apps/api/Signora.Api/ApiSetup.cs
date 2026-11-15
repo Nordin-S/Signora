@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Signora.Api.Auth;
 using Signora.Api.Errors;
 using Signora.Api.Hosting;
 using Signora.Api.Organizations;
@@ -26,8 +27,8 @@ internal static class ApiSetup
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<IAuditActorSource, HttpAuditActorSource>();
         builder.Services.AddScoped<AuditTrail>();
-        // Schemes arrive with the session (#10) and the device token; until then nothing authenticates.
-        builder.Services.AddAuthentication();
+        // The management session; the device token scheme arrives with pairing (M1).
+        builder.Services.AddSignoraAuth(builder.Configuration, builder.Environment);
         // api-spec.md §2: camelCase (the default) and snake_case enum values, as stored.
         builder.Services.ConfigureHttpJsonOptions(options =>
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower)));
@@ -66,6 +67,15 @@ internal static class ApiSetup
             return Task.CompletedTask;
         });
 
+        // Browsers reach the API over HTTPS only: TLS ends at Cloudflare's edge and cloudflared
+        // forwards plain HTTP. In Development, http://localhost is a secure context to browsers
+        // too, so Secure cookies work there. Antiforgery refuses Secure cookies on a non-HTTPS request.
+        app.Use((context, next) =>
+        {
+            context.Request.Scheme = Uri.UriSchemeHttps;
+            return next(context);
+        });
+
         app.MapGet("/healthz", () => "ok").RequireHost(hosts.App);
 
         // api-spec.md §2: API responses are never cached by shared caches, nor reused unvalidated.
@@ -83,7 +93,13 @@ internal static class ApiSetup
         app.UseAuthentication();
         app.UseTenant();
         app.RequireTenantForAppApi();
-        app.MapAppApi().MapOrganizationEndpoints();
+        app.RequireAntiforgery();
+        app.UseAuthorization();
+
+        app.MapAuthEndpoints();
+        app.MapAppApi()
+            .MapMeEndpoints()
+            .MapOrganizationEndpoints();
 
         return app;
     }

@@ -3,6 +3,7 @@
   <ItemGroup>
     <PackageReference Include="Testcontainers.PostgreSql" />
     <Compile Include="$(MSBuildThisFileDirectory)PostgresFixture.cs" Link="Shared/PostgresFixture.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Seed.cs" Link="Shared/Seed.cs" />
     <None Include="$(MSBuildThisFileDirectory)../../infrastructure/database/init/01-roles.sh" Link="Database/01-roles.sh" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
