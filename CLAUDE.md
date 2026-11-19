@@ -88,7 +88,7 @@ npx playwright test --project phone --ui   # rerun without preparing again; `npm
 npx playwright install chromium            # once, and after a Playwright upgrade
 ```
 
-`npm run e2e` starts the dev dependencies, recreates the `signora_e2e` database (migrated as `signora_owner`), then Playwright starts the API on :5180 (Development, bootstrap owner `owner@example.com`) and the SPA build with `vite preview` on :4173. These ports differ from `dotnet run` and `npm run dev`, so a running dev setup is left alone. E2e tests sign in through the mock IdP with `signInAtIdp` (`apps/web/e2e/support.ts`) and call `expectNoHorizontalScroll` on every page they visit. Locators must target what is visible at the project's width (the bottom bar on phones, the sidebar on desktop).
+`npm run e2e` starts the dev dependencies (from the main checkout, also in a worktree), recreates the `signora_e2e` database (migrated as `signora_owner`), then Playwright starts the API on :5180 (Development, bootstrap owner `owner@example.com`) and the SPA build with `vite preview` on :4173. These ports differ from `dotnet run` and `npm run dev`, so a running dev setup is left alone. E2e tests sign in through the mock IdP with `signInAtIdp` (`apps/web/e2e/support.ts`) and call `expectNoHorizontalScroll` on every page they visit. Locators must target what is visible at the project's width (the bottom bar on phones, the sidebar on desktop).
 
 **Signing in locally** (dev stack, migrated database, API and `npm run dev`): open http://localhost:5173. On first start the API creates the organization "Signora Dev" with owner `owner@example.com` (`Bootstrap` in `apps/api/Signora.Api/appsettings.Development.json`). The mock IdP's login form takes a username (the subject) and the ID token's claims as JSON. The first login binds the owner to that username, so keep using the same one (for example `owner`). Sign in as the owner with `{"email": "owner@example.com", "email_verified": true, "name": "Dev Owner"}`; any other email gets "no access". Tests drive the same mock in Testcontainers (`tests/Signora.Api.Tests/Auth/`).
 
@@ -176,11 +176,35 @@ Check spec section 23 before relying on any of these: renderer choice (mpv, conf
 Work is tracked on GitHub: milestones **M0–M7** (from `docs/technical-blueprint.md` §7), labels `area:api|web|player|infra|docs`, and the **Signora** project board (Todo → In progress → In review → Done).
 
 - **The docs own the design, the issues own the state of the work.** Issues link to doc sections instead of copying them. If an issue reveals a design change, update the doc in the same PR.
-- **Picking work:** take a Todo issue in the current milestone with no open blockers (check its "Depends on" list and blocked-by links). Assign it to yourself and move it to In progress **before** starting. Never work an issue that is assigned to someone else or already In progress. This is how parallel agents avoid duplicate work.
+- **Picking work:** take a Todo issue in the current milestone with no open blockers (check its "Depends on" list and blocked-by links). Assign it to yourself and move it to In progress **before** starting. Never work an issue that is assigned to someone else or already In progress. With parallel agents, the coordinator claims issues for them (see **Parallel agents**).
 - **Reading an issue:** `gh issue view <n>`, then read the doc sections it links.
 - **Branches:** from `dev`, named `feature/<issue>-<short-name>`, `fix/<issue>-<short-name>` or `docs/<short-name>`. Use one issue per branch and one branch per agent; use a git worktree when agents run in parallel on one machine.
 - **PRs:** target `dev` and include `Closes #<issue>`. Move the issue to In review when the PR opens. After merging, close the issue and move it to Done by hand: `Closes #` only auto-closes on merges into the default branch (`main`), not `dev`.
 - **New work found mid-task:** open a new issue (with milestone and labels) instead of widening the current PR.
+
+## Parallel agents
+
+From M1, work can run as a team: one **coordinator** (the session the user talks to) and at most **3 implementer agents**, each started with the Agent tool and `isolation: "worktree"`.
+
+**Coordinator**
+- Picks issues with no open blockers that touch different areas (split along contract seams: device API, agent, renderer, web pages). Schema work is serialized: at most one open issue or PR adds an EF migration at a time. Two issues that change the same doc section never run together either.
+- Spawns agents from an up-to-date `dev`, after claiming each issue for its agent (assignee + In progress). The prompt names the issue and its branch, and says to follow this section.
+- Owns everything shared or outward-facing: questions to the user, design decisions, the Raspberry Pi (one physical device; hardware tests need the user's eyes), the shared dev database, `/code-review`, merging, closing issues and moving them to Done.
+- Merges one PR at a time. After each merge, it has every other open PR rebased onto `dev` (by its agent via SendMessage, or itself), with shared files regenerated as below, the checks re-run and the branch pushed with `--force-with-lease`. A PR is merged only from an up-to-date base with green checks.
+
+**Implementer agent**
+- Works only on its issue, in its own worktree. First step: `git fetch origin && git switch -c <branch> origin/dev`. It never edits another agent's branch, merges, closes issues or touches `main`.
+- Never starts long-running servers (`npm run dev`, `dotnet run`) or runs `docker compose` itself: ports and the dev stack are shared. `npm run e2e` reuses the main checkout's stack (compose project `signora-dev`) from any worktree.
+- Never applies migrations to the shared dev database (`dotnet ef database update` without a throwaway `--connection`). Database tests use Testcontainers and can run in parallel; the coordinator updates the dev database after a merge.
+- Runs end-to-end tests only under the lock, because they share ports 5180/4173 and the `signora_e2e` database, and Playwright would reuse another worktree's server: `flock "$(git rev-parse --path-format=absolute --git-common-dir)/signora-e2e.lock" npm run e2e`.
+- When the issue needs a design decision the docs don't settle, stops and reports to the coordinator instead of guessing. New work found on the way becomes a new issue, as usual.
+- Finishes with the local checks from **Commands**, pushes, opens the PR into `dev`, moves its issue to In review, and reports: what changed, the checks run with their results, doc changes and new issues.
+
+**Shared files after a rebase.** Regenerate, never hand-merge. In a rebase, `--ours` is `dev`:
+- `packages/contracts/openapi.json`: `dotnet build`; then `apps/web/src/api/schema.d.ts`: `npm run api:types`.
+- Lock files: take `dev`'s copy (`git checkout --ours <file>`), then `dotnet restore --force-evaluate` or `npm install`, and check the diff for unrelated version bumps.
+- An EF migration whose base moved (the coordinator serializes schema work, so this is rare): `dotnet ef migrations remove`, then add it again on the rebased branch, so the model snapshot stays linear.
+- Append-only registries (`CrossTenantEndpoints.cs`, endpoint `Map…` chains, the navigation list): keep both sides of a conflict.
 
 ## Git
 
