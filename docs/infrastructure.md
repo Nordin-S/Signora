@@ -118,7 +118,8 @@ services:
     restart: unless-stopped
     command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 run
     environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+      TUNNEL_TOKEN_FILE: /run/secrets/cloudflare_tunnel_token   # cloudflared ≥ 2025.4.0
+    secrets: [cloudflare_tunnel_token]
     networks: [egress]
     read_only: true
     security_opt: ["no-new-privileges:true"]
@@ -140,10 +141,11 @@ secrets:
   postgres_app_password:       { file: ./secrets/postgres_app_password }
   storage_secret_key:          { file: ./secrets/storage_secret_key }
   oidc_client_secret:          { file: ./secrets/oidc_client_secret }
+  cloudflare_tunnel_token:     { file: ./secrets/cloudflare_tunnel_token }
 ```
 
 Notes:
-- **Secrets** are files in `./secrets/` (mode `0600`, owned by the deploy user, git-ignored). `Signora.Core` reads every `*File` setting from its file at startup. For example, `Database__PasswordFile` is added to the connection string as `Password`. No secret ever sits in an environment variable. The tunnel token sits in `.env` (`0600`), because `cloudflared` reads it from the environment.
+- **Secrets** are files in `./secrets/` (mode `0600`, owned by the deploy user, git-ignored). `Signora.Core` reads every `*File` setting from its file at startup. For example, `Database__PasswordFile` is added to the connection string as `Password`. No secret ever sits in an environment variable, the tunnel token included: `cloudflared` reads it from its secret file. The tunnel token deserves the same care as the database password: whoever holds it can run a connector for the tunnel and answer device requests (security.md OPS-1). Check the tunnel's connector list after any suspected leak, and rotate the token.
 - **Migrations** run once per deploy in `migrate`, an EF Core migration bundle (`efbundle`) image, as `signora_owner`. `api` and `worker` start only after it exits 0, and they run as `signora_app`, which cannot change the schema.
 - `infrastructure/database/init/01-roles.sh` runs on the first database init only. It creates `signora_owner` and `signora_app` with passwords read from `/run/secrets/*`, creates the `signora` database owned by `signora_owner`, and creates the `hangfire` schema owned by `signora_app`. The worker installs and upgrades Hangfire's tables there at startup (database-schema.md §1). The first migration grants `signora_app` its table privileges.
 - The `migrate` image is the EF Core bundle: `dotnet ef migrations bundle --project packages/shared/Signora.Core`, run as `efbundle --connection "<signora_owner connection string>"`. Its image build arrives with the release pipeline.
@@ -160,13 +162,14 @@ All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z
 
 ### 4.1 Media pipeline (worker job `ProcessMediaAsset`)
 
+0. **Untrusted input** (security.md MEDIA-1). Every `ffprobe` and `ffmpeg` call on an original gets `-protocol_whitelist file -format_whitelist mov` before its `-i` (the MP4/MOV demuxer, the only allowed video container), so playlist formats such as HLS or concat cannot read other files or reach the network. Images are opened only with the JPEG, PNG and WebP loaders, with `VIPS_BLOCK_UNTRUSTED=1` set for the worker. The worker container has CPU and memory limits, and every external run has a timeout: 60 s for `ffprobe` and `vipsheader`, 2 minutes for an image conversion, and 4× the source duration plus 10 minutes for a transcode (to be checked against the M2 benchmark of a 4K HDR source). A timeout fails the asset with `failure_code=processing_timeout` and is not retried; `reprocess` runs it again.
 1. Download the original to `/scratch/<assetId>/`. Probe it: `ffprobe -v error -show_streams -show_format -of json` for video, `vipsheader -a` for images. Store a trimmed `probe`.
 2. Validate: allowed container/codec readable; video duration ≤ `Media:MaxVideoSeconds` (default 1800); image ≤ 100 MP; at least one video stream for `kind=video`. Failures set `status=failed` with a `failure_code`. Validation failures are not retried. I/O or storage errors get 3 retries with backoff.
 3. Checksum the original (streaming SHA-256).
 4. Produce the rendition:
    - **Video → `h264_1080p30`.** The box is 1920×1080 for landscape sources and 1080×1920 for portrait (after the rotation side-data is applied). There is no upscaling. Frame rate: keep it if ≤ 30, halve it if 50/60, else cap at 30. HDR (`smpte2084`/`arib-std-b67`) is tonemapped to BT.709 SDR. Interlaced sources are deinterlaced (`bwdif`).
      ```
-     ffmpeg -hide_banner -nostdin -y -i in \
+     ffmpeg -hide_banner -nostdin -y -protocol_whitelist file -format_whitelist mov -i in \
        -map 0:v:0 -map 0:a:0? -map_metadata -1 -map_chapters -1 \
        -vf "[hdr:zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,]
             [interlaced:bwdif,]scale='min(BOXW,iw)':'min(BOXH,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,
@@ -233,7 +236,7 @@ The DNS records are proxied CNAMEs to `<tunnel-id>.cfargotunnel.com`, created au
 | --- | --- | --- |
 | Device host is device-only | `http.host eq "device.example.com" and not starts_with(http.request.uri.path, "/device/v1/")` | Block |
 | App host never serves device API | `http.host eq "app.example.com" and starts_with(http.request.uri.path, "/device/")` | Block |
-| Pairing/challenge rate limit | `http.host eq "device.example.com" and http.request.uri.path in {"/device/v1/pairing" "/device/v1/token/challenge"}`, per IP, 30 req / 10 s | Block 60 s |
+| Pairing/challenge rate limit | `http.host eq "device.example.com" and http.request.uri.path in {"/device/v1/pairing" "/device/v1/token/challenge"}`, per IP, 100 req / 10 s | Block 60 s |
 
 These duplicate the app's own checks (api-spec.md §7) as an outer layer. The app stays correct without them.
 

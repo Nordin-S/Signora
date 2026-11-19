@@ -33,6 +33,7 @@ The behaviour of device endpoints (when to call what, retries, state transitions
 | Caching | API responses (`/api/v1`, `/device/v1`) send `Cache-Control: private, no-cache`. SPA hashed assets get `public, max-age=31536000, immutable`; `index.html` gets `no-cache`. |
 | Client IP | Taken from `CF-Connecting-IP`. Trusted because only `cloudflared` can reach the API. |
 | Request size | 1 MB max on all JSON endpoints, 10 MB on `/device/v1/logs` |
+| Security headers | Every response: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`. HTML responses add `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: <storage origin>; media-src 'self' blob: <storage origin>; connect-src 'self' <storage origin>; frame-ancestors 'none'; base-uri 'none'; form-action 'self' <IdP origin>` (the storage origin serves presigned previews and takes uploads). Scripts stay strict; styles allow inline because Radix (shadcn/ui) inserts `<style>` elements at runtime, for example to lock scrolling behind a sheet. HSTS is set at Cloudflare (infrastructure.md §5.2). Threat WEB-3 (security.md). |
 
 ## 3. Management API authentication
 
@@ -117,13 +118,13 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
   "rotation": 0
 }
 // 201 → Device detail
-// 404 pairing_code_invalid   (unknown, expired or already claimed: one error, no oracle)
+// 404 pairing_code_invalid   (unknown, expired, already claimed, or for a revoked key: one error, no oracle)
 // 409 device_has_credential  (deviceId already has an active credential)
 ```
 
 **Claim page (SPA route `/devices/claim`)**: reads `#code=` from the URL fragment, pre-fills the form, and removes the fragment with `history.replaceState`. If the user is not logged in, the SPA stores the code in `sessionStorage` before redirecting to `/auth/login?returnUrl=/devices/claim` and restores it afterwards. The code never travels in a query string, so it never reaches server, proxy or Cloudflare logs.
 
-Claiming creates the `device_credential` (status `active`) from the pairing's public key, sets `device.activated_at` (first time) and clears `revoked_at`. It also deletes the other open pairings for the same fingerprint. Claim attempts are rate-limited per user (§7).
+Claiming creates the `device_credential` (status `active`) from the pairing's public key, sets `device.activated_at` (first time) and clears `revoked_at`. It also deletes the other open pairings for the same fingerprint. A pairing whose key belongs to a revoked credential is never claimed (security.md PAIR-8). Claim attempts are rate-limited per user (§7).
 
 **Device detail**
 
@@ -420,6 +421,8 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 
 `auth.login`, `auth.login_denied`, `organization.updated`, `member.added|updated|removed`, `device.created|updated|bulk_updated|claimed|revoked`, `device.command_issued`, `device.pairing_rejected` (rate limit hit), `media.uploaded|deleted|reprocessed`, `advertisement.created|updated|deleted`, `playlist.created|updated|deleted`, `campaign.created|updated|deleted`, `deployment.published|redeployed`, `release.created|published`. Device-originated: `device.token_denied` (revoked key attempted), `device.update_rolled_back`.
 
+The unauthenticated rejections are recorded at most once per window, so an attacker cannot flood the append-only log: `device.pairing_rejected` once per client IP per hour, `device.token_denied` once per credential per hour (security.md PAIR-12, TOK-8). Further hits in the window go to the application log only.
+
 `details` records changed field names with old and new values for settings. It never records secrets, tokens, pairing codes or presigned URLs.
 
 Writing entries (`AuditTrail` in `Signora.Core`):
@@ -433,13 +436,15 @@ ASP.NET Core rate limiting middleware, with partitions by the key shown. A Cloud
 
 | Endpoint | Key | Limit |
 | --- | --- | --- |
-| `POST /device/v1/pairing` | client IP | 10 / hour (burst 3) |
-| `POST /device/v1/token/challenge`, `/token` | client IP | 60 / min |
+| `POST /device/v1/pairing` | client IP | 120 / hour (burst 30) |
+| `POST /device/v1/token/challenge`, `/token` | client IP | 900 / min |
 | `POST /device/v1/token` | key fingerprint | 20 / min |
 | Other `/device/v1/*` | device ID | 120 / min |
 | `POST /api/v1/devices/claim` | user | 10 / min, 50 / day |
 | Other `/api/v1/*` | user | 600 / min |
 | `/auth/*` | client IP | 30 / min |
+
+The unauthenticated device limits are sized for a site that powers on 25 unclaimed screens behind one NAT: each asks for a new code every 15 min (4 / hour) and polls challenge + token every 5 s (24 / min) until claimed (security.md PAIR-7).
 
 ## 8. Device API endpoints
 
@@ -470,6 +475,7 @@ All device payloads are versioned with the `/device/v1` prefix. Every request se
 // 201
 { "pairingId": "0193...", "code": "7KQ3M9XD", "displayCode": "7KQ3-M9XD", "expiresAt": "...", "pollIntervalSeconds": 5,
   "claimUrl": "https://app.example.com/devices/claim#code=7KQ3M9XD" }   // QR target (D24); fragment never reaches servers
+// 400 validation_failed       publicKey is not a valid Ed25519 point, or deviceInfo breaks the limits below
 // 409 device_has_credential   key already bound: call /token instead
 // 429 rate_limited
 
@@ -489,7 +495,13 @@ All device payloads are versioned with the `/device/v1` prefix. Every request se
 
 Signed message (UTF-8): `"signora-device-token-v1\n" + challengeId + "\n" + nonce + "\n" + keyFingerprint`, where `nonce` is the base64url string exactly as received.
 
-The pairing-state responses (`409`, `410`) are only returned after the signature verifies against the public key on the pairing row. Nobody can probe pairing state without the private key.
+**Input rules** (security.md PAIR-9, TOK-3):
+- `publicKey` must decode to 32 bytes that form a valid Ed25519 point of full order. The all-zero key and other low-order points are rejected.
+- Signatures are verified strictly (RFC 8032: canonical `S`, canonical point encodings) through a vetted library such as libsodium. Never a hand-written verifier.
+- `deviceInfo` takes only the fields shown: `model`, `playerVersion` and `hostname` up to 100 characters, `serial` up to 64, `macs` up to 8 entries in `aa:bb:cc:dd:ee:ff` form. Unknown fields are dropped. Strings with control characters are rejected. The stored JSON is at most 4 KB.
+- Device-supplied text (here and in check-in `inventory`) is untrusted. The dashboard renders it as text, never as HTML.
+
+The pairing-state and revocation responses (`409`, `410`, `403`) are only returned after the signature verifies against the public key on the pairing or credential row. Nobody can probe pairing or revocation state without the private key.
 
 ### 8.2 Check-in
 
@@ -521,7 +533,7 @@ The pairing-state responses (`409`, `410`) are only returned after the signature
   "commandResults": [ { "commandId": "0193...", "status": "succeeded", "result": { "logId": "0193..." } } ]
 }
 
-// "inventory" when present:
+// "inventory" when present (strings up to 200 characters, `modes` and `network` up to 64 and 8 entries, unknown fields dropped, at most 16 KB):
 { "model": "...", "serial": "...", "os": "Debian GNU/Linux 13 (trixie)", "kernel": "6.12.x",
   "rendererVersion": "1.0.0", "mpvVersion": "0.40.0",
   "network": [ { "name": "eth0", "mac": "...", "ipv4": ["10.0.0.12"], "wifiSsid": null, "signalDbm": null } ],
@@ -595,8 +607,11 @@ Reports for a manifest that is not the device's open desired manifest are accept
     "status": "completed",                   // completed | interrupted | failed
     "errorCode": null, "clockSynced": true
 } ] }                                        // 1..1000 events
-// 200 { "accepted": 998, "duplicates": 2 }
+// 200 { "accepted": 997, "duplicates": 2, "rejected": 1 }
+// rejected: the event does not match this device's deployments (security.md DEV-5). The device drops rejected events.
 ```
+
+An event is accepted only when its `deploymentId` was assigned to this device (an open or past `device_deployment`) and its `itemId`, `advertisementId` and `assetChecksum` belong to one item of that deployment's snapshot. A device can then misreport only its own plays of its own content.
 
 ### 8.7 Release and logs
 
@@ -613,7 +628,11 @@ POST /device/v1/logs?commandId=0193...
 Content-Type: application/gzip           (gzipped JSON lines from journalctl -o json)
 Content-Length: ≤ 10 MiB
 → 201 { "logId": "0193..." }
+→ 200 { "logId": "0193..." }   this command already has an upload: the existing logId (a retried upload is safe)
+→ 404 not_found   commandId is not an upload_logs command delivered to this device
 ```
+
+Each `upload_logs` command takes one upload, so a device cannot fill storage with logs nobody asked for (security.md DEV-4). `device_log_upload.command_id` is unique (database-schema.md §2.3).
 
 ## 9. Health endpoints
 

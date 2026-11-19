@@ -249,6 +249,7 @@ CREATE TABLE device_log_upload (
   created_at       timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX device_log_upload_device_idx ON device_log_upload (device_id, created_at DESC);
+CREATE UNIQUE INDEX device_log_upload_command_key ON device_log_upload (command_id);  -- one upload per command (api-spec.md §8.7)
 ```
 
 **Heartbeat sampling.** The check-in handler updates `device_state` every time. It inserts into `device_heartbeat` only when the device's last sample is more than 5 minutes old or `player_status` changed. That check uses a timestamp kept on `device_state`, so it costs no extra query.

@@ -65,6 +65,7 @@ Rules:
 - **Single use:** the claim sets `claimed_at` and the code stops matching. Other open pairings for that fingerprint are deleted.
 - **Rate limits:** see api-spec.md §7. If pairing returns `429`, the screen shows the last code until it expires, then "Pairing temporarily unavailable, retrying" with the retry time.
 - **Already bound:** `/pairing` with a key that already has an active credential returns `409 device_has_credential`, and the agent goes straight to `/token`. This covers an agent that lost `device.json` but kept its key.
+- **Revoked keys** are never bound again (security.md PAIR-8). `/pairing` does not reveal revocation (it is unauthenticated): it creates a pairing as usual, but a claim of that pairing returns `404 pairing_code_invalid`, and the agent's next signed `/token` poll gets `403 device_revoked` and wipes as in §3.4.
 
 ### 3.3 Access tokens
 
@@ -73,6 +74,7 @@ Rules:
 - Token: 32 random bytes, base64url. The server stores `sha256(token)` in `device_access_token`, hashing the base64url string's ASCII bytes exactly as sent in `Authorization: Bearer`, with `expires_at = now + 15 min` and updates `device_credential.last_used_at`.
 - The agent refreshes when 80 % of the lifetime has passed (12 min), or immediately on `401 token_expired | token_invalid`. It refreshes at most once per failed request, so a broken token cannot cause a loop.
 - Every authenticated request validates the token by hash lookup joined to an `active` credential. **Revocation is immediate** (decision D4).
+- The agent keeps the token in memory only, never on disk or in logs. After a restart it signs a new challenge (security.md TOK-5).
 
 ### 3.4 Revocation as seen by the device
 
@@ -185,7 +187,7 @@ stateDiagram-v2
 - **Serialization:** System.Text.Json with properties in declaration order, no indentation, `null`s included, UTF-8. The stored bytes are served verbatim. The device computes `sha256(body)` and requires it to equal the `ETag` and `desired.manifestHash`. Any mismatch is `manifest_invalid`, and the manifest is discarded.
 - **Fully resolved:** every item carries its final `durationSeconds` (images) or `null` (video: play to end), plus its final `fit` and `background`. The renderer needs no inheritance logic.
 - **No URLs, no secrets.** Assets are referenced by checksum only.
-- **Validation on device** (pydantic): `schemaVersion == 1`; at least one item; every checksum is `sha256:` + 64 hex; types and mime types come from the allowed set; image items have `durationSeconds` of 1 or more; video items have `null`. Unknown fields are ignored. An unknown `schemaVersion` is `manifest_invalid` with message `unsupported_schema`, and the device keeps playing.
+- **Validation on device** (pydantic): `schemaVersion == 1`; at least one item; every checksum is `sha256:` + 64 lowercase hex; types and mime types come from the allowed set; `fit` is one of the four values; `background` matches `^#[0-9A-Fa-f]{6}$`; image items have an integer `durationSeconds` of 1 or more; video items have `null`. Cache paths are built from the checksum hex and the mime type's extension only, never from other manifest text, and every value that reaches mpv has passed these checks (security.md MEDIA-5). Unknown fields are ignored. An unknown `schemaVersion` is `manifest_invalid` with message `unsupported_schema`, and the device keeps playing.
 - **Ordering:** `items` order is playback order. Item `id`s are the snapshotted `playlist_item` IDs and stay stable across redeploys of the same deployment.
 - **The same asset may appear twice.** It is downloaded once.
 
@@ -295,7 +297,7 @@ Commands are executed once each: the agent records executed command IDs in SQLit
 1. The check-in returns `release.version`. If it differs from the running version, and that version is not marked failed locally within the last 24 h, the agent calls `GET /release`.
 2. The agent downloads `url` into `releases/tmp/<version>.tar.zst.part`, with resume, and verifies `sha256` and `sizeBytes`.
 3. It verifies `signature` (Ed25519) over `"signora-release-v1\n{version}\n{sha256}"` with the public key named by `signingKeyId`, from `/etc/signora/release-keys/<id>.pub` in the read-only image. A key or signature failure means the release is never installed (`update.failedVersion`, reason `signature_invalid`).
-4. It extracts into `releases/<version>.tmp/`, `fsync`s, and renames to `releases/<version>/`.
+4. It extracts into `releases/<version>.tmp/` with `tarfile`'s `filter="data"` (no absolute paths, no `..`, no links or devices leaving the directory), `fsync`s, and renames to `releases/<version>/` (security.md REL-2).
 5. It writes `releases/state.json`: `{ current, previous, pending: version, pendingSince }` (tmp + rename). It switches `releases/previous` and `releases/current` symlinks atomically, starts `signora-update-guard.service`, and restarts `signora-agent` and `signora-renderer` via polkit.
 6. The new agent confirms health once it has (a) completed a check-in **and** (b) received a renderer `status` showing playback, idle or pairing within 180 s of start. Confirmation writes `releases/confirmed-<version>`.
 7. `signora-update-guard` (root, from the image) waits for that file. On timeout it points `current` back at `previous`, records `failed: {version, at, reason: "health_timeout"}`, and restarts both services. The old agent reports `update.failedVersion` at its next check-in.

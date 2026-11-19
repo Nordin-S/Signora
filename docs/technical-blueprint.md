@@ -11,6 +11,7 @@ Development blueprint for the Signora MVP (Phase 1). It turns `product-spec.md` 
 | [sync-protocol.md](sync-protocol.md) | Device pairing, tokens, check-in, manifest v1, media fetch, staging and activation, proof-of-play, updates, failure matrix |
 | [player-spec.md](player-spec.md) | Raspberry Pi image, partitions, systemd units, agent and renderer internals, self-update, hardware spike |
 | [infrastructure.md](infrastructure.md) | Docker Compose, networks, secrets, Cloudflare Tunnel/Access/WAF, R2, backups, local development |
+| [security.md](security.md) | Threat model: assets, adversaries, trust boundaries, threats with their countermeasures, accepted risks, test obligations per milestone |
 
 Reading order for implementers: this file, then `sync-protocol.md` (the hinge between server and device), then the rest as needed.
 
@@ -158,6 +159,6 @@ Each milestone is a vertical slice that ends in a demo on real hardware and maps
 
 ## 8. Next documents
 
-1. Security threat model (`security.md`): STRIDE over pairing, tokens, media URLs, releases, and a physically stolen device.
-2. Epic and story breakdown from the milestones above.
+1. ~~Security threat model~~: done, `security.md`.
+2. Epic and story breakdown from the milestones above, one milestone at a time. Issues cite the threat IDs they cover (`security.md` §7).
 3. Operations runbook once M7 lands.

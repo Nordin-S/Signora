@@ -23,6 +23,8 @@ Codec reality: Pi 4 decodes H.264 in hardware and also has HEVC hardware decode.
 - Built in CI on a native arm64 runner. The output is one image `signora-player-<imageVersion>-arm64.img.xz` plus its SHA-256, **signed** with the release key.
 - The image contains **no per-device secrets and no identity**. Anyone may flash it.
 
+**No console in production** (security.md PHYS-3): `getty@.service` and `serial-getty@.service` are masked, `logind.conf` sets `NAutoVTs=0` and `ReserveVT=0`, `cmdline.txt` has no `console=serial0`, and every account (root included) is locked. A keyboard or serial cable gets no login prompt. Development images keep the tty2 getty and SSH (§2.5).
+
 Packages added: `mpv`, `ffmpeg` libs (pulled by mpv), `fonts-dejavu-core`, `zstd`, `chrony` or `systemd-timesyncd` (whichever the base ships), `policykit-1`/`polkitd`, `ca-certificates`. Removed or disabled: desktop, `getty@tty1`, `userconfig`/first-boot wizard, Bluetooth, `avahi-daemon`, swap file (`dphys-swapfile`), `apt-daily*` timers. OS updates arrive by re-imaging in the MVP (§12).
 
 ### 2.2 Partitions
@@ -405,7 +407,7 @@ Each item becomes one `loadfile <path> append-play -1 <per-file-options>` call.
 
 Always added: `background-color=<item.background>`, and for images `image-display-duration=<durationSeconds>`. Videos keep the global `inf`, which mpv ignores for video, so they play to end. The files are already rotated for the screen (D26); the renderer applies no rotation. Resolution comes from `--drm-mode` (restart mpv on change).
 
-mpv accepts any per-file option string in `loadfile` and reports a bad option only when the file starts (it logs the error and plays the file without it). The controller builds the options from this table only, so a typo is a code bug caught by tests, not something to handle at runtime.
+mpv accepts any per-file option string in `loadfile` and reports a bad option only when the file starts (it logs the error and plays the file without it). The controller builds the options from this table only, so a typo is a code bug caught by tests, not something to handle at runtime. The option string is comma-separated, so a manifest value that carried a `,` could add options of its own: the controller uses only values that passed manifest validation (sync-protocol.md §6.2), re-checks the colour and duration formats before formatting them, and takes the file path from the checksum (security.md MEDIA-5).
 
 **Activation (D12):** on `activate`, the controller validates the manifest and verifies that each referenced file exists. It runs `playlist-clear` (which keeps the current entry playing), then appends the new entries. When the current entry ends, mpv continues into the new list. The first `start-file` of a new-manifest entry sends `activated` to the agent. If the current entry is the pairing or idle screen, the controller uses `loadfile … replace` immediately.
 
@@ -467,7 +469,7 @@ signora-player-<version>-linux-aarch64.tar.zst
 ```
 
 - Build: CI on arm64. `uv` installs a python-build-standalone interpreter and `uv pip install --target site-packages` from `uv.lock`. The result is packed with `tar --zstd` and hashed.
-- Signing: CI holds the Ed25519 release key as an encrypted secret, scoped to the release workflow on `main` tags. CI signs `"signora-release-v1\n{version}\n{sha256}"` and emits `release.json` (api-spec.md §4.7). Public keys live in the image at `/etc/signora/release-keys/<keyId>.pub`. Rotating the key needs an image carrying both keys before the switch.
+- Signing: CI holds the Ed25519 release key as a secret of a protected `release` environment (required reviewer, deployments only from `main` tags), so no other workflow or branch can read it. Every action in that workflow is pinned by commit SHA (security.md REL-3). CI signs `"signora-release-v1\n{version}\n{sha256}"` and emits `release.json` (api-spec.md §4.7). Public keys live in the image at `/etc/signora/release-keys/<keyId>.pub`. Rotating the key needs an image carrying both keys before the switch.
 - Size target: under 60 MB compressed.
 
 ## 10. Time
