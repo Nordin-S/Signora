@@ -360,10 +360,10 @@ docker compose ps                 # all healthy, migrate exited 0
 | --- | --- | --- | --- |
 | `postgres` | `postgres:18.7` | `127.0.0.1:${POSTGRES_PORT:-5432}` | Same init script as production (§3): `signora_owner` and `signora_app`, with dev passwords from `infrastructure/dev/secrets/`. The superuser is `postgres`/`postgres`. |
 | `s3` | `dxflrs/garage:v2.5.0` | `http://localhost:9000` | `--single-node --default-bucket` creates the layout, the access key and bucket `signora-media` on first start. Config: `infrastructure/dev/garage.toml` |
-| `s3-init` | `amazon/aws-cli:2.40.3` | — | One-shot in the `init` profile, run with `docker compose run --rm s3-init`. It sets the §6 bucket CORS (`PUT` from `WEB_ORIGIN`, default `http://localhost:5173`) and exits 0. Idempotent. It stays out of `up --wait`, which fails when a container exits while it waits, even with code 0. |
+| `s3-init` | `amazon/aws-cli:2.40.3` | — | One-shot in the `init` profile, run with `docker compose run --rm -T s3-init`. It sets the §6 bucket CORS (`PUT` from `WEB_ORIGIN`, default `http://localhost:5173`, and from the e2e origin `http://localhost:4173`) and exits 0. Idempotent. It stays out of `up --wait`, which fails when a container exits while it waits, even with code 0. |
 | `oidc` | `ghcr.io/navikt/mock-oauth2-server:6.1.5` | `http://localhost:8090` | Issuer `http://localhost:8090/default`. It accepts any client. |
 
-`docker compose -f docker-compose.dev.yml up -d --wait` returns once everything is healthy; then `docker compose -f docker-compose.dev.yml run --rm s3-init` sets the bucket CORS (`npm run e2e` runs both). `down -v` resets all dev data, and the init script runs again on the next `up`. Migrations are not applied automatically in dev: run `dotnet ef database update` as `signora_owner` (CLAUDE.md → Commands).
+`docker compose -f docker-compose.dev.yml up -d --wait` returns once everything is healthy; then `docker compose -f docker-compose.dev.yml run --rm -T s3-init` sets the bucket CORS, without which browser uploads fail (`npm run e2e` runs both). A stack created before s3-init moved to its profile keeps an exited `signora-dev-s3-init-1`; `docker rm signora-dev-s3-init-1` removes it. `down -v` resets all dev data, and the init script runs again on the next `up`. Migrations are not applied automatically in dev: run `dotnet ef database update` as `signora_owner` (CLAUDE.md → Commands).
 
 | Component | Command | Notes |
 | --- | --- | --- |

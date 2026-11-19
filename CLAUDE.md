@@ -37,7 +37,7 @@ Add commands here as each component is scaffolded.
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --wait   # start and wait until healthy
-docker compose -f docker-compose.dev.yml run --rm s3-init   # set the bucket CORS (one-shot, idempotent; after a fresh volume)
+docker compose -f docker-compose.dev.yml run --rm -T s3-init   # bucket CORS: browser uploads fail without it (one-shot, idempotent; rerun after down -v)
 docker compose -f docker-compose.dev.yml ps -a          # status
 docker compose -f docker-compose.dev.yml down           # stop, keep data; add -v to wipe the database and bucket
 # PostgreSQL localhost:5432, db signora: signora_app/signora_app_dev (apps), signora_owner/signora_owner_dev (migrations), postgres/postgres (superuser)
