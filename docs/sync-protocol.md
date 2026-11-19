@@ -140,7 +140,7 @@ stateDiagram-v2
 
 - **One sync at a time.** If `desired` changes mid-sync, the current sync is aborted. Files already verified stay in the cache, because they are content-addressed and harmless. The new sync starts from `FetchingManifest`.
 - **Failure backoff** is per manifest hash, stored in SQLite (`manifest_attempt`): 1 min, 5 min, 15 min, then every 60 min. A different desired hash resets it. `insufficient_storage` retries every 15 min, because space may free up as other manifests age out.
-- **Display-only changes** (same assets, new rotation) go `Planning → Staged → Activating` in a second or so.
+- **Display-only changes** (same assets, new fit, background or resolution) go `Planning → Staged → Activating` in a second or so. A rotation change points the manifest at that rotation's renditions (D26), so the device downloads them like new content first.
 
 ## 6. Manifest format v1
 
@@ -193,11 +193,11 @@ stateDiagram-v2
 
 | Field | Resolution |
 | --- | --- |
-| `rotation` | `device.rotation` |
-| `width`/`height` | `device.resolution_override_*` if set. Otherwise the detected mode capped to 1920×1080 (4K TVs are driven at 1080p in the MVP). Otherwise 1920×1080. This is the *output mode* in landscape terms; rotation is applied on top. |
+| `rotation` | `device.rotation`. Item and fallback checksums refer to the renditions rotated for it (D26); the device rotates only its own screens |
+| `width`/`height` | `device.resolution_override_*` if set. Otherwise the detected mode capped to 1920×1080 (4K TVs are driven at 1080p in the MVP). Otherwise 1920×1080. This is the *output mode* in landscape terms; media arrives already rotated (D26). |
 | item `fit` | `advertisement.fit` → `device.default_fit` → `organization.default_fit` |
 | item `background` | `advertisement.background_color` → `organization.default_background_color` |
-| `fallback` | `organization.fallback_asset_id`'s `image_1080p` rendition, or `null` (black) |
+| `fallback` | `organization.fallback_asset_id`'s `image_1080p` rendition for the device's rotation, or `null` (black) |
 
 ## 7. Media fetch
 

@@ -1,0 +1,27 @@
+{
+  "label": "m-gpu-next-v4l2m2m",
+  "mpv": "mpv v0.40.0",
+  "vo": "gpu-next",
+  "hwdec": "v4l2m2m",
+  "rotate": "0",
+  "seconds": 30.2,
+  "exit_code": -15,
+  "files": [
+    "media/land-12M.mp4"
+  ],
+  "hwdec_by_file": {
+    "land-12M.mp4": "v4l2m2m"
+  },
+  "frame_drops_total": 2,
+  "decoder_drops_total": 0,
+  "mistimed_total": 0,
+  "cpu_system_avg": 7.8,
+  "cpu_system_max": 13.1,
+  "cpu_mpv_avg": 30.8,
+  "temp_max": 60.8,
+  "rss_first_mb": 135.3,
+  "rss_last_mb": 136.9,
+  "throttled": [
+    "0x0"
+  ]
+}

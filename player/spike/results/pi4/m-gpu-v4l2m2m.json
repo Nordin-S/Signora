@@ -1,0 +1,27 @@
+{
+  "label": "m-gpu-v4l2m2m",
+  "mpv": "mpv v0.40.0",
+  "vo": "gpu",
+  "hwdec": "v4l2m2m",
+  "rotate": "0",
+  "seconds": 30.4,
+  "exit_code": -15,
+  "files": [
+    "media/land-12M.mp4"
+  ],
+  "hwdec_by_file": {
+    "land-12M.mp4": "v4l2m2m"
+  },
+  "frame_drops_total": 561,
+  "decoder_drops_total": 0,
+  "mistimed_total": 0,
+  "cpu_system_avg": 7.5,
+  "cpu_system_max": 14.0,
+  "cpu_mpv_avg": 25.4,
+  "temp_max": 56.9,
+  "rss_first_mb": 135.5,
+  "rss_last_mb": 136.9,
+  "throttled": [
+    "0x0"
+  ]
+}

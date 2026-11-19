@@ -371,16 +371,26 @@ Dependencies: `pydantic` (shared manifest model from `signora_common`), `Pillow`
 
 ```
 mpv --idle=yes --no-terminal --really-quiet --input-ipc-server=/run/signora/mpv.sock
-    --vo=gpu --gpu-context=drm --drm-connector=HDMI-A-1 [--drm-mode=<WxH@R>]
-    --hwdec=auto-safe
+    <profiles/<board>.conf> --drm-connector=HDMI-A-1 [--drm-mode=<WxH@R>]
     --fullscreen --osd-level=0 --no-osc --no-input-default-bindings --input-vo-keyboard=no
     --cursor-autohide=always --keep-open=no --loop-playlist=inf --prefetch-playlist=yes
-    --image-display-duration=inf --video-rotate=<rotation>
+    --image-display-duration=inf --background=color
     --audio-device=auto --volume=100
     --config=no --load-scripts=no --ytdl=no
 ```
 
-The spike (§11) settles `--vo` (`gpu` vs `drm` vs `gpu-next`) and `--hwdec` per board (Pi 4: `v4l2m2m-copy` for H.264; Pi 5: software H.264). They live in a per-board profile file `profiles/<board>.conf` inside the release, so they can change without code changes. Option names are checked against the mpv version in the image during the spike. Older mpv builds differ in `background-color` handling and the `loadfile` argument order.
+The video output and decoder options live in a per-board profile file, `profiles/<board>.conf`, inside the release, so they can change without code changes. The Pi 4 profile comes from the hardware spike (#13, mpv 0.40.0 on Raspberry Pi OS trixie): zero-copy H.264 decode, with the decoded frame scanned out on the **primary** plane and mpv's drawing surface on the overlay plane above it:
+
+```
+--vo=gpu --gpu-context=drm --hwdec=v4l2m2m --gpu-hwdec-interop=drmprime-overlay
+--drm-draw-plane=overlay --drm-drmprime-video-plane=primary
+```
+
+Every other combination failed on the Pi 4. Frames copied back to the GPU (`v4l2m2m-copy`, the earlier default) drop 4–14 frames per second. `gpu-next` with zero-copy leaks one file descriptor per frame and stops drawing after about 1,000 frames. The default overlay plane assignment is rejected by the vc4 driver on every commit (EINVAL), so the screen stays black. `--vo=drm` and software decoding cost 40–75 % CPU and still drop frames. The Pi 5 profile follows from #29.
+
+The device never rotates media (D26). In the zero-copy path the GPU never touches the video, and neither the display planes (0°/180° only) nor the ISP can turn it 90°, so rotated screens get pre-rotated renditions from the server.
+
+mpv 0.40 notes: `--background` defaults to `tiles`, a checkerboard behind transparent images, so `--background=color` is required for `background-color` to show. `loadfile <url> <flags> <index> <options>` takes the index before the options (mpv ≥ 0.38).
 
 ### 7.3 Manifest → mpv
 
@@ -393,7 +403,9 @@ Each item becomes one `loadfile <path> append-play -1 <per-file-options>` call.
 | `stretch` | `keepaspect=no` |
 | `native` | `keepaspect=yes,video-unscaled=downscale-big` |
 
-Always added: `background-color=<item.background>`, and for images `image-display-duration=<durationSeconds>`. Videos keep the global `inf`, which mpv ignores for video, so they play to end. Rotation is global (`video-rotate`) and comes from `display.rotation`. Resolution comes from `--drm-mode` (restart mpv on change).
+Always added: `background-color=<item.background>`, and for images `image-display-duration=<durationSeconds>`. Videos keep the global `inf`, which mpv ignores for video, so they play to end. The files are already rotated for the screen (D26); the renderer applies no rotation. Resolution comes from `--drm-mode` (restart mpv on change).
+
+mpv accepts any per-file option string in `loadfile` and reports a bad option only when the file starts (it logs the error and plays the file without it). The controller builds the options from this table only, so a typo is a code bug caught by tests, not something to handle at runtime.
 
 **Activation (D12):** on `activate`, the controller validates the manifest and verifies that each referenced file exists. It runs `playlist-clear` (which keeps the current entry playing), then appends the new entries. When the current entry ends, mpv continues into the new list. The first `start-file` of a new-manifest entry sends `activated` to the agent. If the current entry is the pairing or idle screen, the controller uses `loadfile … replace` immediately.
 
@@ -403,7 +415,7 @@ Always added: `background-color=<item.background>`, and for images `image-displa
 
 ### 7.4 Screens
 
-Pillow renders PNGs at the output size in logical orientation (portrait size when rotation is 90 or 270) into `screens/`. They play as images with `image-display-duration=inf`. Each PNG is re-rendered only when its content changes.
+Pillow renders PNGs at the output size, laid out in logical orientation (portrait when rotation is 90 or 270) and then rotated by `display.rotation` (D26), into `screens/`. They play as images with `image-display-duration=inf`. Each PNG is re-rendered only when its content changes.
 
 | Screen | Content |
 | --- | --- |
@@ -471,7 +483,7 @@ Run before M4 locks the renderer. Each board loops a test playlist 24/7 for 7 da
 | # | Test | Pass criteria |
 | --- | --- | --- |
 | S1 | H.264 1080p30 landscape, 20 Mbit/s max | No dropped frames over 1 h (`mpv` `frame-drop-count`); Pi 5 CPU < 60 %, temp < 75 °C with the specified cooling |
-| S2 | H.264 1080×1920 portrait on a rotated screen (`video-rotate=90`) | Decodes on Pi 4 (hardware or software fallback) with < 1 % drops |
+| S2 | H.264 1080×1920 portrait on a rotated screen | Decodes on Pi 4 (hardware or software fallback) with < 1 % drops. Pi 4 outcome: the device cannot rotate 1080p30 smoothly, so the server pre-rotates (D26) |
 | S3 | Image ↔ video transitions, all four fits, background colors | No flash of console or desktop; transition gap < 200 ms |
 | S4 | 4K TV forced to 1080p60 via `video=` | Correct mode, no overscan surprises |
 | S5 | Kill mpv / the controller / SIGSTOP the controller | Picture back within 10 s, every time (100 runs) |
@@ -480,6 +492,8 @@ Run before M4 locks the renderer. Each board loops a test playlist 24/7 for 7 da
 | S8 | Compare `--vo=gpu`, `--vo=drm`, `--vo=gpu-next`, and GStreamer `kmssink` as the control | Pick the simplest option that passes S1–S7 on both boards |
 
 Outputs: the chosen `--vo`/`--hwdec` per board in `profiles/*.conf`, the decoding limits measured, and an update to `product-spec.md` §23.
+
+**Pi 4 results (#13):** the kit and the full results are in `player/spike/README.md`. S1, S5, S6 and S8 pass with the profile in §7.2. S3 passes by eye (no flash, fits and colours right) but not its 200 ms gap: mpv's events put image → video switches at up to 350 ms, while the previous frame stays on screen; S2 led to D26; S4 moves to the Pi 5 spike (#29); S7 was skipped and is covered by a soak of the real renderer (#31).
 
 ## 12. Deferred on the device (YAGNI)
 

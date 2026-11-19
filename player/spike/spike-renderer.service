@@ -1,0 +1,27 @@
+# Stand-in for signora-renderer.service (player-spec.md §5) for recovery test S5.
+# Same restart and watchdog settings; recovery.py serve plays the controller's part.
+[Unit]
+Description=Spike renderer stand-in (#13)
+StartLimitIntervalSec=0
+Conflicts=getty@tty1.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=spike
+Group=spike
+SupplementaryGroups=video render audio
+WorkingDirectory=/home/spike/spike
+RuntimeDirectory=spike
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 recovery.py serve --profile profiles/pi4.conf --file media/land-12M-10s.mp4
+Restart=always
+RestartSec=1
+WatchdogSec=5
+TimeoutStopSec=5
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=journal
