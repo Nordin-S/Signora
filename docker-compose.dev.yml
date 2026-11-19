@@ -48,9 +48,12 @@ services:
       timeout: 3s
       retries: 30
 
-  # One-shot, idempotent: bucket CORS so the browser on the Vite origin can PUT to
-  # presigned URLs (docs/infrastructure.md §6).
+  # Bucket CORS, so the browser can PUT to presigned URLs from the Vite dev server and from the e2e
+  # `vite preview` (docs/infrastructure.md §6). Idempotent. A one-shot, so it sits in a profile:
+  # `up --wait` fails when a container exits while it is still waiting, even with code 0
+  # (docker/compose#10728). Run it with `docker compose run --rm -T s3-init`.
   s3-init:
+    profiles: [init]
     image: amazon/aws-cli:2.40.3@sha256:33a16c53ea442e918b58df67301ad76a8fb57082c39f7e78753b898c3f3e87c2
     environment:
       AWS_ACCESS_KEY_ID: *s3-access-key
@@ -59,13 +62,14 @@ services:
       AWS_ENDPOINT_URL: http://s3:3900
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      AWS_PAGER: ""
     command:
       - s3api
       - put-bucket-cors
       - --bucket
       - *s3-bucket
       - --cors-configuration
-      - '{"CORSRules":[{"AllowedOrigins":["${WEB_ORIGIN:-http://localhost:5173}"],"AllowedMethods":["PUT"],"AllowedHeaders":["content-type"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3600}]}'
+      - '{"CORSRules":[{"AllowedOrigins":["${WEB_ORIGIN:-http://localhost:5173}","http://localhost:4173"],"AllowedMethods":["PUT"],"AllowedHeaders":["content-type"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3600}]}'
     restart: "no"
     depends_on:
       s3: { condition: service_healthy }

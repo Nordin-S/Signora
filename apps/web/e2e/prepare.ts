@@ -17,6 +17,8 @@ function run(command: string, args: string[]) {
 // (project signora-dev) is reused rather than recreated.
 const compose = ['compose', '--project-directory', devStackRoot, '-f', join(devStackRoot, 'docker-compose.dev.yml')]
 run('docker', [...compose, 'up', '-d', '--wait'])
+// s3-init is a one-shot in the `init` profile (docker-compose.dev.yml): idempotent, so run it every time.
+run('docker', [...compose, 'run', '--rm', '-T', 's3-init'])
 run('docker', [
   ...compose, 'exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1',
   '-c', `DROP DATABASE IF EXISTS ${database} WITH (FORCE)`,
