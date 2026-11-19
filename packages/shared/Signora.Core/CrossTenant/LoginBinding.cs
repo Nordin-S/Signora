@@ -24,7 +24,8 @@ public sealed record LoginResult(AppUser? User, Membership? Membership, bool Bou
 
 /// <summary>
 /// Binds an OIDC login to a user (database-schema.md §2.1): by (issuer, subject); else an unbound
-/// user with the same verified email is bound; otherwise the login is denied. Runs before the
+/// user with the same verified email is bound, or one a concurrent first login has just bound to
+/// this same (issuer, subject) is logged in; otherwise the login is denied. Runs before the
 /// request has a tenant, and finds the membership across organizations, hence CrossTenant. Only
 /// an accepted login changes the user. A binding is left to the caller's save; a bound user's
 /// last login is written at once. The caller runs both in one transaction with its audit entry.

@@ -36,21 +36,29 @@ public sealed class LoginBindingTests(PostgresFixture postgres)
         Assert.Null(result.Denial);
         Assert.Equal(tenant.User.Id, result.User?.Id);
         Assert.False(result.Bound);
+        // Logged in like any bound user: last_login_at written, the binding untouched.
+        await using var check = postgres.CreateContext();
+        var user = await check.Users.SingleAsync(u => u.Id == tenant.User.Id, Ct);
+        Assert.NotNull(user.LastLoginAt);
+        Assert.Equal((Issuer, subject), (user.OidcIssuer, user.OidcSubject));
     }
 
-    [Fact]
-    public async Task A_user_bound_to_another_subject_is_still_denied()
+    [Theory]
+    [InlineData(Issuer, "someone-else")]               // same IdP, another person
+    [InlineData("https://other-idp.example.com/", null)] // another IdP, same subject string
+    public async Task A_user_bound_to_another_identity_is_still_denied(string boundIssuer, string? boundSubject)
     {
         var tenant = await postgres.TenantAsync();
+        var subject = "subject-" + Guid.CreateVersion7();
         await using (var other = postgres.CreateContext())
         {
             await other.Users.Where(u => u.Id == tenant.User.Id).ExecuteUpdateAsync(
-                s => s.SetProperty(u => u.OidcIssuer, Issuer).SetProperty(u => u.OidcSubject, "someone-else"), Ct);
+                s => s.SetProperty(u => u.OidcIssuer, boundIssuer).SetProperty(u => u.OidcSubject, boundSubject ?? subject), Ct);
         }
 
         await using var db = postgres.CreateContext();
         var result = await new LoginBinding(db, TimeProvider.System).BindAsync(
-            new OidcIdentity(Issuer, "subject-" + Guid.CreateVersion7(), tenant.User.Email, EmailVerified: true, DisplayName: null), Ct);
+            new OidcIdentity(Issuer, subject, tenant.User.Email, EmailVerified: true, DisplayName: null), Ct);
 
         Assert.Equal(LoginDenial.UnknownUser, result.Denial);
     }
