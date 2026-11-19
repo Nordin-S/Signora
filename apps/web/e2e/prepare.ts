@@ -4,14 +4,18 @@
  */
 import { execFileSync } from 'node:child_process'
 
-import { connectionString, database, repositoryRoot } from './environment.ts'
+import { join } from 'node:path'
+
+import { connectionString, database, devStackRoot, repositoryRoot } from './environment.ts'
 
 function run(command: string, args: string[]) {
   console.log(`$ ${command} ${args.join(' ')}`)
   execFileSync(command, args, { cwd: repositoryRoot, stdio: 'inherit' })
 }
 
-const compose = ['compose', '-f', 'docker-compose.dev.yml']
+// The main checkout's compose files, even from a worktree: the same paths, so the shared stack
+// (project signora-dev) is reused rather than recreated.
+const compose = ['compose', '--project-directory', devStackRoot, '-f', join(devStackRoot, 'docker-compose.dev.yml')]
 run('docker', [...compose, 'up', '-d', '--wait'])
 run('docker', [
   ...compose, 'exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1',
