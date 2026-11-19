@@ -1,0 +1,4 @@
+[
+  {"file": "media/portrait-12M-10s.mp4", "fit": "contain", "background": "#000000"},
+  {"file": "media/portrait.jpg", "fit": "contain", "background": "#000000", "seconds": 5}
+]

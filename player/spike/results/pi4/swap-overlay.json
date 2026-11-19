@@ -1,0 +1,29 @@
+{
+  "label": "swap-overlay",
+  "mpv": "mpv v0.40.0",
+  "vo": "gpu",
+  "hwdec": "v4l2m2m",
+  "rotate": "0",
+  "seconds": 90.8,
+  "exit_code": -15,
+  "files": [
+    "media/land-12M.mp4"
+  ],
+  "hwdec_by_file": {
+    "land-12M.mp4": "v4l2m2m"
+  },
+  "frame_drops_total": 0,
+  "decoder_drops_total": 0,
+  "mistimed_total": 0,
+  "cpu_system_avg": 5.1,
+  "cpu_system_max": 11.2,
+  "cpu_mpv_avg": 17.0,
+  "temp_max": 59.4,
+  "rss_first_mb": 124.6,
+  "rss_last_mb": 141.6,
+  "fds_first": 45,
+  "fds_last": 45,
+  "throttled": [
+    "0x0"
+  ]
+}

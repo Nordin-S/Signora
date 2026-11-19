@@ -21,7 +21,7 @@ Guidance for Claude Code when working in this repository.
 | Shared .NET core | DbContext, entities, domain services | `packages/shared/Signora.Core/` |
 | API contract | Generated OpenAPI, committed | `packages/contracts/openapi.json` |
 | Player agent | Python 3.13 (bundled), SQLite (WAL), systemd | `player/agent/` |
-| Player renderer | Python controller driving mpv on KMS/DRM (pending hardware spike) | `player/renderer/` |
+| Player renderer | Python controller driving mpv on KMS/DRM with a per-board profile (Pi 4 confirmed by the spike, #13; Pi 5 pending, #29) | `player/renderer/` |
 | Media storage | S3 API: Cloudflare R2 default; Garage in dev and for full self-hosting (D25) | `infrastructure/dev/` |
 | Ingress | Cloudflare Tunnel (`cloudflared`) | `infrastructure/cloudflare/` |
 | Auth | OIDC (e.g. Authentik), optional Cloudflare Access on the dashboard | — |
@@ -163,7 +163,7 @@ This is an MVP. Build only what Phase 1 (spec section 18) and the acceptance cri
 
 ## Open decisions
 
-Check spec section 23 before relying on any of these: renderer choice (mpv vs GStreamer, pending a one-week Pi 4/Pi 5 spike), 4K in MVP (default no), groups in MVP (default no), image provisioning (one generic signed image), proof-of-play retention (13 months), self-hosted media (S3 API; Garage, not MinIO, per D25).
+Check spec section 23 before relying on any of these: renderer choice (mpv, confirmed on the Pi 4; Pi 5 pending, #29; rotation happens on the server, D26), 4K in MVP (default no), groups in MVP (default no), image provisioning (one generic signed image), proof-of-play retention (13 months), self-hosted media (S3 API; Garage, not MinIO, per D25).
 
 ## Frontend
 

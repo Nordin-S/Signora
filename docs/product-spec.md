@@ -1347,7 +1347,7 @@ This proves the entire product architecture before investing in advanced feature
 
 | Question | Why it matters | Proposed default |
 | --- | --- | --- |
-| Renderer: mpv / GStreamer or Chromium? | The video decode path differs between Pi 4 and Pi 5 | mpv; confirm after a one-week playback spike on both boards |
+| Renderer: mpv / GStreamer or Chromium? | The video decode path differs between Pi 4 and Pi 5 | mpv. Confirmed on the Pi 4 by the playback spike (#13) with a zero-copy profile (player-spec §7.2); GStreamer `kmssink` also passed as the control. Pi 5 pending (#29). Rotation happens on the server (blueprint D26) |
 | 4K content in the MVP? | Needs HEVC renditions and Pi 5 hardware | No; 1080p only |
 | Device groups in the MVP? | Group targeting needs assignment precedence rules (9.4) | No; explicit device selection, groups in Phase 2 |
 | Who builds and flashes SD images? | Decides provisioning tooling | One generic signed image with no per-device secrets |

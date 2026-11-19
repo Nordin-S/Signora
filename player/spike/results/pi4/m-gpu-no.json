@@ -1,0 +1,27 @@
+{
+  "label": "m-gpu-no",
+  "mpv": "mpv v0.40.0",
+  "vo": "gpu",
+  "hwdec": "no",
+  "rotate": "0",
+  "seconds": 30.2,
+  "exit_code": -15,
+  "files": [
+    "media/land-12M.mp4"
+  ],
+  "hwdec_by_file": {
+    "land-12M.mp4": "no"
+  },
+  "frame_drops_total": 299,
+  "decoder_drops_total": 0,
+  "mistimed_total": 0,
+  "cpu_system_avg": 42.5,
+  "cpu_system_max": 45.9,
+  "cpu_mpv_avg": 166.2,
+  "temp_max": 71.1,
+  "rss_first_mb": 197.5,
+  "rss_last_mb": 203.1,
+  "throttled": [
+    "0x0"
+  ]
+}

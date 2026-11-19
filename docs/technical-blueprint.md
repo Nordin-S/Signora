@@ -60,7 +60,7 @@ Processes: `api`, `worker`, `postgres`, `cloudflared` on the server; `signora-ag
 | Frontend tests | Vitest + Testing Library; Playwright end-to-end with phone (360×780, touch) and desktop (1280×800) projects | Both projects run in CI |
 | Admin auth | OIDC authorization code + PKCE, server-side cookie session | Any OIDC provider; Authentik is the reference |
 | Player | Python 3.13 (bundled CPython), httpx, cryptography, pydantic, psutil, Pillow | Bundled interpreter decouples the player from the OS Python |
-| Playback | mpv on KMS/DRM, controlled over its JSON IPC | Confirmed or replaced by the hardware spike |
+| Playback | mpv on KMS/DRM, controlled over its JSON IPC, with a per-board profile | Confirmed on the Pi 4 by the hardware spike (#13, player-spec.md §7.2); Pi 5 pending (#29) |
 | Device OS | Raspberry Pi OS Lite 64-bit (current Debian-based release at image build time) | Read-only overlay root, separate data partition |
 
 ## 4. Decision log
@@ -94,6 +94,7 @@ Decisions made in this blueprint. Items marked **Δ** change or refine `product-
 | D23 Δ | The dashboard is mobile-first and fully usable on phone and desktop, with phone-primary and desktop-primary tasks defined in `product-spec.md` §15.7. Playwright runs every end-to-end test at both sizes. | Installers claim and check screens standing next to the TV. Retrofitting responsiveness costs far more than starting with it. |
 | D24 Δ | The pairing screen shows a QR code for `https://app.example.com/devices/claim#code=<code>`. The server builds it and returns it as `claimUrl`. The code travels in the URL **fragment**, which never reaches servers, proxies or logs. The SPA keeps it in `sessionStorage` across the login redirect. | A scan-to-claim flow on a phone, with no typing. It exposes nothing new, because the code is already on screen. |
 | D25 Δ | The local S3 store is **Garage** (single-node mode, region `auto`). For fully self-hosted media, Garage is the documented example instead of MinIO; any S3-compatible store still works (infrastructure.md §6.1). | MinIO stopped publishing community images in October 2025 and archived its community repository in 2026. Spec §4 and §23 named MinIO and now name Garage. |
+| D26 Δ | **The server pre-rotates** content for rotated screens: rotated renditions of video and images, chosen for `device.rotation` when the manifest is resolved. The device never rotates. Details in #30. | The Pi 4 can only rotate video 90° on the GPU, which drops frames at 1080p30 (spike #13, S2); its display planes do 0°/180° only and its ISP only flips. Normalizing on the server is principle 6 anyway. A rotation change now needs new files, which refines D7. |
 
 ## 5. Repository layout (as it will be created)
 

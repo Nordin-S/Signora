@@ -1,0 +1,27 @@
+{
+  "label": "m-drm-v4l2m2m",
+  "mpv": "mpv v0.40.0",
+  "vo": "drm",
+  "hwdec": "v4l2m2m",
+  "rotate": "0",
+  "seconds": 30.9,
+  "exit_code": -15,
+  "files": [
+    "media/land-12M.mp4"
+  ],
+  "hwdec_by_file": {
+    "land-12M.mp4": "v4l2m2m"
+  },
+  "frame_drops_total": 33,
+  "decoder_drops_total": 0,
+  "mistimed_total": 0,
+  "cpu_system_avg": 73.2,
+  "cpu_system_max": 77.7,
+  "cpu_mpv_avg": 291.3,
+  "temp_max": 70.1,
+  "rss_first_mb": 93.3,
+  "rss_last_mb": 94.8,
+  "throttled": [
+    "0x0"
+  ]
+}
