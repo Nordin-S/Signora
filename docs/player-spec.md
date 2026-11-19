@@ -437,7 +437,7 @@ The screens never show a terminal, a stack trace or a dialog.
 
 ## 8. Agent ↔ renderer IPC
 
-Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660, group `signora`). Messages carry `type` and are at most 64 KB.
+Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660, group `signora`). Messages carry `type` and are at most 64 KiB per line, newline included. The models and the framing live in `signora_common.ipc`.
 
 | Direction | `type` | Fields |
 | --- | --- | --- |
@@ -453,6 +453,14 @@ Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660,
 | A → R | `show_idle` | `deviceName`, `rotation` |
 | A → R | `show_black` | — |
 | A → R | `ack` | `eventIds` (persisted proof-of-play events; renderer drops them from its queue) |
+
+Field rules:
+- Names are camelCase. Checksums and manifest hashes use the API form `sha256:<64 lowercase hex>`; IDs are UUID strings; times are ISO 8601 with a zone (UTC, `Z`).
+- `status`: `manifestHash` and `itemId` are `null` when nothing from a manifest is playing. `display.width`, `height` and `refreshHz` are `null` while `connected` is false.
+- `play_ended` carries the event's fields flat, named exactly as in api-spec.md §8.6 (so its ID field is `id`, the `eventId` of the matching `play_started`). The agent uploads it unchanged.
+- `item_error.detail` and `play_ended.errorCode` may be `null`. `show_idle.rotation` is 0, 90, 180 or 270.
+- `show_pairing.network` is `{kind, address, ssid}`: `kind` is `ethernet`, `wifi` or `none`, `address` the interface's IPv4 address or `null`, `ssid` the Wi-Fi network or `null`. The renderer turns it into the network line of §7.4. `dashboardHint` is the dashboard host (`app.example.com`).
+- Agent and renderer ship in one release, so each side rejects unknown `type`s, unknown fields and out-of-range values instead of ignoring them, and drops the message.
 
 The renderer keeps unacknowledged `play_ended` events in memory, up to 10,000, and resends them on reconnect. The agent deduplicates by `eventId`.
 
