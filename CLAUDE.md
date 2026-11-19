@@ -176,11 +176,35 @@ Check spec section 23 before relying on any of these: renderer choice (mpv, conf
 Work is tracked on GitHub: milestones **M0–M7** (from `docs/technical-blueprint.md` §7), labels `area:api|web|player|infra|docs`, and the **Signora** project board (Todo → In progress → In review → Done).
 
 - **The docs own the design, the issues own the state of the work.** Issues link to doc sections instead of copying them. If an issue reveals a design change, update the doc in the same PR.
-- **Picking work:** take a Todo issue in the current milestone with no open blockers (check its "Depends on" list and blocked-by links). Assign it to yourself and move it to In progress **before** starting. Never work an issue that is assigned to someone else or already In progress. This is how parallel agents avoid duplicate work.
+- **Picking work:** take a Todo issue in the current milestone with no open blockers (check its "Depends on" list and blocked-by links). Assign it to yourself and move it to In progress **before** starting. Never work an issue that is assigned to someone else or already In progress. With parallel agents, the coordinator claims issues for them (see **Parallel agents**).
 - **Reading an issue:** `gh issue view <n>`, then read the doc sections it links.
 - **Branches:** from `dev`, named `feature/<issue>-<short-name>`, `fix/<issue>-<short-name>` or `docs/<short-name>`. Use one issue per branch and one branch per agent; use a git worktree when agents run in parallel on one machine.
 - **PRs:** target `dev` and include `Closes #<issue>`. Move the issue to In review when the PR opens. After merging, close the issue and move it to Done by hand: `Closes #` only auto-closes on merges into the default branch (`main`), not `dev`.
 - **New work found mid-task:** open a new issue (with milestone and labels) instead of widening the current PR.
+
+## Parallel agents
+
+From M1, work can run as a team: one **coordinator** (the session the user talks to) and at most **3 implementer agents**, each started with the Agent tool and `isolation: "worktree"`.
+
+**Coordinator**
+- Picks issues with no open blockers that touch different areas (split along contract seams: device API, agent, renderer, web pages). Two issues that both change the database schema or the same doc section never run at the same time.
+- Claims each issue for its agent (assignee + In progress) before spawning it. The prompt names the issue and its branch, and says to follow this section.
+- Owns everything shared or outward-facing: questions to the user, design decisions, the Raspberry Pi (one physical device; hardware tests need the user's eyes), `/code-review`, merging, closing issues and moving them to Done.
+- Merges one PR at a time. After each merge, open branches rebase onto `dev` before their final checks.
+
+**Implementer agent**
+- Works only on its issue, in its own worktree and branch. It never edits another agent's branch, merges, closes issues or changes `main`.
+- First step in a new worktree: `cp "$(git worktree list --porcelain | head -1 | cut -d' ' -f2-)/.env" .env` (the first entry is the main checkout). The dev stack is shared (compose project `signora-dev`, one PostgreSQL), and without `.env` compose would rebind PostgreSQL to the default port and recreate it under the other agents.
+- Never starts long-running servers (`npm run dev`, `dotnet run`): their ports are shared. Database tests use Testcontainers and can run in parallel.
+- Runs end-to-end tests only under the lock, because they share ports 5180/4173 and the `signora_e2e` database, and Playwright would reuse another worktree's server: `flock /tmp/signora-e2e.lock npm run e2e`.
+- When the issue needs a design decision the docs don't settle, stops and reports to the coordinator instead of guessing. New work found on the way becomes a new issue, as usual.
+- Finishes with the local checks from **Commands**, pushes, opens the PR into `dev`, moves its issue to In review, and reports: what changed, the checks run with their results, doc changes and new issues.
+
+**Shared files after a rebase.** Regenerate, never hand-merge:
+- `packages/contracts/openapi.json`: `dotnet build`; then `apps/web/src/api/schema.d.ts`: `npm run api:types`.
+- Lock files: `dotnet restore` (`packages.lock.json`) and `npm install` (`package-lock.json`).
+- EF migrations: only one open PR may add a migration. If `dev` gained a migration first, `dotnet ef migrations remove` yours, rebase, and add it again, so the model snapshot stays linear.
+- Append-only registries (`CrossTenantEndpoints.cs`, endpoint `Map…` chains, the navigation list): keep both sides of a conflict.
 
 ## Git
 
