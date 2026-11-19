@@ -48,15 +48,22 @@ public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
                 return Denied(LoginDenial.EmailNotVerified);
             }
 
-            // A user bound to another subject never rebinds.
+            // A user bound to another subject never rebinds. One bound to this subject was bound by
+            // a concurrent first login (another tab) that committed after the lookup above missed:
+            // this is then an ordinary login of a bound user, not an unknown one.
             var email = identity.Email.Trim().ToLowerInvariant();
 #pragma warning disable CA1862 // ToLower() translates to lower(email) = @p, which uses app_user_email_key.
-            user = await db.Users.SingleOrDefaultAsync(u => u.Email.ToLower() == email && u.OidcIssuer == null, ct);
+            user = await db.Users.SingleOrDefaultAsync(
+                u => u.Email.ToLower() == email
+                    && (u.OidcIssuer == null || (u.OidcIssuer == identity.Issuer && u.OidcSubject == identity.Subject)),
+                ct);
 #pragma warning restore CA1862
             if (user is null)
             {
                 return Denied(LoginDenial.UnknownUser);
             }
+
+            bind = user.OidcIssuer is null;
         }
 
         if (user.DisabledAt is not null)
