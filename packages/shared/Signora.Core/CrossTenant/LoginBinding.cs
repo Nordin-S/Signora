@@ -24,7 +24,8 @@ public sealed record LoginResult(AppUser? User, Membership? Membership, bool Bou
 
 /// <summary>
 /// Binds an OIDC login to a user (database-schema.md §2.1): by (issuer, subject); else an unbound
-/// user with the same verified email is bound; otherwise the login is denied. Runs before the
+/// user with the same verified email is bound, or one a concurrent first login has just bound to
+/// this same (issuer, subject) is logged in; otherwise the login is denied. Runs before the
 /// request has a tenant, and finds the membership across organizations, hence CrossTenant. Only
 /// an accepted login changes the user. A binding is left to the caller's save; a bound user's
 /// last login is written at once. The caller runs both in one transaction with its audit entry.
@@ -48,15 +49,22 @@ public sealed class LoginBinding(SignoraDbContext db, TimeProvider time)
                 return Denied(LoginDenial.EmailNotVerified);
             }
 
-            // A user bound to another subject never rebinds.
+            // A user bound to another subject never rebinds. One bound to this subject was bound by
+            // a concurrent first login (another tab) that committed after the lookup above missed:
+            // this is then an ordinary login of a bound user, not an unknown one.
             var email = identity.Email.Trim().ToLowerInvariant();
 #pragma warning disable CA1862 // ToLower() translates to lower(email) = @p, which uses app_user_email_key.
-            user = await db.Users.SingleOrDefaultAsync(u => u.Email.ToLower() == email && u.OidcIssuer == null, ct);
+            user = await db.Users.SingleOrDefaultAsync(
+                u => u.Email.ToLower() == email
+                    && (u.OidcIssuer == null || (u.OidcIssuer == identity.Issuer && u.OidcSubject == identity.Subject)),
+                ct);
 #pragma warning restore CA1862
             if (user is null)
             {
                 return Denied(LoginDenial.UnknownUser);
             }
+
+            bind = user.OidcIssuer is null;
         }
 
         if (user.DisabledAt is not null)
