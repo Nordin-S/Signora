@@ -363,7 +363,7 @@ docker compose ps                 # all healthy, migrate exited 0
 | --- | --- | --- | --- |
 | `postgres` | `postgres:18.7` | `127.0.0.1:${POSTGRES_PORT:-5432}` | Same init script as production (§3): `signora_owner` and `signora_app`, with dev passwords from `infrastructure/dev/secrets/`. The superuser is `postgres`/`postgres`. |
 | `s3` | `dxflrs/garage:v2.5.0` | `http://localhost:9000` | `--single-node --default-bucket` creates the layout, the access key and bucket `signora-media` on first start. Config: `infrastructure/dev/garage.toml` |
-| `s3-init` | `amazon/aws-cli:2.40.3` | — | One-shot in the `init` profile, run with `docker compose run --rm -T s3-init`. It sets the §6 bucket CORS (`PUT` from `WEB_ORIGIN`, default `http://localhost:5173`, and from the e2e origin `http://localhost:4173`) and exits 0. Idempotent. It stays out of `up --wait`, which fails when a container exits while it waits, even with code 0. |
+| `s3-init` | `amazon/aws-cli:2.40.3` | — | One-shot in the `init` profile, run with `docker compose run --rm -T s3-init`. It sets the §6 bucket CORS (`PUT` from `WEB_ORIGIN`, default `http://localhost:5173`, and from the e2e origin `http://localhost:5180`) and exits 0. Idempotent. It stays out of `up --wait`, which fails when a container exits while it waits, even with code 0. |
 | `oidc` | `ghcr.io/navikt/mock-oauth2-server:6.1.5` | `http://localhost:8090` | Issuer `http://localhost:8090/default`. It accepts any client. |
 
 `docker compose -f docker-compose.dev.yml up -d --wait` returns once everything is healthy; then `docker compose -f docker-compose.dev.yml run --rm -T s3-init` sets the bucket CORS, without which browser uploads fail (`npm run e2e` runs both). A stack created before s3-init moved to its profile keeps an exited `signora-dev-s3-init-1`; `docker rm signora-dev-s3-init-1` removes it. `down -v` resets all dev data, and the init script runs again on the next `up`. Migrations are not applied automatically in dev: run `dotnet ef database update` as `signora_owner` (CLAUDE.md → Commands).
@@ -372,7 +372,7 @@ docker compose ps                 # all healthy, migrate exited 0
 | --- | --- | --- |
 | API | `dotnet watch --project apps/api/Signora.Api` | `ASPNETCORE_ENVIRONMENT=Development`: both host bindings accept `localhost`, the device API is served at `http://localhost:5080/device/v1`, health at `http://localhost:8081/health/live` |
 | Worker | `dotnet watch --project apps/worker/Signora.Worker` | Needs local `ffmpeg` and `vips` |
-| End-to-end | `npm run e2e` in `apps/web` | Recreates the `signora_e2e` database, then Playwright starts the API on :5180 and the SPA build (`vite preview`) on :4173 and runs the `phone` and `desktop` projects (`apps/web/e2e/`). CI runs the same. |
+| End-to-end | `npm run e2e` in `apps/web` | Recreates the `signora_e2e` database, then Playwright builds the SPA and starts the API on :5180, which serves the build like in production (D2) with its security headers and CSP, and runs the `phone` and `desktop` projects (`apps/web/e2e/`). CI runs the same. |
 | Web | `npm run dev` in `apps/web` | Vite proxies `/api`, `/auth` and `/healthz` to the API (`SIGNORA_API_URL`, default `http://localhost:5080`) |
 | Player | `uv run signora-agent --data-dir ./.player-data` and `uv run signora-renderer --windowed` | Dev mode: `allow_insecure_http`, mpv `--vo=gpu` in a window, data dir outside `/var/lib` |
 

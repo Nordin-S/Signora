@@ -1,8 +1,8 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 
 import { navItems } from '../src/app/navigation.ts'
 import { owner } from './environment.ts'
-import { expectNoHorizontalScroll, horizontalOverflow, signInAtIdp } from './support.ts'
+import { expectNoHorizontalScroll, horizontalOverflow, signInAtIdp, test } from './support.ts'
 
 async function signIn(page: Page, path = '/') {
   await page.goto(path)
@@ -62,6 +62,18 @@ test('an unknown account is told it has no access', async ({ page }) => {
   await expect(page).toHaveURL('/no-access')
   await expect(page.getByRole('heading', { level: 1, name: 'No access' })).toBeVisible()
   await expectNoHorizontalScroll(page)
+})
+
+test('the SPA is served with security headers and a strict script policy', async ({ page }) => {
+  // index.html for a client-side route, from the API; the SPA then sends the browser to the IdP.
+  const headers = (await page.goto('/devices'))!.headers()
+
+  expect(headers['content-type']).toContain('text/html')
+  expect(headers['x-content-type-options']).toBe('nosniff')
+  expect(headers['x-frame-options']).toBe('DENY')
+  expect(headers['referrer-policy']).toBe('no-referrer')
+  expect(headers['content-security-policy']).toContain("script-src 'self';")
+  expect(headers['content-security-policy']).toContain("frame-ancestors 'none'")
 })
 
 test('the horizontal scroll check catches an element wider than the viewport', async ({ page }) => {

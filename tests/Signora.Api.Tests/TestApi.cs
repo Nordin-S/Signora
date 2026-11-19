@@ -33,6 +33,7 @@ internal static class TestApi
     /// /api/v1 behaviour that is not about authentication. Implies <paramref name="testAuth"/>.
     /// </param>
     /// <param name="configure">Runs before the API is added: settings and service overrides.</param>
+    /// <param name="webRoot">The SPA build to serve; none by default, as under <c>dotnet run</c>.</param>
     public static async Task<WebApplication> StartAsync(
         Action<WebApplication>? map = null,
         string environment = "Production",
@@ -40,9 +41,10 @@ internal static class TestApi
         string? connectionString = null,
         bool testAuth = false,
         bool signedIn = false,
-        Action<WebApplicationBuilder>? configure = null)
+        Action<WebApplicationBuilder>? configure = null,
+        string? webRoot = null)
     {
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment });
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment, WebRootPath = webRoot });
         builder.WebHost.UseTestServer();
         builder.Configuration["ConnectionStrings:Signora"] = connectionString ?? UnreachableDatabase;
         if (configureHosts)

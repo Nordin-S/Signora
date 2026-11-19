@@ -9,6 +9,8 @@ Two APIs live in one ASP.NET Core process, separated by hostname, route prefix a
 
 Each route group is bound with `RequireHost(...)`. A management route requested on the device host (or the reverse) returns `404`. Host names come from `Signora:Hosts:App` and `Signora:Hosts:Device`, which are required outside Development. In Development both groups also accept `localhost`. Cloudflare WAF rules enforce the same split at the edge (infrastructure.md §5.4).
 
+The app host also serves the built SPA (D2) from the web root (`wwwroot` in the image): static files, and `index.html` for any other path without a file extension. Unknown paths under `/api`, `/device`, `/auth` and `/health` stay `404`, and the device host never serves the SPA. Without a web root (`dotnet run` beside `npm run dev`) nothing is served.
+
 The behaviour of device endpoints (when to call what, retries, state transitions) lives in [sync-protocol.md](sync-protocol.md). This document defines the shapes.
 
 ## 1. Contract workflow
@@ -33,7 +35,7 @@ The behaviour of device endpoints (when to call what, retries, state transitions
 | Caching | API responses (`/api/v1`, `/device/v1`) send `Cache-Control: private, no-cache`. SPA hashed assets get `public, max-age=31536000, immutable`; `index.html` gets `no-cache`. |
 | Client IP | Taken from `CF-Connecting-IP`. Trusted because only `cloudflared` can reach the API. |
 | Request size | 1 MB max on all JSON endpoints, 10 MB on `/device/v1/logs` |
-| Security headers | Every response: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`. HTML responses add `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: <storage origin>; media-src 'self' blob: <storage origin>; connect-src 'self' <storage origin>; frame-ancestors 'none'; base-uri 'none'; form-action 'self' <IdP origin>` (the storage origin serves presigned previews and takes uploads). Scripts stay strict; styles allow inline because Radix (shadcn/ui) inserts `<style>` elements at runtime, for example to lock scrolling behind a sheet. HSTS is set at Cloudflare (infrastructure.md §5.2). Threat WEB-3 (security.md). |
+| Security headers | Every response: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`. HTML responses add `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: <storage origin>; media-src 'self' blob: <storage origin>; connect-src 'self' <storage origin>; frame-ancestors 'none'; base-uri 'none'; form-action 'self' <IdP origin>` (the storage origin serves presigned previews and takes uploads). The storage origin is that of `Storage:ServiceUrl`, with the bucket as a subdomain when `Storage:ForcePathStyle` is `false`, and is left out while storage is not configured; the IdP origin is that of `Oidc:Authority` (logout's form POST redirects there). The headers are added as the response starts, so error responses carry them too. The Vite dev server (`npm run dev`) serves its own `index.html` without the CSP, because its HMR client needs inline scripts; the end-to-end tests run the build under it. Scripts stay strict; styles allow inline because Radix (shadcn/ui) inserts `<style>` elements at runtime, for example to lock scrolling behind a sheet. HSTS is set at Cloudflare (infrastructure.md §5.2). Threat WEB-3 (security.md). |
 
 ## 3. Management API authentication
 

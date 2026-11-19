@@ -48,6 +48,7 @@ internal static class ApiSetup
         // Resolve now so a missing host name fails at startup, not on the first request.
         var hosts = app.Services.GetRequiredService<ApiHosts>();
 
+        app.UseSecurityHeaders();
         app.UseExceptionHandler(new ExceptionHandlerOptions
         {
             // Malformed bodies and oversized requests keep their 400/413; everything else is a 500.
@@ -82,6 +83,7 @@ internal static class ApiSetup
         });
 
         app.MapGet("/healthz", () => "ok").RequireHost(hosts.App).ExcludeFromDescription();
+        app.UseSpaFiles(hosts);
 
         // api-spec.md §2: API responses are never cached by shared caches, nor reused unvalidated.
         app.Use((context, next) =>
@@ -105,6 +107,7 @@ internal static class ApiSetup
         app.MapAppApi()
             .MapMeEndpoints()
             .MapOrganizationEndpoints();
+        app.MapSpaFallback(hosts);
 
         return app;
     }
