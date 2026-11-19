@@ -7,8 +7,8 @@ Guidance for Claude Code when working in this repository.
 **Signora** is a self-hosted / privately hosted digital signage platform: a central web app manages ads, playlists and deployments, and Raspberry Pi players pull that content and play it on TVs, offline-first.
 
 - The source of truth for requirements is `docs/product-spec.md`. It still uses the earlier working name **ScreenPilot**; read "ScreenPilot" as "Signora" everywhere (ScreenPilot Cloud = Signora Cloud, ScreenPilot Player = Signora Player, `screenpilot-agent.service` = `signora-agent.service`, `/var/lib/screenpilot` = `/var/lib/signora`).
-- Status: **pre-implementation**. The spec and the technical blueprint v1.0 exist; no code yet. Next documents: security threat model, then epics/stories.
-- **Technical blueprint**: start at `docs/technical-blueprint.md` (scope, decision log D1–D24, milestones M0–M7). Concrete design lives in `docs/database-schema.md`, `docs/api-spec.md`, `docs/sync-protocol.md`, `docs/player-spec.md` and `docs/infrastructure.md`. Implement against these. Decisions marked Δ in the log refine `product-spec.md` and take precedence over it.
+- Status: **M0 done** (foundations, CI, auth, tenant harness, Pi 4 spike). M1 (pair a Pi) is next; its issues are created per milestone from the blueprint.
+- **Technical blueprint**: start at `docs/technical-blueprint.md` (scope, decision log D1–D26, milestones M0–M7). Concrete design lives in `docs/database-schema.md`, `docs/api-spec.md`, `docs/sync-protocol.md`, `docs/player-spec.md` and `docs/infrastructure.md`; the threat model in `docs/security.md`. Implement against these. Decisions marked Δ in the log refine `product-spec.md` and take precedence over it.
 - When the docs and the code disagree, flag it rather than silently picking one. When a decision changes, update the affected doc in the same change.
 
 ## Components
@@ -113,6 +113,7 @@ npx playwright install chromium            # once, and after a Playwright upgrad
 - Only Cloudflare Tunnel exposes the app. Do not publish backend or database ports to the host; PostgreSQL stays on internal Docker networks.
 - Cloudflare Access protects the dashboard only, never with interactive login on the device API.
 - Audit-log security-sensitive and administrative operations.
+- `docs/security.md` is the threat model. An issue that touches a trust boundary cites the threat IDs it covers and tests them (§7 there). A new endpoint group, a new kind of device-supplied data or a change to an accepted risk updates it in the same PR.
 
 **API**
 - Management API: `/api/v1/…` (session auth). Device API: `/device/v1/…` (device-token auth). Never mix auth schemes or share route groups.

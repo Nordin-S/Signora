@@ -33,6 +33,7 @@ The behaviour of device endpoints (when to call what, retries, state transitions
 | Caching | API responses (`/api/v1`, `/device/v1`) send `Cache-Control: private, no-cache`. SPA hashed assets get `public, max-age=31536000, immutable`; `index.html` gets `no-cache`. |
 | Client IP | Taken from `CF-Connecting-IP`. Trusted because only `cloudflared` can reach the API. |
 | Request size | 1 MB max on all JSON endpoints, 10 MB on `/device/v1/logs` |
+| Security headers | Every response: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`. HTML responses add `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: <storage origin>; media-src 'self' blob: <storage origin>; connect-src 'self' <storage origin>; frame-ancestors 'none'; base-uri 'none'; form-action 'self' <IdP origin>` (the storage origin serves presigned previews and takes uploads). HSTS is set at Cloudflare (infrastructure.md §5.2). Threat WEB-3 (security.md). |
 
 ## 3. Management API authentication
 
@@ -420,6 +421,8 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 
 `auth.login`, `auth.login_denied`, `organization.updated`, `member.added|updated|removed`, `device.created|updated|bulk_updated|claimed|revoked`, `device.command_issued`, `device.pairing_rejected` (rate limit hit), `media.uploaded|deleted|reprocessed`, `advertisement.created|updated|deleted`, `playlist.created|updated|deleted`, `campaign.created|updated|deleted`, `deployment.published|redeployed`, `release.created|published`. Device-originated: `device.token_denied` (revoked key attempted), `device.update_rolled_back`.
 
+The unauthenticated rejections are recorded at most once per window, so an attacker cannot flood the append-only log: `device.pairing_rejected` once per client IP per hour, `device.token_denied` once per credential per hour (security.md PAIR-12, TOK-8). Further hits in the window go to the application log only.
+
 `details` records changed field names with old and new values for settings. It never records secrets, tokens, pairing codes or presigned URLs.
 
 Writing entries (`AuditTrail` in `Signora.Core`):
@@ -433,7 +436,8 @@ ASP.NET Core rate limiting middleware, with partitions by the key shown. A Cloud
 
 | Endpoint | Key | Limit |
 | --- | --- | --- |
-| `POST /device/v1/pairing` | client IP | 10 / hour (burst 3) |
+| `POST /device/v1/pairing` | client IP | 60 / hour (burst 20): a site powers on many screens behind one NAT, and each unclaimed screen asks for a new code every 15 min |
+| `POST /device/v1/pairing` | public key | 6 / hour |
 | `POST /device/v1/token/challenge`, `/token` | client IP | 60 / min |
 | `POST /device/v1/token` | key fingerprint | 20 / min |
 | Other `/device/v1/*` | device ID | 120 / min |
@@ -470,6 +474,9 @@ All device payloads are versioned with the `/device/v1` prefix. Every request se
 // 201
 { "pairingId": "0193...", "code": "7KQ3M9XD", "displayCode": "7KQ3-M9XD", "expiresAt": "...", "pollIntervalSeconds": 5,
   "claimUrl": "https://app.example.com/devices/claim#code=7KQ3M9XD" }   // QR target (D24); fragment never reaches servers
+// 200 (same body)            an open pairing for this key exists: it is returned unchanged
+// 400 validation_failed       publicKey is not a valid Ed25519 point, or deviceInfo breaks the limits below
+// 403 device_revoked          key's credential is revoked: a revoked key never pairs again
 // 409 device_has_credential   key already bound: call /token instead
 // 429 rate_limited
 
@@ -488,6 +495,12 @@ All device payloads are versioned with the `/device/v1` prefix. Every request se
 ```
 
 Signed message (UTF-8): `"signora-device-token-v1\n" + challengeId + "\n" + nonce + "\n" + keyFingerprint`, where `nonce` is the base64url string exactly as received.
+
+**Input rules** (security.md PAIR-9, TOK-3):
+- `publicKey` must decode to 32 bytes that form a valid Ed25519 point of full order. The all-zero key and other low-order points are rejected.
+- Signatures are verified strictly (RFC 8032: canonical `S`, canonical point encodings) through a vetted library such as libsodium. Never a hand-written verifier.
+- `deviceInfo` takes only the fields shown: `model`, `playerVersion` and `hostname` up to 100 characters, `serial` up to 64, `macs` up to 8 entries in `aa:bb:cc:dd:ee:ff` form. Unknown fields are dropped. Strings with control characters are rejected. The stored JSON is at most 4 KB.
+- Device-supplied text (here and in check-in `inventory`) is untrusted. The dashboard renders it as text, never as HTML.
 
 The pairing-state responses (`409`, `410`) are only returned after the signature verifies against the public key on the pairing row. Nobody can probe pairing state without the private key.
 
@@ -521,7 +534,7 @@ The pairing-state responses (`409`, `410`) are only returned after the signature
   "commandResults": [ { "commandId": "0193...", "status": "succeeded", "result": { "logId": "0193..." } } ]
 }
 
-// "inventory" when present:
+// "inventory" when present (strings up to 200 characters, `modes` and `network` up to 64 and 8 entries, unknown fields dropped, at most 16 KB):
 { "model": "...", "serial": "...", "os": "Debian GNU/Linux 13 (trixie)", "kernel": "6.12.x",
   "rendererVersion": "1.0.0", "mpvVersion": "0.40.0",
   "network": [ { "name": "eth0", "mac": "...", "ipv4": ["10.0.0.12"], "wifiSsid": null, "signalDbm": null } ],
@@ -595,7 +608,8 @@ Reports for a manifest that is not the device's open desired manifest are accept
     "status": "completed",                   // completed | interrupted | failed
     "errorCode": null, "clockSynced": true
 } ] }                                        // 1..1000 events
-// 200 { "accepted": 998, "duplicates": 2 }
+// 200 { "accepted": 997, "duplicates": 2, "rejected": 1 }
+// rejected: the event's deploymentId was never assigned to this device (security.md DEV-5). The device drops rejected events.
 ```
 
 ### 8.7 Release and logs
@@ -613,7 +627,10 @@ POST /device/v1/logs?commandId=0193...
 Content-Type: application/gzip           (gzipped JSON lines from journalctl -o json)
 Content-Length: ≤ 10 MiB
 → 201 { "logId": "0193..." }
+→ 404 not_found   commandId is not a delivered, unanswered upload_logs command for this device
 ```
+
+Each `upload_logs` command accepts one upload, so a device cannot fill storage with logs nobody asked for (security.md DEV-4).
 
 ## 9. Health endpoints
 

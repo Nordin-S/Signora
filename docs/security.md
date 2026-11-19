@@ -1,0 +1,212 @@
+# Signora Security Threat Model v1.0
+
+A STRIDE pass over Signora's MVP design (technical-blueprint.md §8). It lists what is worth protecting, who might attack it, and each threat at each trust boundary, with the countermeasure the design already has, a gap, or an accepted risk.
+
+- **Scope:** the MVP as specified in the other docs: pairing and device tokens, the device API, media URLs, player releases, a physically stolen device, the dashboard and management API, and the server and its operations. The pairing and device side gets full depth because M1 builds it; the rest gets one pass each.
+- **How to use it:** each threat has an ID (`PAIR-3`). An issue that implements a countermeasure cites the IDs it covers and turns them into acceptance criteria and tests (§7). Gaps (§5) were fixed in the owning doc in the same change as this document; the milestone column says where the code lands.
+- **Review it** when a trust boundary changes: a new endpoint group, a new kind of device-supplied data, multi-tenant SaaS, push channels, or anything in §6 moving out of "accepted".
+
+## 1. Assets
+
+| Asset | Where | Why it matters |
+| --- | --- | --- |
+| **Control of screen content** | The deployment chain: playlists → manifests → media URLs → device cache | Whoever controls it puts arbitrary images and video on public screens. The most damaging realistic outcome. |
+| **Code execution on devices** | Player releases, the mpv invocation, the agent's file handling | Turns a screen into a foothold in the venue's network. |
+| Device private keys | `/var/lib/signora/identity/device_key.pem`, one per device | Proves a device's identity; lets its holder fetch that device's content and report as it. |
+| Device access tokens | Agent memory; `sha256` in `device_access_token` | 15-minute bearer credential for the device API. |
+| Release signing key | CI secret, release workflow only | Signs the code every device runs. |
+| Dashboard sessions | `__Host-signora` cookie | Act as a user: deploy content, claim and revoke devices. |
+| Tenant data | PostgreSQL, R2 | Media, playlists, device inventory, proof of play, audit log. |
+| Server secrets | `./secrets/` on the host: database passwords, R2 key, OIDC client secret, tunnel token | Each opens a whole plane: the tunnel token alone lets its holder answer device requests (§4.7). |
+| Venue network credentials | Wi-Fi profiles on the device's data partition | Leak with a stolen device. |
+| Proof-of-play integrity | `playback_event` | Billing and reporting depend on it. |
+| Availability of playback | Each device | Screens must keep playing through server outages and attacks on the server. |
+
+## 2. Adversaries
+
+| Adversary | Can | Cannot (by assumption) |
+| --- | --- | --- |
+| Internet attacker | Reach `app.example.com` and `device.example.com` through Cloudflare, from many IPs | Reach the host, the database or port 8081 (no inbound ports, infrastructure.md §2) |
+| Passer-by at a screen | See and photograph the pairing code and QR code; place a sticker over the screen | Open the case unnoticed (assumed for screens in staffed areas) |
+| Thief with the device | Read and modify the SD card, attach a keyboard and HDMI, run the device on another network | — |
+| Malicious or compromised org member | Everything their role allows (api-spec.md §3.1) | Act outside their role or organization |
+| Compromised device | Everything its credential allows on `/device/v1` | Read another device's or organization's data (D20, tenant filter) |
+| Compromised server (API, worker, database or tunnel) | Change any content, any manifest, any release metadata | Sign a release (the server never holds the key) |
+| Malicious media file | Whatever a parser bug in FFmpeg, libvips or mpv allows | — |
+
+## 3. Trust boundaries
+
+```mermaid
+flowchart LR
+  subgraph venue[Venue network]
+    subgraph pi[Raspberry Pi]
+      AG[agent<br/>user signora]
+      RE[renderer + mpv<br/>user signora-renderer]
+      AG <-->|B6 Unix socket| RE
+    end
+  end
+  B[Browser<br/>org member] -->|B1 HTTPS + cookie| CF
+  AG -->|B2 HTTPS + device token| CF
+  CF[Cloudflare edge<br/>TLS, WAF] -->|B3 tunnel| API
+  subgraph host[Server host, no inbound ports]
+    API[api] --> PG[(PostgreSQL)]
+    WK[worker<br/>FFmpeg, libvips] --> PG
+  end
+  B -->|B4 presigned PUT| R2[(R2)]
+  AG -->|B4 presigned GET| R2
+  WK <-->|untrusted media| R2
+  CI[CI release workflow<br/>signing key] -->|B5 signed bundle| R2
+  API --> IDP[OIDC provider]
+```
+
+| # | Boundary | What crosses it | Trust rule |
+| --- | --- | --- | --- |
+| B1 | Browser → API | Cookie-authenticated management calls | Server re-reads role and tenant on every request; antiforgery on unsafe methods |
+| B2 | Device → API | Unauthenticated pairing and token calls; token-authenticated device calls | Everything a device sends is untrusted input, including what a paired device sends |
+| B3 | Cloudflare → API | All public traffic, over the tunnel | The API trusts `CF-Connecting-IP` because only `cloudflared` reaches it |
+| B4 | Clients → object storage | Presigned PUT (uploads) and GET (media, releases) | Short-lived, scoped URLs; devices verify every file's checksum |
+| B5 | CI → devices | Release bundles | Devices trust only the release signature, never the server |
+| B6 | Agent ↔ renderer | Local IPC | The renderer runs with fewer rights than the agent and writes only `screens/` |
+
+## 4. Threats
+
+Status: **Covered** (the design handles it; the reference is the spec to implement and test), **Gap** (changed in this document's PR, see §5), **Accepted** (see §6).
+
+### 4.1 Pairing and claim (M1)
+
+| ID | STRIDE | Threat | Countermeasure | Status |
+| --- | --- | --- | --- | --- |
+| PAIR-1 | S | Guessing an open pairing code to claim a stranger's screen | 40-bit codes, 15-minute expiry, single use; claim needs Admin and is limited to 10/min and 50/day per user; one `404 pairing_code_invalid` for unknown, expired and claimed codes (api-spec.md §4.2, §7) | Covered |
+| PAIR-2 | S | Reading the code off the screen (or photographing it) and claiming it first | Only Admins of the instance can claim. After a claim the screen shows the claimed device name, so the installer sees a wrong claim at once; `device.claimed` is audited; revoke and re-pair undo it | Accepted (R7) |
+| PAIR-3 | S | Typing the code of the neighbouring screen | Same as PAIR-2: the idle screen names the device it was claimed as | Covered |
+| PAIR-4 | T | Pairing with a public key the attacker does not hold (someone else's) | Harmless: tokens need a signature from the private key | Covered |
+| PAIR-5 | E | Getting an attacker-held device claimed into an organization (social engineering) | Needs an Admin to type the attacker's code. A claimed device only receives what is deployed to it | Accepted (R7) |
+| PAIR-6 | D | Flooding `/device/v1/pairing` to fill the table or exhaust codes | Per-IP and WAF rate limits; `PruneAuthArtifacts` deletes unclaimed pairings after 24 h; 2⁴⁰ code space | Covered |
+| PAIR-7 | D | **Legitimate installs hit the pairing limit**: every unclaimed device re-pairs every 15 min, so 10/hour per IP stalled any site with 3 or more unclaimed screens behind one NAT | Pairing is idempotent per key while a pairing is open; limits are 60/hour per IP (burst 20) and 6/hour per key | **Gap G1** |
+| PAIR-8 | S | A **revoked** key starts a new pairing and gets claimed again | `/pairing` refuses a key with a revoked credential (`403 device_revoked`), like `/token` | **Gap G2** |
+| PAIR-9 | T, D | Unauthenticated `deviceInfo` is unbounded and later shown to Admins | Only the documented fields, bounded strings, 4 KB total; rendered as text | **Gap G3** |
+| PAIR-10 | I | The code leaks through the QR flow (URL logs, referrers) | The code is in the URL fragment and in `sessionStorage` only (D24) | Covered |
+| PAIR-11 | S | A sticker with a different QR code over the screen sends the installer to a phishing page | The typed code and the dashboard hostname are on screen too; the claim page is only on `app.example.com` | Accepted (R7) |
+| PAIR-12 | R, D | Rate-limit hits flood the append-only audit log (`device.pairing_rejected`) | Audit a rejection at most once per client IP per hour | **Gap G4** |
+
+### 4.2 Device tokens (M1)
+
+| ID | STRIDE | Threat | Countermeasure | Status |
+| --- | --- | --- | --- | --- |
+| TOK-1 | S | Replaying a signed challenge | Challenges are single use (atomic `consumed_at`), valid 60 s (sync-protocol.md §3.3) | Covered |
+| TOK-2 | S | Using the device key's signature for something else | Domain-separated signed message `signora-device-token-v1\n…` | Covered |
+| TOK-3 | S | Forged or malleable signatures, or a degenerate public key | Strict Ed25519 verification (canonical encodings, low-order keys rejected) through a vetted library; public keys checked at pairing | **Gap G5** |
+| TOK-4 | I | Probing pairing state or key existence without the key | `409`/`410` only after the signature verifies; `401 unknown_key` reveals only that a fingerprint is unknown | Covered |
+| TOK-5 | I | Token theft from logs, disk or the wire | TLS; logs redact tokens (blueprint §6); the agent keeps the token in memory only; the server stores only `sha256(token)` | **Gap G6** (memory only was unstated) |
+| TOK-6 | E | A stolen token used after revocation | Revocation deletes the device's token rows in the same transaction: the next request fails (D4) | Covered |
+| TOK-7 | D | Challenge flooding | 60/min per IP plus WAF; challenges pruned every 15 min | Covered |
+| TOK-8 | R, D | A revoked key hammering `/token` floods the audit log (`device.token_denied`) | Audit at most once per credential per hour | **Gap G4** |
+
+### 4.3 Device API after pairing (M1, M4)
+
+| ID | STRIDE | Threat | Countermeasure | Status |
+| --- | --- | --- | --- | --- |
+| DEV-1 | I | A device reads another device's or tenant's manifests or media | The tenant comes from the token; manifests resolve through the device's own `device_deployment` (`404` otherwise); media URLs only for checksums its manifests reference (D20) | Covered |
+| DEV-2 | E | Device routes reached through the app hostname, or the reverse | `RequireHost` per route group, plus WAF rules as an outer layer (D1, infrastructure.md §5.4) | Covered |
+| DEV-3 | T, I | Check-in inventory (hostname, EDID, SSID) carries markup or huge strings into the dashboard | Bounded fields; rendered as text, never as HTML | **Gap G3** |
+| DEV-4 | D | Log upload abuse: a compromised device uploads 10 MiB repeatedly into R2 | `/logs` accepts one upload per delivered, unanswered `upload_logs` command for that device | **Gap G7** |
+| DEV-5 | T | Proof-of-play events pointing at another device's deployment or another tenant's ads | Events must reference a deployment the device was assigned; others are rejected and counted | **Gap G8** |
+| DEV-6 | T | A device lies about its own plays or health | Device reports are self-asserted by design | Accepted (R5) |
+| DEV-7 | D | Unbounded request bodies | 1 MB JSON limit, 10 MiB logs, batch caps (api-spec.md §2, §8) | Covered |
+
+### 4.4 Media plane (M2, M4)
+
+| ID | STRIDE | Threat | Countermeasure | Status |
+| --- | --- | --- | --- | --- |
+| MEDIA-1 | E, I | A crafted upload exploits FFmpeg or libvips, or uses an FFmpeg playlist demuxer (HLS, concat) to read local files such as `/run/secrets/*` into a rendition, or to fetch internal URLs | Input format and protocol allowlists on every `ffprobe`/`ffmpeg` call, untrusted libvips loaders blocked, worker hardening (infrastructure.md §4.1) | **Gap G9** |
+| MEDIA-2 | I | A presigned URL leaks | 15-minute GET URLs, never stored, never logged with their query (blueprint §6) | Covered |
+| MEDIA-3 | I | A device keeps a media URL after revocation or unassignment | Valid until it expires (≤ 15 min); the content is shown on screens anyway | Accepted (R6) |
+| MEDIA-4 | T | Tampered or truncated file reaches the screen | The device verifies size and SHA-256 before staging; the checksum came from a hash-verified manifest | Covered |
+| MEDIA-5 | E | A manifest value injects mpv options (the per-file option string is comma-separated) or a path (`../`) on the device | The agent and renderer accept only validated values: checksum regex, `fit` enum, `#RRGGBB` colours, numeric durations; file paths come from the checksum, never from the manifest | **Gap G10** |
+| MEDIA-6 | E | An upload is too large or a declared size lies | `complete` checks the object's size; the worker validates duration and pixel count (infrastructure.md §4.1) | Covered |
+
+### 4.5 Player releases (M6)
+
+| ID | STRIDE | Threat | Countermeasure | Status |
+| --- | --- | --- | --- | --- |
+| REL-1 | T, E | A compromised server pushes code | The device installs only bundles signed with a key the server never holds, checked against public keys in the read-only image (sync-protocol.md §12) | Covered |
+| REL-2 | T, E | A signed bundle with `../` or absolute paths, or links, writes outside its release directory | Extract with Python's `tarfile` `filter="data"`, into the release's own temporary directory | **Gap G11** |
+| REL-3 | T | The signing key leaks from CI | Key held only in a protected `release` environment (required reviewer, `main` tags only); workflow actions pinned by SHA (already true in CI) | **Gap G11** |
+| REL-4 | T | A compromised server or platform admin rolls devices back to an old, vulnerable signed release, or withholds updates | The signature covers the version, but devices accept any signed version | Accepted (R3) |
+| REL-5 | T | Compromise of the release key itself | Rotating or revoking a key needs a new image (keys live in the read-only root) | Accepted (R4) |
+| REL-6 | D | A broken release bricks screens | Update guard rolls back unconfirmed releases (D14) | Covered |
+
+### 4.6 Physical device (M1, M5)
+
+| ID | STRIDE | Threat | Countermeasure | Status |
+| --- | --- | --- | --- | --- |
+| PHYS-1 | S, I | A thief reads the private key from the SD card and impersonates the device | Revoke it: immediate (D4). The impersonator gets only that device's content and can only report as that device | Accepted (R1) |
+| PHYS-2 | I | The venue's Wi-Fi password leaks from a stolen device | Stored in NetworkManager keyfiles on the data partition. Recommend a separate, isolated network for screens | Accepted (R1) |
+| PHYS-3 | E | A keyboard on a production device reaches a login prompt (getty on another VT or the serial console) | Production images start no getty anywhere and lock every account (player-spec.md §2.1) | **Gap G12** |
+| PHYS-4 | T | The card is modified (boot config, `api_base_url`, root filesystem) and put back | No secure boot or disk encryption in the MVP | Accepted (R1) |
+| PHYS-5 | I | A revoked device keeps its cache | On `403 device_revoked` the device wipes identity, deployments and cache (D9) | Covered |
+
+### 4.7 Dashboard, management API and operations (M0, M7)
+
+| ID | STRIDE | Threat | Countermeasure | Status |
+| --- | --- | --- | --- | --- |
+| WEB-1 | S | Session theft or fixation | `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Lax`, new session on login (api-spec.md §3) | Covered |
+| WEB-2 | T | CSRF on claim, revoke or deploy | Antiforgery header on every unsafe `/api/v1` method | Covered |
+| WEB-3 | T, I | XSS (which would also read the pairing code in `sessionStorage`) or clickjacking of claim and revoke buttons | React escaping, and security headers: a strict CSP, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy` | **Gap G13** |
+| WEB-4 | E | Privilege retained after demotion | Role re-read every request, cached 60 s | Covered |
+| WEB-5 | E | Cross-tenant access through the management API | Global query filters in one place plus the cross-tenant suite (database-schema.md §3) | Covered |
+| WEB-6 | S | Open redirect through `returnUrl` | Local paths only (api-spec.md §3) | Covered |
+| WEB-7 | S | An unverified IdP email binds to a pre-created user | Only `email_verified` binds (infrastructure.md §7) | Covered |
+| OPS-1 | T, S | The **tunnel token** leaks: its holder can run a connector, receive device traffic and serve manifests and media URLs of its choice | Token in a Docker secret file, not in `.env` or the environment; check the tunnel's connectors and rotate the token after a suspected leak | **Gap G14** |
+| OPS-2 | E | Database reachable from outside | Internal-only Docker network, no published ports (infrastructure.md §2) | Covered |
+| OPS-3 | I | Backups leak | `age`-encrypted, separate bucket, write-only token (infrastructure.md §8) | Covered |
+| OPS-4 | T | A compromised server or Cloudflare account changes screen content | Content is not signed end to end; the server is the authority for content | Accepted (R2) |
+| OPS-5 | R | Audit rows altered or deleted | `signora_app` has `SELECT, INSERT` only on `audit_log` (database-schema.md §1) | Covered |
+
+## 5. Gaps and where they were fixed
+
+Each gap's design change is in the named doc as of this document's PR. The code lands with the milestone shown; the issue that builds that feature cites the threat IDs.
+
+| Gap | Threats | Change | Doc | Lands in |
+| --- | --- | --- | --- | --- |
+| G1 | PAIR-7 | `/pairing` returns the open pairing for the same key instead of creating another; limits 60/hour per IP (burst 20) and 6/hour per key | api-spec.md §7, §8.1; sync-protocol.md §3.2 | M1 |
+| G2 | PAIR-8 | `/pairing` with a revoked key: `403 device_revoked` | api-spec.md §8.1; sync-protocol.md §3.2 | M1 |
+| G3 | PAIR-9, DEV-3 | `deviceInfo` and `inventory`: documented fields only, string length caps, 4 KB and 16 KB totals; device-supplied text is rendered as text only | api-spec.md §8.1, §8.2 | M1 |
+| G4 | PAIR-12, TOK-8 | `device.pairing_rejected` at most once per client IP per hour; `device.token_denied` at most once per credential per hour | api-spec.md §6 | M1 |
+| G5 | TOK-3 | Strict Ed25519 verification through a vetted library; public keys that are not valid, non-low-order points are rejected at pairing (`400`) | api-spec.md §8.1 | M1 |
+| G6 | TOK-5 | The agent keeps access tokens in memory only | sync-protocol.md §3.3 | M1 |
+| G7 | DEV-4 | `/logs` requires a delivered, unanswered `upload_logs` command for the calling device; one upload each | api-spec.md §8.7 | With commands (D17; not yet in a milestone) |
+| G8 | DEV-5 | Playback events must reference a deployment assigned to the device; others are rejected and counted | api-spec.md §8.6 | M4 |
+| G9 | MEDIA-1 | `ffprobe`/`ffmpeg` with `-protocol_whitelist file` and `-format_whitelist` (the allowed upload formats); only the JPEG, PNG and WebP libvips loaders, untrusted ones blocked; CPU and memory limits on the worker, a timeout on each run | infrastructure.md §4.1 | M2 |
+| G10 | MEDIA-5 | Device-side validation of every manifest value used in a path or an mpv option | sync-protocol.md §6.2; player-spec.md §7.3 | M1 (agent paths), M4 (renderer) |
+| G11 | REL-2, REL-3 | Safe tar extraction; signing key only in a protected `release` environment | player-spec.md §9; sync-protocol.md §12 | M6 |
+| G12 | PHYS-3 | Production images: no getty on any VT or serial console, `NAutoVTs=0`, every account locked | player-spec.md §2.1 | M5 |
+| G13 | WEB-3 | Security headers on every response, CSP on the SPA | api-spec.md §2 | M1 (#34) |
+| G14 | OPS-1 | `cloudflared` reads the tunnel token from a Docker secret (`TUNNEL_TOKEN_FILE`) | infrastructure.md §3 | M7 |
+
+## 6. Accepted risks
+
+| # | Risk | Why it is accepted | Revisit when |
+| --- | --- | --- | --- |
+| R1 | **Physical access compromises that device.** The SD card holds the private key and Wi-Fi profiles in the clear, and its boot and root files can be changed. | Raspberry Pi 4 has no TPM; secure boot and disk encryption add provisioning cost the MVP cannot carry. The damage is limited to one device's identity, revocable at once, and to its venue's Wi-Fi (recommend an isolated screen network). | Pi 5 secure boot is evaluated, or devices go into unattended public spaces |
+| R2 | **The server is the authority for content.** A compromised server, database, tunnel or Cloudflare account can change what screens show (not the code they run). | End-to-end content signing would need a second key outside the server for every publish. | Customers need content integrity independent of the operator |
+| R3 | **Release downgrade and freeze.** A compromised server or platform admin can make devices install an older signed release, or withhold updates. | Needs a signed minimum version or TUF-style metadata. Only signed code can run, so the exposure is limited to known-vulnerable old releases. | Before the first release with a security fix |
+| R4 | **Release key compromise needs re-imaging.** Public keys live in the read-only image. | A remote key-revocation path is complex; the key is guarded by a protected CI environment (G11). | Fleet size makes re-imaging impractical |
+| R5 | **Device reports are self-asserted.** A compromised device can forge its own proof of play and health. | No hardware attestation on a Pi. It cannot forge another device's reports (G8). | Proof of play is used for billing |
+| R6 | **Media URLs outlive revocation** by up to 15 minutes. | The media is public screen content. | Confidential content appears on screens |
+| R7 | **Pairing trusts the person at the screen and the Admin.** A passer-by cannot claim a screen, but an Admin can claim the wrong screen or be phished with a sticker. | Single-organization MVP: Admins are trusted insiders, and the claimed name shows on screen right away. | Multi-tenant SaaS (codes then cross organizations) |
+| R8 | **No certificate pinning on devices.** TLS relies on the system CA store and Cloudflare's certificates. | Pinning breaks on Cloudflare certificate rotation. | — |
+| R9 | **One R2 token** (read and write on the media bucket) is shared by the API and the worker. | Scoping per process adds operational cost for little gain at this size. | The worker gets its own host |
+
+## 7. Test obligations
+
+What each milestone's issues must prove, by threat ID. "Test" means an automated test unless it says "on the Pi".
+
+| Milestone | Must prove |
+| --- | --- |
+| M1 | PAIR-1 (one error for unknown, expired and claimed codes; claim rate limit), PAIR-3 (on the Pi: claimed name on screen), PAIR-6/7 (idempotent pairing; limits per IP and per key), PAIR-8, PAIR-9 and DEV-3 (oversized or unknown fields rejected), PAIR-12 and TOK-8 (one audit row per window), TOK-1 (a challenge works once; concurrent use succeeds once), TOK-2, TOK-3 (non-canonical signature and low-order key rejected), TOK-4 (no pairing state without a valid signature), TOK-6 (revoke → next request `401`, next token `403`, device wipes, on the Pi), DEV-1 and DEV-2 (cross-tenant and cross-host cases for every `/device/v1` route), G6, G13 (header test on the SPA and API) |
+| M2 | MEDIA-1 (an HLS playlist and a concat file uploaded as video fail validation without reading local files), MEDIA-6 |
+| M4 | DEV-5, MEDIA-4, MEDIA-5 (a manifest with `,`-bearing colours or traversal checksums is `manifest_invalid`) |
+| M5 | PHYS-3 (on the Pi: keyboard, VT switching and serial give no prompt) |
+| M6 | REL-1 (bad signature, wrong key ID), REL-2 (traversal entries refused), REL-6 |
+| M7 | OPS-1, OPS-2 and §19 "Security", verified from outside the network |

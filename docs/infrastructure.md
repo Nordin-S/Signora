@@ -118,7 +118,8 @@ services:
     restart: unless-stopped
     command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 run
     environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+      TUNNEL_TOKEN_FILE: /run/secrets/cloudflare_tunnel_token   # cloudflared ≥ 2025.4.0
+    secrets: [cloudflare_tunnel_token]
     networks: [egress]
     read_only: true
     security_opt: ["no-new-privileges:true"]
@@ -140,10 +141,11 @@ secrets:
   postgres_app_password:       { file: ./secrets/postgres_app_password }
   storage_secret_key:          { file: ./secrets/storage_secret_key }
   oidc_client_secret:          { file: ./secrets/oidc_client_secret }
+  cloudflare_tunnel_token:     { file: ./secrets/cloudflare_tunnel_token }
 ```
 
 Notes:
-- **Secrets** are files in `./secrets/` (mode `0600`, owned by the deploy user, git-ignored). `Signora.Core` reads every `*File` setting from its file at startup. For example, `Database__PasswordFile` is added to the connection string as `Password`. No secret ever sits in an environment variable. The tunnel token sits in `.env` (`0600`), because `cloudflared` reads it from the environment.
+- **Secrets** are files in `./secrets/` (mode `0600`, owned by the deploy user, git-ignored). `Signora.Core` reads every `*File` setting from its file at startup. For example, `Database__PasswordFile` is added to the connection string as `Password`. No secret ever sits in an environment variable, the tunnel token included: `cloudflared` reads it from its secret file. The tunnel token deserves the same care as the database password: whoever holds it can run a connector for the tunnel and answer device requests (security.md OPS-1). Check the tunnel's connector list after any suspected leak, and rotate the token.
 - **Migrations** run once per deploy in `migrate`, an EF Core migration bundle (`efbundle`) image, as `signora_owner`. `api` and `worker` start only after it exits 0, and they run as `signora_app`, which cannot change the schema.
 - `infrastructure/database/init/01-roles.sh` runs on the first database init only. It creates `signora_owner` and `signora_app` with passwords read from `/run/secrets/*`, creates the `signora` database owned by `signora_owner`, and creates the `hangfire` schema owned by `signora_app`. The worker installs and upgrades Hangfire's tables there at startup (database-schema.md §1). The first migration grants `signora_app` its table privileges.
 - The `migrate` image is the EF Core bundle: `dotnet ef migrations bundle --project packages/shared/Signora.Core`, run as `efbundle --connection "<signora_owner connection string>"`. Its image build arrives with the release pipeline.
@@ -160,6 +162,7 @@ All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z
 
 ### 4.1 Media pipeline (worker job `ProcessMediaAsset`)
 
+0. **Untrusted input** (security.md MEDIA-1). Every `ffprobe` and `ffmpeg` call on an original gets `-protocol_whitelist file -format_whitelist mov` (the MP4/MOV demuxer, the only allowed video container), so playlist formats such as HLS or concat cannot read other files or reach the network. Images are opened only with the JPEG, PNG and WebP loaders, with `VIPS_BLOCK_UNTRUSTED=1` set for the worker. The worker container has CPU and memory limits, and each FFmpeg or libvips run has a timeout (twice the source duration plus 5 minutes for video, 2 minutes for images).
 1. Download the original to `/scratch/<assetId>/`. Probe it: `ffprobe -v error -show_streams -show_format -of json` for video, `vipsheader -a` for images. Store a trimmed `probe`.
 2. Validate: allowed container/codec readable; video duration ≤ `Media:MaxVideoSeconds` (default 1800); image ≤ 100 MP; at least one video stream for `kind=video`. Failures set `status=failed` with a `failure_code`. Validation failures are not retried. I/O or storage errors get 3 retries with backoff.
 3. Checksum the original (streaming SHA-256).
