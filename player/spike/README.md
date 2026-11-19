@@ -43,9 +43,9 @@ mpv drawing on the overlay plane above it.
 
 | Test | Result | Numbers |
 | --- | --- | --- |
-| S1 H.264 1080p30, 20 Mbit/s, 1 h | **Pass** | 0 dropped frames (VO and decoder); system CPU 5.1 % avg, 23.8 % peak; 61.8 °C peak, never throttled; mpv RSS 128 → 172 MB, flat after warm-up; 45 file descriptors throughout |
+| S1 H.264 1080p30, 20 Mbit/s, 1 h | **Pass** | 0 dropped frames (VO and decoder), counted from every counter change (`S1-rerun-20M.json`; the first run, `S1-swap-20M.json`, polled every 5 s and could have missed drops just before a loop reset); system CPU 5.0 % avg, 8.5 % peak; 61.8 °C peak, never throttled; mpv RSS 129 → 172 MB, flat after warm-up; 45 file descriptors throughout |
 | S2 portrait on a rotated screen | **Fails on the device → solved on the server (D26)** | Zero-copy path: video black, image not rotated. GPU path (`pi4-gpu-copy`): rotated but stutters. Display planes support only 0°/180° and reflections; the ISP only flips. Follow-up: #30 |
-| S3 transitions, fits, backgrounds | **Pass** (visual) | No console or desktop flash; all four fits and background colours correct (checked by eye). `end-file` → next first frame: median 244 ms, max 350 ms (image → video, decoder start), so the < 200 ms gap is not shown; the previous frame stays up meanwhile |
+| S3 transitions, fits, backgrounds | **Partial**: visual pass, gap not met | No console or desktop flash; all four fits and background colours correct (checked by eye). The < 200 ms gap is **not met** by mpv's events: `end-file` → next first frame median 244 ms, max 350 ms (image → video, decoder start). The previous frame stays on screen meanwhile; the on-screen gap was not measured (needs a camera) |
 | S4 4K TV forced to 1080p60 | Not run | No 4K screen; moved to #29 |
 | S5 recovery, 100 runs each | **Pass** | mpv killed: 1.15 s avg, 1.32 s max. Controller killed: 2.35 s avg, 2.47 s max. Controller SIGSTOPped (watchdog 5 s): 7.58 s avg, 7.74 s max. All 300 within 10 s |
 | S6 monitor off/on, HDMI unplug/replug | **Pass** | Picture back as soon as the monitor syncs; no mpv or controller restart (`video=HDMI-A-1:…D` keeps the output on) |

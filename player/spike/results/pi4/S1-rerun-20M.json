@@ -1,0 +1,29 @@
+{
+  "label": "S1-rerun-20M",
+  "mpv": "mpv v0.40.0",
+  "vo": "gpu",
+  "hwdec": "v4l2m2m",
+  "rotate": "0",
+  "seconds": 3602.9,
+  "exit_code": -15,
+  "files": [
+    "media/land-20M.mp4"
+  ],
+  "hwdec_by_file": {
+    "land-20M.mp4": "v4l2m2m"
+  },
+  "frame_drops_total": 0,
+  "decoder_drops_total": 0,
+  "mistimed_total": 0,
+  "cpu_system_avg": 5.0,
+  "cpu_system_max": 8.5,
+  "cpu_mpv_avg": 17.0,
+  "temp_max": 61.8,
+  "rss_first_mb": 128.6,
+  "rss_last_mb": 172.4,
+  "fds_first": 45,
+  "fds_last": 45,
+  "throttled": [
+    "0x0"
+  ]
+}

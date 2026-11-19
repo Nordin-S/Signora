@@ -5,7 +5,7 @@ serve: a stand-in for the renderer controller, run by spike-renderer.service (Ty
        WatchdogSec=5, Restart=always, RestartSec=1, like signora-renderer.service). It spawns mpv
        with a board profile, loops one video, respawns mpv at once when it exits, and sends
        WATCHDOG=1 every second only while mpv answers IPC and playback time advances. Each time a
-       frame is on screen after a (re)start (`playback-restart`), it writes the time to PICTURE.
+       new mpv shows its first frame (`playback-restart`), it writes the time to PICTURE.
 drive: kills mpv, kills the controller, or SIGSTOPs the controller, --runs times, and measures the
        time from the kill until PICTURE is newer than it. Pass: every run back within 10 s.
 
@@ -71,6 +71,7 @@ class Mpv:
         self.send(["loadfile", file, "replace"])
         self.playback_time = None
         self.advanced_at = time.monotonic()
+        self.shown = False
 
     def send(self, command):
         self.sock.sendall(json.dumps({"command": command}).encode() + b"\n")
@@ -90,7 +91,10 @@ class Mpv:
         *lines, self.buffer = self.buffer.split(b"\n")
         for line in lines:
             message = json.loads(line)
-            if message.get("event") == "playback-restart":
+            # Only this mpv's first frame counts as "picture back": a later playback-restart is
+            # the loop wrapping, which must not be mistaken for a recovery.
+            if message.get("event") == "playback-restart" and not self.shown:
+                self.shown = True
                 write_atomic(PICTURE, repr(time.time()))
             if message.get("event") == "property-change" and message.get("name") == "playback-time":
                 value = message.get("data")

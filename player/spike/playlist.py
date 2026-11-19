@@ -90,6 +90,8 @@ def main():
     events = []
     replies = {}
     total = len(items) * args.passes
+    # Generous: every item at its length plus 10 s, per pass.
+    deadline = started + args.passes * sum(item.get("seconds", 60) + 10 for item in items)
     restarts = 0
     try:
         for raw in reader:
@@ -113,9 +115,18 @@ def main():
                 restarts += 1
                 if restarts > total:
                     break
+            if time.monotonic() > deadline:
+                print("deadline reached before the playlist finished", flush=True)
+                break
     finally:
-        send("quit")
-        mpv.wait(10)
+        try:
+            send("quit")
+        except OSError:
+            pass  # mpv is already gone; its log and the events below say why
+        try:
+            mpv.wait(10)
+        except subprocess.TimeoutExpired:
+            mpv.kill()
 
     # Gap: end-file of one entry → the next playback-restart (first frame of the next entry).
     transitions = []

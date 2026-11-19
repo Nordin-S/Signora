@@ -388,7 +388,7 @@ The video output and decoder options live in a per-board profile file, `profiles
 
 Every other combination failed on the Pi 4. Frames copied back to the GPU (`v4l2m2m-copy`, the earlier default) drop 4–14 frames per second. `gpu-next` with zero-copy leaks one file descriptor per frame and stops drawing after about 1,000 frames. The default overlay plane assignment is rejected by the vc4 driver on every commit (EINVAL), so the screen stays black. `--vo=drm` and software decoding cost 40–75 % CPU and still drop frames. The Pi 5 profile follows from #29.
 
-The device never rotates content (D26). In the zero-copy path the GPU never touches the video, and neither the display planes (0°/180° only) nor the ISP can turn it 90°, so rotated screens get pre-rotated renditions from the server.
+The device never rotates media (D26). In the zero-copy path the GPU never touches the video, and neither the display planes (0°/180° only) nor the ISP can turn it 90°, so rotated screens get pre-rotated renditions from the server.
 
 mpv 0.40 notes: `--background` defaults to `tiles`, a checkerboard behind transparent images, so `--background=color` is required for `background-color` to show. `loadfile <url> <flags> <index> <options>` takes the index before the options (mpv ≥ 0.38).
 
@@ -493,7 +493,7 @@ Run before M4 locks the renderer. Each board loops a test playlist 24/7 for 7 da
 
 Outputs: the chosen `--vo`/`--hwdec` per board in `profiles/*.conf`, the decoding limits measured, and an update to `product-spec.md` §23.
 
-**Pi 4 results (#13):** the kit and the full results are in `player/spike/README.md`. S1, S3 (visual), S5, S6 and S8 pass with the profile in §7.2; S2 led to D26; S4 moves to the Pi 5 spike (#29); S7 was skipped and is covered by a soak of the real renderer (#31).
+**Pi 4 results (#13):** the kit and the full results are in `player/spike/README.md`. S1, S5, S6 and S8 pass with the profile in §7.2. S3 passes by eye (no flash, fits and colours right) but not its 200 ms gap: mpv's events put image → video switches at up to 350 ms, while the previous frame stays on screen; S2 led to D26; S4 moves to the Pi 5 spike (#29); S7 was skipped and is covered by a soak of the real renderer (#31).
 
 ## 12. Deferred on the device (YAGNI)
 

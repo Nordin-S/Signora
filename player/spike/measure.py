@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Hardware-spike measurement run (player-spec.md §11). Python stdlib only, runs on the Pi.
 
-Starts mpv with the renderer's invocation (player-spec.md §7.2), loops the given files, and every
---interval seconds (default 2) samples mpv's counters over JSON IPC plus system CPU, mpv CPU and RSS, SoC
+Starts mpv with the renderer's invocation (player-spec.md §7.2) and loops the given files. Drop
+counters are observed over JSON IPC (every change, summed across mpv's per-file resets); every
+--interval seconds (default 2) it also samples system CPU, mpv CPU, RSS and file descriptors, SoC
 temperature and the throttle flags. Writes <out>.csv (samples) and <out>.json (summary).
 
   measure.py --label S1-gpu --vo gpu --hwdec v4l2m2m-copy --seconds 3600 media/land-12M.mp4
@@ -19,6 +20,13 @@ import time
 
 SOCKET = "/tmp/spike-mpv.sock"
 CLOCK_TICKS = os.sysconf("SC_CLK_TCK")
+# Observed rather than polled: mpv resets these at every file start (each loop pass too), and a
+# poll every few seconds would miss drops just before a reset.
+COUNTERS = {
+    "frame-drop-count": "frame_drops",
+    "decoder-frame-drop-count": "decoder_drops",
+    "mistimed-frame-count": "mistimed",
+}
 
 
 class Ipc:
@@ -36,6 +44,10 @@ class Ipc:
         self.sock.settimeout(5)
         self.buffer = b""
         self.next_id = 0
+        self.totals = dict.fromkeys(COUNTERS.values(), 0)
+        self.last = dict.fromkeys(COUNTERS.values(), 0)
+        for number, name in enumerate(COUNTERS, 1):
+            self.command("observe_property", number, name)
 
     def command(self, *args):
         self.next_id += 1
@@ -43,11 +55,29 @@ class Ipc:
         self.sock.sendall(json.dumps(request).encode() + b"\n")
         while True:
             while b"\n" not in self.buffer:
-                self.buffer += self.sock.recv(65536)
+                chunk = self.sock.recv(65536)
+                if not chunk:
+                    raise ConnectionError("mpv closed the IPC connection")
+                self.buffer += chunk
             line, self.buffer = self.buffer.split(b"\n", 1)
             message = json.loads(line)
-            if message.get("request_id") == self.next_id:
+            if message.get("event") == "property-change":
+                self._count(message)
+            elif message.get("request_id") == self.next_id:
                 return message.get("data") if message.get("error") == "success" else None
+
+    def _count(self, message):
+        key = COUNTERS.get(message.get("name"))
+        if key is None:
+            return
+        value = message.get("data")
+        # A reset shows as the property going away (between files) or dropping to a lower value.
+        if value is None or value < self.last[key]:
+            self.totals[key] += self.last[key]
+        self.last[key] = value or 0
+
+    def total(self, key: str) -> int:
+        return self.totals[key] + self.last[key]
 
     def get(self, name: str):
         return self.command("get_property", name)
@@ -109,52 +139,49 @@ def main():
 
     rows = []
     started = time.monotonic()
+    version = ipc.get("mpv-version")
     total0, idle0 = cpu_times()
     ticks0, _ = process_stats(mpv.pid)
+    sampled_at = time.monotonic()
     seen = {}
-    # mpv resets its counters at every file start (each loop pass too): add up across resets.
-    totals = {"frame_drops": 0, "decoder_drops": 0, "mistimed": 0}
-    last = dict.fromkeys(totals, 0)
     try:
         while time.monotonic() - started < args.seconds and mpv.poll() is None:
             time.sleep(args.interval)
-            if mpv.poll() is not None:
-                break
-            total, idle = cpu_times()
-            ticks, rss_kb = process_stats(mpv.pid)
-            elapsed_ticks = total - total0
-            row = {
-                "t": round(time.monotonic() - started, 1),
-                "file": os.path.basename(ipc.get("path") or ""),
-                "frame_drops": ipc.get("frame-drop-count"),
-                "decoder_drops": ipc.get("decoder-frame-drop-count"),
-                "mistimed": ipc.get("mistimed-frame-count"),
-                "vf_fps": ipc.get("estimated-vf-fps"),
-                "hwdec": ipc.get("hwdec-current"),
-                "codec": ipc.get("video-codec"),
-                "cpu_system_pct": round(100 * (1 - (idle - idle0) / elapsed_ticks), 1),
-                # Percent of one core, like top.
-                "cpu_mpv_pct": round(100 * (ticks - ticks0) / CLOCK_TICKS / args.interval, 1),
-                "rss_mb": round(rss_kb / 1024, 1),
-                # A leak here ends playback at the descriptor limit (1024 by default).
-                "fds": len(os.listdir(f"/proc/{mpv.pid}/fd")),
-                "temp_c": temperature(),
-                "throttled": vcgencmd("get_throttled").split("=")[1],
-            }
-            total0, idle0, ticks0 = total, idle, ticks
-            for key in totals:
-                value = row[key] or 0
-                if value < last[key]:
-                    totals[key] += last[key]
-                last[key] = value
-                row[key + "_total"] = totals[key] + value
+            try:
+                total, idle = cpu_times()
+                ticks, rss_kb = process_stats(mpv.pid)
+                fds = len(os.listdir(f"/proc/{mpv.pid}/fd"))
+                now = time.monotonic()
+                row = {
+                    "t": round(now - started, 1),
+                    "file": os.path.basename(ipc.get("path") or ""),
+                    "frame_drops": ipc.get("frame-drop-count"),
+                    "decoder_drops": ipc.get("decoder-frame-drop-count"),
+                    "mistimed": ipc.get("mistimed-frame-count"),
+                    "vf_fps": ipc.get("estimated-vf-fps"),
+                    "hwdec": ipc.get("hwdec-current"),
+                    "codec": ipc.get("video-codec"),
+                    "cpu_system_pct": round(100 * (1 - (idle - idle0) / (total - total0)), 1),
+                    # Percent of one core, like top, over the real time since the last sample.
+                    "cpu_mpv_pct": round(100 * (ticks - ticks0) / CLOCK_TICKS / (now - sampled_at), 1),
+                    "rss_mb": round(rss_kb / 1024, 1),
+                    # A leak here ends playback at the descriptor limit (1024 by default).
+                    "fds": fds,
+                    "temp_c": temperature(),
+                    "throttled": vcgencmd("get_throttled").split("=")[1],
+                }
+            except (FileNotFoundError, ProcessLookupError, ConnectionError, TimeoutError):
+                break  # mpv went away mid-sample: keep what was measured
+            total0, idle0, ticks0, sampled_at = total, idle, ticks, now
+            for key in COUNTERS.values():
+                row[key + "_total"] = ipc.total(key)
             rows.append(row)
             if row["file"]:
                 seen[row["file"]] = row["hwdec"]
             print(json.dumps(row), flush=True)
     finally:
-        version = ipc.get("mpv-version")
-        mpv.terminate()
+        if mpv.poll() is None:
+            mpv.terminate()
         mpv.wait(10)
 
     with open(base + ".csv", "w", newline="") as f:
