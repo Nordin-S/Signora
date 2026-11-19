@@ -65,8 +65,7 @@ Rules:
 - **Single use:** the claim sets `claimed_at` and the code stops matching. Other open pairings for that fingerprint are deleted.
 - **Rate limits:** see api-spec.md §7. If pairing returns `429`, the screen shows the last code until it expires, then "Pairing temporarily unavailable, retrying" with the retry time.
 - **Already bound:** `/pairing` with a key that already has an active credential returns `409 device_has_credential`, and the agent goes straight to `/token`. This covers an agent that lost `device.json` but kept its key.
-- **Idempotent:** while a key has an open pairing, `/pairing` returns that pairing (`200`) instead of creating another. An agent that restarts keeps its code on screen.
-- **Revoked keys:** `/pairing` with a key whose credential is revoked returns `403 device_revoked`, and the agent wipes as in §3.4. A revoked key is never bound again (security.md PAIR-8).
+- **Revoked keys** are never bound again (security.md PAIR-8). `/pairing` does not reveal revocation (it is unauthenticated): it creates a pairing as usual, but a claim of that pairing returns `404 pairing_code_invalid`, and the agent's next signed `/token` poll gets `403 device_revoked` and wipes as in §3.4.
 
 ### 3.3 Access tokens
 

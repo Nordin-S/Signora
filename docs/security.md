@@ -82,8 +82,8 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | PAIR-4 | T | Pairing with a public key the attacker does not hold (someone else's) | Harmless: tokens need a signature from the private key | Covered |
 | PAIR-5 | E | Getting an attacker-held device claimed into an organization (social engineering) | Needs an Admin to type the attacker's code. A claimed device only receives what is deployed to it | Accepted (R7) |
 | PAIR-6 | D | Flooding `/device/v1/pairing` to fill the table or exhaust codes | Per-IP and WAF rate limits; `PruneAuthArtifacts` deletes unclaimed pairings after 24 h; 2⁴⁰ code space | Covered |
-| PAIR-7 | D | **Legitimate installs hit the pairing limit**: every unclaimed device re-pairs every 15 min, so 10/hour per IP stalled any site with 3 or more unclaimed screens behind one NAT | Pairing is idempotent per key while a pairing is open; limits are 60/hour per IP (burst 20) and 6/hour per key | **Gap G1** |
-| PAIR-8 | S | A **revoked** key starts a new pairing and gets claimed again | `/pairing` refuses a key with a revoked credential (`403 device_revoked`), like `/token` | **Gap G2** |
+| PAIR-7 | D | **Legitimate installs hit the device limits.** An unclaimed screen asks for a code every 15 min and polls challenge + token every 5 s, so the old 10/hour pairing and 60/min token limits per IP stalled any site with 3 or more unclaimed screens behind one NAT | App and WAF limits sized for 25 unclaimed screens per IP: pairing 120/hour (burst 30), challenge + token 900/min, WAF 100 requests per 10 s | **Gap G1** |
+| PAIR-8 | S | A **revoked** key starts a new pairing and gets claimed again | A claim of a pairing whose key has a revoked credential fails with the usual `404 pairing_code_invalid`; the device learns it is revoked from its own signed `/token` poll. `/pairing` itself stays silent, so it reveals nothing | **Gap G2** |
 | PAIR-9 | T, D | Unauthenticated `deviceInfo` is unbounded and later shown to Admins | Only the documented fields, bounded strings, 4 KB total; rendered as text | **Gap G3** |
 | PAIR-10 | I | The code leaks through the QR flow (URL logs, referrers) | The code is in the URL fragment and in `sessionStorage` only (D24) | Covered |
 | PAIR-11 | S | A sticker with a different QR code over the screen sends the installer to a phishing page | The typed code and the dashboard hostname are on screen too; the claim page is only on `app.example.com` | Accepted (R7) |
@@ -96,7 +96,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | TOK-1 | S | Replaying a signed challenge | Challenges are single use (atomic `consumed_at`), valid 60 s (sync-protocol.md §3.3) | Covered |
 | TOK-2 | S | Using the device key's signature for something else | Domain-separated signed message `signora-device-token-v1\n…` | Covered |
 | TOK-3 | S | Forged or malleable signatures, or a degenerate public key | Strict Ed25519 verification (canonical encodings, low-order keys rejected) through a vetted library; public keys checked at pairing | **Gap G5** |
-| TOK-4 | I | Probing pairing state or key existence without the key | `409`/`410` only after the signature verifies; `401 unknown_key` reveals only that a fingerprint is unknown | Covered |
+| TOK-4 | I | Probing pairing state or key existence without the key | `409`/`410`/`403` only after the signature verifies; `401 unknown_key` reveals only that a fingerprint is unknown. `/pairing` answers `409 device_has_credential` for a bound key, which needs the public key: the API never returns public keys, so only the device and the database hold them | Covered |
 | TOK-5 | I | Token theft from logs, disk or the wire | TLS; logs redact tokens (blueprint §6); the agent keeps the token in memory only; the server stores only `sha256(token)` | **Gap G6** (memory only was unstated) |
 | TOK-6 | E | A stolen token used after revocation | Revocation deletes the device's token rows in the same transaction: the next request fails (D4) | Covered |
 | TOK-7 | D | Challenge flooding | 60/min per IP plus WAF; challenges pruned every 15 min | Covered |
@@ -109,8 +109,8 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | DEV-1 | I | A device reads another device's or tenant's manifests or media | The tenant comes from the token; manifests resolve through the device's own `device_deployment` (`404` otherwise); media URLs only for checksums its manifests reference (D20) | Covered |
 | DEV-2 | E | Device routes reached through the app hostname, or the reverse | `RequireHost` per route group, plus WAF rules as an outer layer (D1, infrastructure.md §5.4) | Covered |
 | DEV-3 | T, I | Check-in inventory (hostname, EDID, SSID) carries markup or huge strings into the dashboard | Bounded fields; rendered as text, never as HTML | **Gap G3** |
-| DEV-4 | D | Log upload abuse: a compromised device uploads 10 MiB repeatedly into R2 | `/logs` accepts one upload per delivered, unanswered `upload_logs` command for that device | **Gap G7** |
-| DEV-5 | T | Proof-of-play events pointing at another device's deployment or another tenant's ads | Events must reference a deployment the device was assigned; others are rejected and counted | **Gap G8** |
+| DEV-4 | D | Log upload abuse: a compromised device uploads 10 MiB repeatedly into R2 | `/logs` takes one upload per `upload_logs` command delivered to that device (unique `command_id`); a retry gets the existing `logId` | **Gap G7** |
+| DEV-5 | T | Proof-of-play events pointing at another device's deployment, or at ads the device was never given | An event's deployment must have been assigned to the device, and its item, ad and checksum must be one item of that deployment; others are rejected and counted | **Gap G8** |
 | DEV-6 | T | A device lies about its own plays or health | Device reports are self-asserted by design | Accepted (R5) |
 | DEV-7 | D | Unbounded request bodies | 1 MB JSON limit, 10 MiB logs, batch caps (api-spec.md §2, §8) | Covered |
 
@@ -169,15 +169,15 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 
 | Gap | Threats | Change | Doc | Lands in |
 | --- | --- | --- | --- | --- |
-| G1 | PAIR-7 | `/pairing` returns the open pairing for the same key instead of creating another; limits 60/hour per IP (burst 20) and 6/hour per key | api-spec.md §7, §8.1; sync-protocol.md §3.2 | M1 |
-| G2 | PAIR-8 | `/pairing` with a revoked key: `403 device_revoked` | api-spec.md §8.1; sync-protocol.md §3.2 | M1 |
+| G1 | PAIR-7 | Device limits sized for 25 unclaimed screens per IP: pairing 120/hour (burst 30), challenge + token 900/min, WAF 100 per 10 s | api-spec.md §7; infrastructure.md §5.4 | M1 (app), M7 (WAF) |
+| G2 | PAIR-8 | A claim never binds a key with a revoked credential (`404 pairing_code_invalid`) | api-spec.md §4.2; sync-protocol.md §3.2 | M1 |
 | G3 | PAIR-9, DEV-3 | `deviceInfo` and `inventory`: documented fields only, string length caps, 4 KB and 16 KB totals; device-supplied text is rendered as text only | api-spec.md §8.1, §8.2 | M1 |
 | G4 | PAIR-12, TOK-8 | `device.pairing_rejected` at most once per client IP per hour; `device.token_denied` at most once per credential per hour | api-spec.md §6 | M1 |
 | G5 | TOK-3 | Strict Ed25519 verification through a vetted library; public keys that are not valid, non-low-order points are rejected at pairing (`400`) | api-spec.md §8.1 | M1 |
 | G6 | TOK-5 | The agent keeps access tokens in memory only | sync-protocol.md §3.3 | M1 |
-| G7 | DEV-4 | `/logs` requires a delivered, unanswered `upload_logs` command for the calling device; one upload each | api-spec.md §8.7 | With commands (D17; not yet in a milestone) |
-| G8 | DEV-5 | Playback events must reference a deployment assigned to the device; others are rejected and counted | api-spec.md §8.6 | M4 |
-| G9 | MEDIA-1 | `ffprobe`/`ffmpeg` with `-protocol_whitelist file` and `-format_whitelist` (the allowed upload formats); only the JPEG, PNG and WebP libvips loaders, untrusted ones blocked; CPU and memory limits on the worker, a timeout on each run | infrastructure.md §4.1 | M2 |
+| G7 | DEV-4 | `/logs` requires an `upload_logs` command delivered to the calling device; one upload each, retries idempotent | api-spec.md §8.7; database-schema.md §2.3 | With commands (D17; not yet in a milestone) |
+| G8 | DEV-5 | Playback events must match an item of a deployment assigned to the device; others are rejected and counted | api-spec.md §8.6 | M4 |
+| G9 | MEDIA-1 | `ffprobe`/`ffmpeg` with `-protocol_whitelist file` and `-format_whitelist` (the allowed upload formats); only the JPEG, PNG and WebP libvips loaders, untrusted ones blocked; CPU and memory limits on the worker, a timeout on every run (`processing_timeout`, not retried) | infrastructure.md §4.1 | M2 |
 | G10 | MEDIA-5 | Device-side validation of every manifest value used in a path or an mpv option | sync-protocol.md §6.2; player-spec.md §7.3 | M1 (agent paths), M4 (renderer) |
 | G11 | REL-2, REL-3 | Safe tar extraction; signing key only in a protected `release` environment | player-spec.md §9; sync-protocol.md §12 | M6 |
 | G12 | PHYS-3 | Production images: no getty on any VT or serial console, `NAutoVTs=0`, every account locked | player-spec.md §2.1 | M5 |
@@ -204,9 +204,9 @@ What each milestone's issues must prove, by threat ID. "Test" means an automated
 
 | Milestone | Must prove |
 | --- | --- |
-| M1 | PAIR-1 (one error for unknown, expired and claimed codes; claim rate limit), PAIR-3 (on the Pi: claimed name on screen), PAIR-6/7 (idempotent pairing; limits per IP and per key), PAIR-8, PAIR-9 and DEV-3 (oversized or unknown fields rejected), PAIR-12 and TOK-8 (one audit row per window), TOK-1 (a challenge works once; concurrent use succeeds once), TOK-2, TOK-3 (non-canonical signature and low-order key rejected), TOK-4 (no pairing state without a valid signature), TOK-6 (revoke → next request `401`, next token `403`, device wipes, on the Pi), DEV-1 and DEV-2 (cross-tenant and cross-host cases for every `/device/v1` route), G6, G13 (header test on the SPA and API) |
+| M1 | PAIR-1 (one error for unknown, expired and claimed codes; claim rate limit), PAIR-3 (on the Pi: claimed name on screen), PAIR-6/7 (25 screens behind one IP pair and get claimed without a `429`), PAIR-8 (a revoked key's new pairing cannot be claimed), PAIR-9 and DEV-3 (oversized or unknown fields rejected), PAIR-12 and TOK-8 (one audit row per window), TOK-1 (a challenge works once; concurrent use succeeds once), TOK-2, TOK-3 (non-canonical signature and low-order key rejected), TOK-4 (no pairing state without a valid signature), TOK-6 (revoke → next request `401`, next token `403`, device wipes, on the Pi), DEV-1 and DEV-2 (cross-tenant and cross-host cases for every `/device/v1` route), G6, G13 (header test on the SPA and API; the mobile navigation sheet works under the CSP) |
 | M2 | MEDIA-1 (an HLS playlist and a concat file uploaded as video fail validation without reading local files), MEDIA-6 |
-| M4 | DEV-5, MEDIA-4, MEDIA-5 (a manifest with `,`-bearing colours or traversal checksums is `manifest_invalid`) |
+| M4 | DEV-5 (an event naming another deployment's item is rejected), MEDIA-4, MEDIA-5 (a manifest with `,`-bearing colours or traversal checksums is `manifest_invalid`) |
 | M5 | PHYS-3 (on the Pi: keyboard, VT switching and serial give no prompt) |
 | M6 | REL-1 (bad signature, wrong key ID), REL-2 (traversal entries refused), REL-6 |
 | M7 | OPS-1, OPS-2 and §19 "Security", verified from outside the network |
