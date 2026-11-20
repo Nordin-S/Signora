@@ -1,8 +1,10 @@
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
+using Signora.Core.Advertisements;
 using Signora.Core.Audit;
 using Signora.Core.Devices;
+using Signora.Core.Media;
 using Signora.Core.Organizations;
 using Signora.Core.Tenancy;
 
@@ -37,6 +39,10 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<DeviceAccessToken> DeviceAccessTokens => Set<DeviceAccessToken>();
     public DbSet<DeviceState> DeviceStates => Set<DeviceState>();
     public DbSet<DeviceHeartbeat> DeviceHeartbeats => Set<DeviceHeartbeat>();
+    public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
+    public DbSet<MediaRendition> MediaRenditions => Set<MediaRendition>();
+    public DbSet<RotatedRendition> RotatedRenditions => Set<RotatedRendition>();
+    public DbSet<Advertisement> Advertisements => Set<Advertisement>();
 
     /// <summary>
     /// No automatic index per foreign key: every index is declared, named and justified by a query

@@ -1,4 +1,5 @@
 using Signora.Core.Data;
+using Signora.Core.Media;
 using Signora.Core.Organizations;
 
 namespace Signora.Core.Tests.Database;
@@ -26,6 +27,15 @@ public sealed class ModelTests
     {
         Assert.Equal(text, SnakeCaseEnumConverter<DeploymentState>.ToText(value));
         Assert.Equal(value, SnakeCaseEnumConverter<DeploymentState>.FromText(text));
+    }
+
+    [Theory]
+    [InlineData(RenditionProfile.H264_1080p30, "h264_1080p30")]
+    [InlineData(RenditionProfile.Image_1080p, "image_1080p")]
+    public void Rendition_profiles_match_the_check(RenditionProfile value, string text)
+    {
+        Assert.Equal(text, SnakeCaseEnumConverter<RenditionProfile>.ToText(value));
+        Assert.Equal(value, SnakeCaseEnumConverter<RenditionProfile>.FromText(text));
     }
 
     [Fact]

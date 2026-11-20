@@ -286,13 +286,13 @@ CREATE TABLE media_asset (
 CREATE INDEX media_asset_org_created_idx ON media_asset (organization_id, created_at DESC) WHERE deleted_at IS NULL;
 CREATE INDEX media_asset_checksum_idx    ON media_asset (organization_id, checksum_sha256);
 
-ALTER TABLE organization ADD CONSTRAINT organization_fallback_asset_fk
+ALTER TABLE organization ADD CONSTRAINT organization_fallback_asset_id_fkey
   FOREIGN KEY (fallback_asset_id) REFERENCES media_asset(id);
 
 CREATE TABLE media_rendition (
   id               uuid PRIMARY KEY DEFAULT uuidv7(),
   organization_id  uuid NOT NULL REFERENCES organization(id),
-  media_asset_id   uuid NOT NULL REFERENCES media_asset(id),
+  media_asset_id   uuid NOT NULL REFERENCES media_asset(id) ON DELETE CASCADE, -- purged with the asset (§4.3)
   profile          text NOT NULL CHECK (profile IN ('h264_1080p30','image_1080p')),
   storage_key      text NOT NULL,               -- renditions/{org}/{checksum}.{ext}
   checksum_sha256  text NOT NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'),
@@ -327,7 +327,7 @@ CREATE TABLE rotated_rendition (
   created_at         timestamptz NOT NULL DEFAULT now(),
   completed_at       timestamptz NULL,
   UNIQUE (organization_id, base_checksum, rotation),
-  CHECK (status <> 'ready' OR (storage_key IS NOT NULL AND checksum_sha256 IS NOT NULL AND size_bytes IS NOT NULL))
+  CONSTRAINT rotated_rendition_ready_check CHECK (status <> 'ready' OR (storage_key IS NOT NULL AND checksum_sha256 IS NOT NULL AND size_bytes IS NOT NULL))
 );
 CREATE INDEX rotated_rendition_queued_idx ON rotated_rendition (created_at) WHERE status IN ('queued','processing');
 CREATE INDEX rotated_rendition_checksum_idx ON rotated_rendition (checksum_sha256);
