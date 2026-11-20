@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Security.Claims;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -33,8 +35,19 @@ internal static partial class CheckIn
 
     private const string StatePrimaryKey = "device_state_pkey";
 
-    /// <summary>As stored in the <c>jsonb</c> columns: the camelCase shapes the management API reads back (api-spec.md §4.2).</summary>
-    private static readonly JsonSerializerOptions StoredJson = new(JsonSerializerDefaults.Web);
+    /// <summary>
+    /// As stored in the <c>jsonb</c> columns: the camelCase shapes the management API reads back
+    /// (api-spec.md §4.2). Unescaped, so the 16 KB limit counts UTF-8 bytes; the value is stored,
+    /// and the dashboard renders it as text, never as HTML.
+    /// </summary>
+    private static readonly JsonSerializerOptions StoredJson = new(JsonSerializerDefaults.Web)
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    /// <summary>Unknown enum values already logged, so each is logged once (bounded: the values come from devices).</summary>
+    private static readonly ConcurrentDictionary<string, bool> LoggedUnknownValues = new();
+    private const int MaxLoggedUnknownValues = 100;
 
     public static IServiceCollection AddCheckIn(this IServiceCollection services, IConfiguration configuration)
     {
@@ -59,6 +72,7 @@ internal static partial class CheckIn
         IOptions<PlayerSettings> settings,
         TimeProvider time,
         HttpContext http,
+        ILoggerFactory loggers,
         CancellationToken ct)
     {
         var errors = new Dictionary<string, string[]>();
@@ -68,6 +82,11 @@ internal static partial class CheckIn
             return TypedResults.ValidationProblem(errors);
         }
 
+        // Tolerant: a newer agent may report a value this server does not know (api-spec.md §8.2).
+        var logger = loggers.CreateLogger(typeof(CheckIn));
+        var status = ParseEnum<PlayerStatus>(request.Status, "status", logger);
+        var syncState = request.Sync is { } sync ? ParseEnum<SyncState>(sync.State, "sync.state", logger) : null;
+
         var deviceId = Guid.Parse(http.User.FindFirstValue(SignoraClaimTypes.DeviceId)!);
         var now = time.GetUtcNow();
         var ip = HttpAuditActorSource.ClientIp(http);
@@ -75,6 +94,7 @@ internal static partial class CheckIn
         // A device's very first check-ins may race to insert its state row: the loser updates it.
         for (var attempt = 1; ; attempt++)
         {
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
             var row = await db.Devices
                 .Where(d => d.Id == deviceId)
                 .LeftJoin(db.DeviceStates, d => d.Id, s => s.DeviceId, (d, s) => new { d.Name, d.Rotation, State = s })
@@ -86,6 +106,7 @@ internal static partial class CheckIn
             }
 
             var state = row.State;
+            var isNew = state is null;
             if (state is null)
             {
                 state = new DeviceState { DeviceId = deviceId };
@@ -93,8 +114,20 @@ internal static partial class CheckIn
             }
 
             var previousStatus = state.PlayerStatus;
-            Apply(state, request, inventory, now, ip);
-            if (state.LastHeartbeatAt is not { } last || now - last > HeartbeatSampleInterval || previousStatus != state.PlayerStatus)
+            var lastSample = state.LastHeartbeatAt;
+            Apply(state, request, status, syncState, inventory, now, ip);
+            var due = lastSample is not { } last || now - last > HeartbeatSampleInterval || previousStatus != state.PlayerStatus;
+            // Concurrent check-ins sample once: only the one that moves last_heartbeat_at from the
+            // value it read writes a sample. The row lock makes the others wait, then miss. A new
+            // row is guarded by its primary key instead. The rest of the state is last writer wins.
+            if (due && !isNew && await db.DeviceStates
+                .Where(s => s.DeviceId == deviceId && s.LastHeartbeatAt == lastSample)
+                .ExecuteUpdateAsync(u => u.SetProperty(s => s.LastHeartbeatAt, now), ct) == 0)
+            {
+                due = false;
+            }
+
+            if (due)
             {
                 db.DeviceHeartbeats.Add(new DeviceHeartbeat
                 {
@@ -114,10 +147,12 @@ internal static partial class CheckIn
             {
                 // One SaveChanges: the state and the sample commit together.
                 await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
             }
             catch (DbUpdateException exception) when (attempt == 1
                 && exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: StatePrimaryKey })
             {
+                await transaction.RollbackAsync(ct);
                 db.ChangeTracker.Clear();
                 continue;
             }
@@ -142,7 +177,14 @@ internal static partial class CheckIn
     }
 
     /// <summary>Overwrites the reported state with this check-in; an absent <c>inventory</c> keeps the last one.</summary>
-    private static void Apply(DeviceState s, CheckInRequest r, string? inventory, DateTimeOffset now, System.Net.IPAddress? ip)
+    private static void Apply(
+        DeviceState s,
+        CheckInRequest r,
+        PlayerStatus? status,
+        SyncState? syncState,
+        string? inventory,
+        DateTimeOffset now,
+        System.Net.IPAddress? ip)
     {
         s.LastSeenAt = now;
         s.LastIp = ip;
@@ -150,17 +192,17 @@ internal static partial class CheckIn
         s.BootId = r.BootId;
         s.UptimeSeconds = r.UptimeSeconds;
         s.ClockSynced = r.ClockSynced;
-        s.PlayerStatus = r.Status;
+        s.PlayerStatus = status;
         s.ActiveDeploymentId = r.Active?.DeploymentId;
         s.ActiveManifestHash = Hex(r.Active?.ManifestHash);
         s.PreviousManifestHash = Hex(r.Previous?.ManifestHash);
         s.CurrentItemId = r.CurrentItem?.ItemId;
         s.CurrentAdvertisementId = r.CurrentItem?.AdvertisementId;
-        s.CurrentItemStartedAt = r.CurrentItem?.StartedAt.ToUniversalTime();
-        s.SyncState = r.Sync?.State;
+        s.CurrentItemStartedAt = r.CurrentItem?.StartedAt?.ToUniversalTime();
+        s.SyncState = syncState;
         s.SyncErrorCode = r.Sync?.ErrorCode;
         s.SyncErrorMessage = r.Sync?.ErrorMessage;
-        s.LastPlaybackErrorAt = r.LastPlaybackError?.At.ToUniversalTime();
+        s.LastPlaybackErrorAt = r.LastPlaybackError?.At?.ToUniversalTime();
         s.LastPlaybackErrorCode = r.LastPlaybackError?.Code;
         s.UpdateState = r.Update is { } update
             ? JsonSerializer.Serialize(update with { FailedAt = update.FailedAt?.ToUniversalTime() }, StoredJson)
@@ -190,6 +232,29 @@ internal static partial class CheckIn
     private static string? Validate(CheckInRequest r, Dictionary<string, string[]> errors)
     {
         DeviceInfo.Text(errors, "playerVersion", r.PlayerVersion, MaxTextLength);
+        DeviceInfo.Text(errors, "status", r.Status, MaxTextLength);
+        if (r.Active is { } active)
+        {
+            Required(errors, "active.deploymentId", active.DeploymentId);
+        }
+
+        if (r.Previous is { } previous)
+        {
+            Required(errors, "previous.deploymentId", previous.DeploymentId);
+        }
+
+        if (r.CurrentItem is { } item)
+        {
+            Required(errors, "currentItem.itemId", item.ItemId);
+            Required(errors, "currentItem.advertisementId", item.AdvertisementId);
+            Required(errors, "currentItem.startedAt", item.StartedAt);
+        }
+
+        if (r.Health?.Display is { } display)
+        {
+            Required(errors, "health.display.connected", display.Connected);
+        }
+
         DeviceInfo.Text(errors, "bootId", r.BootId, MaxTextLength);
         Checksum(errors, "active.manifestHash", r.Active, r.Active?.ManifestHash);
         Checksum(errors, "previous.manifestHash", r.Previous, r.Previous?.ManifestHash);
@@ -200,6 +265,8 @@ internal static partial class CheckIn
                 Checksum(errors, "sync.manifestHash", sync, sync.ManifestHash);
             }
 
+            Required(errors, "sync.state", sync.State);
+            DeviceInfo.Text(errors, "sync.state", sync.State, MaxTextLength);
             DeviceInfo.Text(errors, "sync.errorCode", sync.ErrorCode, MaxTextLength);
             DeviceInfo.Text(errors, "sync.errorMessage", sync.ErrorMessage, MaxTextLength);
         }
@@ -207,6 +274,7 @@ internal static partial class CheckIn
         if (r.LastPlaybackError is { } playbackError)
         {
             Required(errors, "lastPlaybackError.code", playbackError.Code);
+            Required(errors, "lastPlaybackError.at", playbackError.At);
             DeviceInfo.Text(errors, "lastPlaybackError.code", playbackError.Code, MaxTextLength);
         }
 
@@ -298,7 +366,7 @@ internal static partial class CheckIn
         }
     }
 
-    private static void Required(Dictionary<string, string[]> errors, string field, string? value)
+    private static void Required(Dictionary<string, string[]> errors, string field, object? value)
     {
         if (value is null)
         {
@@ -314,6 +382,34 @@ internal static partial class CheckIn
             errors[field] = ["sha256:<64 lowercase hex>."];
         }
     }
+
+    /// <summary>A snake_case enum value, or null for one this server does not know (logged once at debug).</summary>
+    private static T? ParseEnum<T>(string? value, string field, ILogger logger)
+        where T : struct, Enum
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        foreach (var candidate in Enum.GetValues<T>())
+        {
+            if (JsonNamingPolicy.SnakeCaseLower.ConvertName(candidate.ToString()) == value)
+            {
+                return candidate;
+            }
+        }
+
+        if (LoggedUnknownValues.Count < MaxLoggedUnknownValues && LoggedUnknownValues.TryAdd(field + "=" + value, true))
+        {
+            LogUnknownValue(logger, field, value);
+        }
+
+        return null;
+    }
+
+    [LoggerMessage(LogLevel.Debug, "Check-in reported an unknown {Field} {Value}; stored as null")]
+    private static partial void LogUnknownValue(ILogger logger, string field, string value);
 
     [GeneratedRegex(@"^sha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant)]
     private static partial Regex ChecksumPattern();
@@ -341,9 +437,9 @@ internal sealed record CheckInRequest(
     long? UptimeSeconds,
     bool? ClockSynced,
     DateTimeOffset? DeviceTime,
-    PlayerStatus? Status,
-    DeploymentRef? Active,
-    DeploymentRef? Previous,
+    string? Status,
+    ReportedDeployment? Active,
+    ReportedDeployment? Previous,
     CurrentItemReport? CurrentItem,
     SyncReport? Sync,
     PlaybackErrorReport? LastPlaybackError,
@@ -354,11 +450,21 @@ internal sealed record CheckInRequest(
 /// <summary>A deployment by id and manifest hash (<c>sha256:&lt;hex&gt;</c>).</summary>
 internal sealed record DeploymentRef(Guid DeploymentId, string ManifestHash);
 
-internal sealed record CurrentItemReport(Guid ItemId, Guid AdvertisementId, DateTimeOffset StartedAt);
+/// <summary>
+/// A deployment the device reports (both fields required). Separate from <see cref="DeploymentRef"/>,
+/// whose fields the server always sets.
+/// </summary>
+internal sealed record ReportedDeployment(Guid? DeploymentId, string? ManifestHash);
 
-internal sealed record SyncReport(SyncState State, Guid? DeploymentId, string? ManifestHash, string? ErrorCode, string? ErrorMessage);
+// Required fields of the nested reports are nullable here and checked in Validate, so a missing
+// one is a 400 rather than a silent default.
 
-internal sealed record PlaybackErrorReport(string Code, DateTimeOffset At, Guid? ItemId);
+internal sealed record CurrentItemReport(Guid? ItemId, Guid? AdvertisementId, DateTimeOffset? StartedAt);
+
+/// <param name="State">idle | downloading | staged | failed; an unknown value is stored as null.</param>
+internal sealed record SyncReport(string? State, Guid? DeploymentId, string? ManifestHash, string? ErrorCode, string? ErrorMessage);
+
+internal sealed record PlaybackErrorReport(string? Code, DateTimeOffset? At, Guid? ItemId);
 
 internal sealed record HealthReport(
     float? CpuPercent,
@@ -370,7 +476,7 @@ internal sealed record HealthReport(
     long? DroppedPlaybackEvents,
     DisplayReport? Display);
 
-internal sealed record DisplayReport(bool Connected, int? Width, int? Height, float? RefreshHz);
+internal sealed record DisplayReport(bool? Connected, int? Width, int? Height, float? RefreshHz);
 
 internal sealed record CheckInResponse(
     DateTimeOffset ServerTime,

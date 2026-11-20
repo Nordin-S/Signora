@@ -253,7 +253,7 @@ CREATE INDEX device_log_upload_device_idx ON device_log_upload (device_id, creat
 CREATE UNIQUE INDEX device_log_upload_command_key ON device_log_upload (command_id);  -- one upload per command (api-spec.md §8.7)
 ```
 
-**Heartbeat sampling.** The check-in handler updates `device_state` every time. It inserts into `device_heartbeat` only when the device's last sample is more than 5 minutes old or `player_status` changed. That check uses `device_state.last_heartbeat_at` and the previous `player_status`, so it costs no extra query.
+**Heartbeat sampling.** The check-in handler updates `device_state` every time. It inserts into `device_heartbeat` only when the device's last sample is more than 5 minutes old or `player_status` changed. That check uses `device_state.last_heartbeat_at` and the previous `player_status`, so it costs no extra query. When a sample is due, the handler moves `last_heartbeat_at` with an `UPDATE` guarded on the value it read and inserts the sample only if that update hit the row, so concurrent check-ins write one sample. The rest of the row is last writer wins.
 
 ### 2.4 Media
 

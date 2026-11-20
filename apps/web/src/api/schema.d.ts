@@ -855,9 +855,9 @@ export interface components {
             clockSynced: null | boolean;
             /** Format: date-time */
             deviceTime: null | string;
-            status: null | components["schemas"]["PlayerStatus"];
-            active: null | components["schemas"]["DeploymentRef"];
-            previous: null | components["schemas"]["DeploymentRef"];
+            status: null | string;
+            active: null | components["schemas"]["ReportedDeployment"];
+            previous: null | components["schemas"]["ReportedDeployment"];
             currentItem: null | components["schemas"]["CurrentItemReport"];
             sync: null | components["schemas"]["SyncReport"];
             lastPlaybackError: null | components["schemas"]["PlaybackErrorReport"];
@@ -895,11 +895,11 @@ export interface components {
         };
         CurrentItemReport: {
             /** Format: uuid */
-            itemId: string;
+            itemId: null | string;
             /** Format: uuid */
-            advertisementId: string;
+            advertisementId: null | string;
             /** Format: date-time */
-            startedAt: string;
+            startedAt: null | string;
         };
         DeploymentRef: {
             /** Format: uuid */
@@ -1042,7 +1042,7 @@ export interface components {
         /** @enum {unknown} */
         DeviceStatus: "pending" | "online" | "offline" | "degraded" | "revoked";
         DisplayReport: {
-            connected: boolean;
+            connected: null | boolean;
             /** Format: int32 */
             width: null | number;
             /** Format: int32 */
@@ -1131,9 +1131,9 @@ export interface components {
             claimUrl: string;
         };
         PlaybackErrorReport: {
-            code: string;
+            code: null | string;
             /** Format: date-time */
-            at: string;
+            at: null | string;
             /** Format: uuid */
             itemId: null | string;
         };
@@ -1160,6 +1160,11 @@ export interface components {
             /** @description Trace ID, as in the JSON logs. */
             traceId: string;
         };
+        ReportedDeployment: {
+            /** Format: uuid */
+            deploymentId: null | string;
+            manifestHash: null | string;
+        };
         Resolution: {
             /** Format: int32 */
             width: number;
@@ -1169,15 +1174,13 @@ export interface components {
         /** @enum {unknown} */
         Role: "viewer" | "editor" | "administrator" | "owner";
         SyncReport: {
-            state: components["schemas"]["SyncState"];
+            state: null | string;
             /** Format: uuid */
             deploymentId: null | string;
             manifestHash: null | string;
             errorCode: null | string;
             errorMessage: null | string;
         };
-        /** @enum {unknown} */
-        SyncState: "idle" | "downloading" | "staged" | "failed";
         TokenRequest: {
             /** Format: uuid */
             challengeId: string;

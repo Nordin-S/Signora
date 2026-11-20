@@ -921,13 +921,9 @@
             "format": "date-time"
           },
           "status": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/PlayerStatus"
-              }
+            "type": [
+              "null",
+              "string"
             ]
           },
           "active": {
@@ -936,7 +932,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/DeploymentRef"
+                "$ref": "#/components/schemas/ReportedDeployment"
               }
             ]
           },
@@ -946,7 +942,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/DeploymentRef"
+                "$ref": "#/components/schemas/ReportedDeployment"
               }
             ]
           },
@@ -1181,15 +1177,24 @@
         "type": "object",
         "properties": {
           "itemId": {
-            "type": "string",
+            "type": [
+              "null",
+              "string"
+            ],
             "format": "uuid"
           },
           "advertisementId": {
-            "type": "string",
+            "type": [
+              "null",
+              "string"
+            ],
             "format": "uuid"
           },
           "startedAt": {
-            "type": "string",
+            "type": [
+              "null",
+              "string"
+            ],
             "format": "date-time"
           }
         }
@@ -1931,7 +1936,10 @@
         "type": "object",
         "properties": {
           "connected": {
-            "type": "boolean"
+            "type": [
+              "null",
+              "boolean"
+            ]
           },
           "width": {
             "type": [
@@ -2269,10 +2277,16 @@
         "type": "object",
         "properties": {
           "code": {
-            "type": "string"
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "at": {
-            "type": "string",
+            "type": [
+              "null",
+              "string"
+            ],
             "format": "date-time"
           },
           "itemId": {
@@ -2382,6 +2396,28 @@
           }
         }
       },
+      "ReportedDeployment": {
+        "required": [
+          "deploymentId",
+          "manifestHash"
+        ],
+        "type": "object",
+        "properties": {
+          "deploymentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "manifestHash": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "Resolution": {
         "required": [
           "width",
@@ -2418,7 +2454,10 @@
         "type": "object",
         "properties": {
           "state": {
-            "$ref": "#/components/schemas/SyncState"
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "deploymentId": {
             "type": [
@@ -2446,14 +2485,6 @@
             ]
           }
         }
-      },
-      "SyncState": {
-        "enum": [
-          "idle",
-          "downloading",
-          "staged",
-          "failed"
-        ]
       },
       "TokenRequest": {
         "required": [

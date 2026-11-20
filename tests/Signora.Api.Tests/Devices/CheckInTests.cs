@@ -294,6 +294,90 @@ public sealed class CheckInTests(PostgresFixture postgres)
         Assert.Equal("online", (await online.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("status").GetString());
     }
 
+    [Theory]
+    [InlineData("status", "42")]
+    [InlineData("sync", """{"state": 3}""")]
+    [InlineData("active", """{"manifestHash": "sha256:41ab000000000000000000000000000000000000000000000000000000000000"}""")]
+    [InlineData("previous", """{"deploymentId": "0193a000-0000-7000-8000-000000000000"}""")]
+    [InlineData("currentItem", """{"itemId": "0193a000-0000-7000-8000-000000000000", "advertisementId": "0193a000-0000-7000-8000-000000000001"}""")]
+    [InlineData("currentItem", """{"startedAt": "2026-11-15T10:00:00Z"}""")]
+    [InlineData("sync", """{"errorCode": null}""")]
+    [InlineData("lastPlaybackError", """{"code": "decode_failed"}""")]
+    [InlineData("health", """{"display": {"width": 1920}}""")]
+    public async Task Numeric_enums_and_missing_required_members_are_400(string field, string json)
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var body = Body();
+        body[field] = JsonDocument.Parse(json).RootElement;
+
+        using var response = await world.CheckInAsync(token, body);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        Assert.Equal("validation_failed", problem.GetProperty("code").GetString());
+        await using var db = world.Db();
+        Assert.False(await db.DeviceStates.AnyAsync(s => s.DeviceId == device.Id, Ct));
+    }
+
+    [Fact]
+    public async Task Unknown_status_and_sync_state_values_are_stored_as_null()
+    {
+        // A newer agent must not look offline on an older server.
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var body = Body("rebooting");
+        body["sync"] = new { state = "verifying" };
+
+        using var response = await world.CheckInAsync(token, body);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db = world.Db();
+        var state = await db.DeviceStates.SingleAsync(s => s.DeviceId == device.Id, Ct);
+        Assert.Null(state.PlayerStatus);
+        Assert.Null(state.SyncState);
+        Assert.Equal("1.0.0", state.PlayerVersion);
+    }
+
+    [Fact]
+    public async Task The_inventory_limit_counts_UTF8_bytes_not_escaped_JSON()
+    {
+        // 40 × 100 "é" is 8 KB of UTF-8, but 24 KB once escaped as é.
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+
+        using var response = await world.CheckInAsync(token, Body(inventory: new { modes = Enumerable.Repeat(new string('é', 100), 40) }));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db = world.Db();
+        var state = await db.DeviceStates.SingleAsync(s => s.DeviceId == device.Id, Ct);
+        Assert.Equal(new string('é', 100), JsonDocument.Parse(state.Inventory!).RootElement.GetProperty("modes")[0].GetString());
+    }
+
+    [Fact]
+    public async Task Concurrent_check_ins_write_one_heartbeat_sample()
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        (await world.CheckInAsync(token, Body())).Dispose();
+        await using (var db = world.Db())
+        {
+            var state = await db.DeviceStates.SingleAsync(s => s.DeviceId == device.Id, Ct);
+            state.LastHeartbeatAt = DateTimeOffset.UtcNow.AddMinutes(-6);
+            await db.SaveChangesAsync(Ct);
+        }
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => world.CheckInAsync(token, Body())));
+
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        foreach (var r in responses)
+        {
+            r.Dispose();
+        }
+
+        Assert.Equal(2, await world.HeartbeatsAsync(device.Id));
+    }
+
     [Fact]
     public async Task The_tenant_comes_from_the_token_with_the_production_schemes()
     {
