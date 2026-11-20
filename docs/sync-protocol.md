@@ -118,7 +118,7 @@ sequenceDiagram
 
 **Desired is null.** No deployment is assigned. The agent keeps whatever is active (if anything) and the renderer keeps playing it. A device with nothing active shows the idle screen. Unassigning content from a screen is a Phase 2 feature: the MVP has no "clear" action, so redeploy something else instead.
 
-**Config.** Intervals and the fallback reference in `config` take effect immediately and are persisted. The fallback asset is synced like any manifest asset: fetched, verified and protected from eviction.
+**Config.** Intervals and the fallback reference in `config` take effect immediately and are persisted. `config.fallback` is the fallback rendition for the device's current rotation, or `null` while that rotated rendition is not `ready` (D26). The fallback asset is synced like any manifest asset: fetched, verified and protected from eviction.
 
 **Server side of a check-in.** In one transaction it: updates `device_state`; samples into `device_heartbeat` (database-schema.md §2.3); applies `commandResults`; marks open `device_deployment` rows `active` when `active.manifestHash` equals their manifest hash; reads the desired manifest, pending commands and the current release. Target latency is 20 ms or less at p95.
 
@@ -202,7 +202,7 @@ stateDiagram-v2
 | `width`/`height` | `device.resolution_override_*` if set. Otherwise the detected mode if it fits within 1920×1080. Otherwise (no mode detected, 4K, or any larger or wider mode such as 1920×1200 or 2560×1080) it falls back to 1920×1080, the mode the player forces at boot (player-spec.md §2.5; 4K TVs are driven at 1080p in the MVP). This is the *output mode* in landscape terms; media arrives already rotated (D26). |
 | item `fit` | `advertisement.fit` → `device.default_fit` → `organization.default_fit` |
 | item `background` | `advertisement.background_color` → `organization.default_background_color` |
-| `fallback` | `organization.fallback_asset_id`'s `image_1080p` rendition for the device's rotation, or `null` (black). Like items, it must exist before the manifest is built (§9) |
+| `fallback` | `organization.fallback_asset_id`'s `image_1080p` rendition for the device's rotation (its `rotated_rendition` for 90, 180 and 270), or `null` (black). A missing rotated fallback makes the assignment wait like a missing item (§9) |
 
 ## 7. Media fetch
 
@@ -258,10 +258,7 @@ activate(m):
 
 ```mermaid
 stateDiagram-v2
-  [*] --> preparing: deploy / redeploy / display change, rotated renditions missing
   [*] --> pending: deploy / redeploy / display change
-  preparing --> pending: last rendition ready, manifest built
-  preparing --> failed: rendition_failed
   pending --> downloading: sync-status downloading
   pending --> staged: sync-status staged
   downloading --> staged
@@ -272,8 +269,6 @@ stateDiagram-v2
   failed --> downloading: device retries
   failed --> active: device retries and succeeds
   active --> pending: display change re-resolves manifest
-  active --> preparing: display change needs new rotated renditions
-  preparing --> [*]: superseded
   pending --> [*]: superseded
   downloading --> [*]: superseded
   staged --> [*]: superseded
@@ -283,7 +278,7 @@ stateDiagram-v2
 
 Superseding closes the row (`superseded_at`) and does not change its last status, which keeps history readable.
 
-**Preparing** (D26). A row is `preparing` while renditions for the device's rotation are still being made (infrastructure.md §4.2), and it has no manifest yet. The check-in then answers `desired` with what the device reports as active (`device_state.active_deployment_id` and `active_manifest_hash`), or `null` when it reports none, so the device keeps playing and starts nothing new. A `failed` row without a manifest is answered the same way. The dashboard shows "Preparing media" until the row moves to `pending`, and devices pick it up at their next check-in.
+**Waiting for rotated renditions** (D26). An assignment whose device rotation lacks renditions creates no row here. It waits in `device_pending_assignment` (`preparing`, or `failed` with `rendition_failed`) while the open row, its manifest and the device's sync stay exactly as they were, so the device keeps playing and can still fetch what it plays (D20). When the renditions are ready, the worker makes the assignment as a deploy would: a new `pending` row, or the open row repointed for a display change (D7). The dashboard shows "Preparing media" for such a device. After a rotation change the device draws its own screens in the new rotation at once (`device.rotation` in the check-in), while its content stays in the old rotation until the new renditions arrive.
 
 ## 10. Commands
 

@@ -294,7 +294,6 @@ CREATE TABLE media_rendition (
   organization_id  uuid NOT NULL REFERENCES organization(id),
   media_asset_id   uuid NOT NULL REFERENCES media_asset(id),
   profile          text NOT NULL CHECK (profile IN ('h264_1080p30','image_1080p')),
-  rotation         smallint NOT NULL DEFAULT 0 CHECK (rotation IN (0,90,180,270)), -- turned clockwise for device.rotation (D26)
   storage_key      text NOT NULL,               -- renditions/{org}/{checksum}.{ext}
   checksum_sha256  text NOT NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'),
   size_bytes       bigint NOT NULL,
@@ -303,12 +302,36 @@ CREATE TABLE media_rendition (
   height           integer NOT NULL,
   duration_ms      integer NULL,
   created_at       timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (media_asset_id, profile, rotation)
+  UNIQUE (media_asset_id, profile)
 );
 CREATE INDEX media_rendition_checksum_idx ON media_rendition (checksum_sha256);
 ```
 
-Each rotation is its own rendition with its own file, checksum and size; `width` and `height` are the file's, so a landscape video's 90° rendition is 1080×1920 (D26). Rotation 0 always exists for a `ready` asset; other rotations are made when a device needs them (infrastructure.md §4.2). The thumbnail is never rotated.
+```sql
+-- Rotated renditions (D26). Derived from a rotation-0 rendition, keyed by its checksum, so they survive reprocessing
+-- and a deployment's snapshot (which holds rotation-0 checksums) resolves to the same files at any later time.
+CREATE TABLE rotated_rendition (
+  id                 uuid PRIMARY KEY DEFAULT uuidv7(),
+  organization_id    uuid NOT NULL REFERENCES organization(id),
+  base_checksum      text NOT NULL CHECK (base_checksum ~ '^[0-9a-f]{64}$'), -- the rotation-0 rendition it is made from
+  rotation           smallint NOT NULL CHECK (rotation IN (90,180,270)),     -- turned clockwise (player-spec.md §7.4)
+  status             text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','ready','failed')),
+  storage_key        text NULL,                 -- renditions/{org}/{checksum}.{ext}; set when ready
+  checksum_sha256    text NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'),
+  size_bytes         bigint NULL,
+  width              integer NULL,              -- of the file: a landscape video's 90° rendition is 1080×1920
+  height             integer NULL,
+  failure_code       text NULL,
+  attempts           integer NOT NULL DEFAULT 0,
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  completed_at       timestamptz NULL,
+  UNIQUE (organization_id, base_checksum, rotation),
+  CHECK (status <> 'ready' OR (storage_key IS NOT NULL AND checksum_sha256 IS NOT NULL AND size_bytes IS NOT NULL))
+);
+CREATE INDEX rotated_rendition_queued_idx ON rotated_rendition (created_at) WHERE status = 'queued';
+```
+
+`rotated_rendition` is also the work queue: a row is inserted as `queued` in the same transaction as whatever needs it (infrastructure.md §4.2), so no request is lost between a commit and a job enqueue. MIME type and duration are those of the base rendition. The thumbnail is never rotated.
 
 Rendition object keys are content-addressed within an organization, so re-processing identical output is idempotent. Reprocessing an asset (for example with a new ffmpeg profile) replaces the rendition row. Deployments that already captured the old checksum keep working, because purging the old object follows the rule in §4.3.
 
@@ -414,9 +437,9 @@ CREATE TABLE device_deployment (
   organization_id  uuid NOT NULL REFERENCES organization(id),
   device_id        uuid NOT NULL REFERENCES device(id) ON DELETE CASCADE,
   deployment_id    uuid NOT NULL REFERENCES deployment(id),
-  manifest_id      uuid NULL REFERENCES deployment_manifest(id), -- NULL while preparing
+  manifest_id      uuid NOT NULL REFERENCES deployment_manifest(id),
   status           text NOT NULL DEFAULT 'pending'
-                     CHECK (status IN ('preparing','pending','downloading','staged','active','failed')),
+                     CHECK (status IN ('pending','downloading','staged','active','failed')),
   bytes_total      bigint NULL,
   bytes_done       bigint NULL,
   files_total      integer NULL,
@@ -427,12 +450,23 @@ CREATE TABLE device_deployment (
   assigned_by      uuid NULL REFERENCES app_user(id),
   status_at        timestamptz NOT NULL DEFAULT now(),
   activated_at     timestamptz NULL,
-  superseded_at    timestamptz NULL,             -- set when replaced; row becomes history
-  CHECK (manifest_id IS NOT NULL OR status IN ('preparing','failed')),
-  CHECK (status <> 'preparing' OR manifest_id IS NULL)
+  superseded_at    timestamptz NULL              -- set when replaced; row becomes history
 );
 CREATE UNIQUE INDEX device_deployment_open_key ON device_deployment (device_id) WHERE superseded_at IS NULL;
 CREATE INDEX device_deployment_deployment_idx  ON device_deployment (deployment_id);
+
+-- An assignment waiting for rotated renditions (D26). At most one per device; the open device_deployment row is
+-- untouched until it resolves, so the device keeps playing and can still fetch what it plays.
+CREATE TABLE device_pending_assignment (
+  device_id        uuid PRIMARY KEY REFERENCES device(id) ON DELETE CASCADE,
+  organization_id  uuid NOT NULL REFERENCES organization(id),
+  deployment_id    uuid NOT NULL REFERENCES deployment(id),
+  status           text NOT NULL DEFAULT 'preparing' CHECK (status IN ('preparing','failed')),
+  error_code       text NULL,                    -- rendition_failed
+  assigned_at      timestamptz NOT NULL DEFAULT now(),
+  assigned_by      uuid NULL REFERENCES app_user(id)
+);
+CREATE INDEX device_pending_assignment_deployment_idx ON device_pending_assignment (deployment_id);
 ```
 
 #### 2.6.1 Snapshot vs manifest
@@ -440,7 +474,7 @@ CREATE INDEX device_deployment_deployment_idx  ON device_deployment (deployment_
 - `deployment.snapshot` (jsonb) holds everything that is the same for all target devices: the ordered items with resolved advertisement fields, rendition references, and the fallback. It is written once and never updated.
 - `deployment_manifest.manifest_json` is the snapshot combined with one device's display resolution (rotation, resolution, inherited fit and background), serialized deterministically. Format: sync-protocol.md §6.
 - Manifest rows are immutable. A display change on a device inserts (or reuses) a manifest row for the same deployment and repoints that device's open `device_deployment` row. This is the one permitted in-place update besides status and progress (decision D7).
-- A manifest is only built when every rendition it references exists for the device's rotation (D26). Until then the device's open row is `preparing` with `manifest_id` NULL, and the missing renditions are queued (infrastructure.md §4.2). When the last one is ready, the worker resolves the manifest, sets `manifest_id` and moves the row to `pending`. If one fails, the row becomes `failed` (`error_code = rendition_failed`) with `manifest_id` still NULL; reprocessing the asset or redeploying tries again. A display change that needs a new rotation moves an open row back to `preparing` the same way.
+- **Rotated renditions** (D26). The snapshot holds rotation-0 rendition checksums. Resolving a manifest for rotation 90, 180 or 270 maps each of them, and the fallback's, to its `ready` `rotated_rendition` row. If any is missing, the assignment (a deploy, a redeploy, or a display change re-resolving the open deployment) does not touch `device_deployment`: it upserts `device_pending_assignment` for the device and inserts each missing `rotated_rendition` as `queued`, in the same transaction. Every assignment or display change first deletes the device's pending row, so the latest one wins, and a change back to a rotation that is ready assigns at once. The resolver (infrastructure.md §4.2) assigns a pending row when its last rendition is ready, exactly as a deploy would, and deletes it; if a rendition failed, the row becomes `failed` (`rendition_failed`).
 
 ### 2.7 Proof of play
 
@@ -544,18 +578,19 @@ Implementation in `Signora.Core` (`Tenancy/`):
 | `PartitionMaintenance` | daily 03:20 UTC | Create `playback_event` partitions for the next 2 months; detach and drop partitions older than 13 months; delete default-partition rows older than 13 months by `received_at` |
 | `PurgeStaleUploads` | daily 03:30 UTC | Assets in `uploading` for over 24 h: delete the object if present, then the row |
 | `PurgeDeletedMedia` | daily 03:40 UTC | See §4.3 |
+| `ProcessRotations` | every minute, and enqueued after a commit that queued rows | infrastructure.md §4.2 |
 
 ### 4.2 Deletion guards (API, `409 in_use`)
 
 - Media asset: blocked while any advertisement references it. Deleting sets `deleted_at` and hides it everywhere.
 - Advertisement: blocked while any playlist item references it.
 - Playlist: blocked while any campaign references it.
-- Campaign: blocked while any open `device_deployment` points at one of its deployments.
+- Campaign: blocked while any open `device_deployment` or `device_pending_assignment` points at one of its deployments.
 - Device: not deletable in the MVP. Revoked devices are filtered out of the default list.
 
 ### 4.3 Purging media objects
 
-A soft-deleted asset's objects (original, renditions, thumbnail) are deleted from storage only when no **open** `device_deployment` and no device's reported active or previous manifest references the rendition checksum. After that the asset row is hard-deleted (renditions cascade). Historic deployments can then no longer be redeployed; the redeploy endpoint checks for missing renditions and returns `409 media_purged`.
+A soft-deleted asset's objects (original, renditions, thumbnail) are deleted from storage only when no **open** `device_deployment`, no `device_pending_assignment`'s deployment snapshot and no device's reported active or previous manifest references the rendition checksum or a rotated rendition made from it. After that the asset row is hard-deleted (renditions cascade), and the `rotated_rendition` rows and objects made from its renditions are deleted with it. Historic deployments can then no longer be redeployed; the redeploy endpoint checks for missing renditions and returns `409 media_purged`.
 
 ## 5. Derived device status
 
