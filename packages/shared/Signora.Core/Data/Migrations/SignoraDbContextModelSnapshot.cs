@@ -97,6 +97,564 @@ namespace Signora.Core.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Signora.Core.Devices.Device", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<DateTimeOffset?>("ActivatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("activated_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("DefaultFit")
+                        .HasColumnType("text")
+                        .HasColumnName("default_fit");
+
+                    b.Property<string>("Location")
+                        .HasColumnType("text")
+                        .HasColumnName("location");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<int?>("ResolutionOverrideHeight")
+                        .HasColumnType("integer")
+                        .HasColumnName("resolution_override_height");
+
+                    b.Property<int?>("ResolutionOverrideWidth")
+                        .HasColumnType("integer")
+                        .HasColumnName("resolution_override_width");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<Guid?>("RevokedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("revoked_by");
+
+                    b.Property<short>("Rotation")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasColumnName("rotation")
+                        .HasDefaultValueSql("0");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("device_pkey");
+
+                    b.HasIndex("OrganizationId", "Location")
+                        .HasDatabaseName("device_org_location_idx");
+
+                    b.HasIndex("OrganizationId", "Name")
+                        .HasDatabaseName("device_org_name_idx");
+
+                    b.ToTable("device", null, t =>
+                        {
+                            t.HasCheckConstraint("device_default_fit_check", "default_fit IN ('contain','cover','stretch','native')");
+
+                            t.HasCheckConstraint("device_location_check", "length(location) <= 200");
+
+                            t.HasCheckConstraint("device_name_check", "length(name) BETWEEN 1 AND 100");
+
+                            t.HasCheckConstraint("device_resolution_override_check", "(resolution_override_width IS NULL) = (resolution_override_height IS NULL)");
+
+                            t.HasCheckConstraint("device_resolution_override_height_check", "resolution_override_height IS NULL OR resolution_override_height BETWEEN 240 AND 4320");
+
+                            t.HasCheckConstraint("device_resolution_override_width_check", "resolution_override_width IS NULL OR resolution_override_width BETWEEN 320 AND 7680");
+
+                            t.HasCheckConstraint("device_rotation_check", "rotation IN (0,90,180,270)");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceAccessToken", b =>
+                {
+                    b.Property<byte[]>("TokenHash")
+                        .HasColumnType("bytea")
+                        .HasColumnName("token_hash");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("CredentialId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("credential_id");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.HasKey("TokenHash")
+                        .HasName("device_access_token_pkey");
+
+                    b.HasIndex("DeviceId")
+                        .HasDatabaseName("device_access_token_device_idx");
+
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("device_access_token_expires_idx");
+
+                    b.ToTable("device_access_token", null, t =>
+                        {
+                            t.HasCheckConstraint("device_access_token_token_hash_check", "length(token_hash) = 32");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceAuthChallenge", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("consumed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<byte[]>("Nonce")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("nonce");
+
+                    b.HasKey("Id")
+                        .HasName("device_auth_challenge_pkey");
+
+                    b.ToTable("device_auth_challenge", null, t =>
+                        {
+                            t.HasCheckConstraint("device_auth_challenge_nonce_check", "length(nonce) = 32");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceCredential", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<string>("Algorithm")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasColumnName("algorithm")
+                        .HasDefaultValueSql("'ed25519'");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<string>("KeyFingerprint")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("key_fingerprint");
+
+                    b.Property<DateTimeOffset?>("LastUsedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_used_at");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<Guid?>("PairingId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("pairing_id");
+
+                    b.Property<byte[]>("PublicKey")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("public_key");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("revoked_at");
+
+                    b.Property<Guid?>("RevokedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("revoked_by");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("status");
+
+                    b.HasKey("Id")
+                        .HasName("device_credential_pkey");
+
+                    b.HasIndex("DeviceId")
+                        .IsUnique()
+                        .HasDatabaseName("device_credential_one_active_key")
+                        .HasFilter("status = 'active'");
+
+                    b.HasIndex("KeyFingerprint")
+                        .IsUnique()
+                        .HasDatabaseName("device_credential_key_fingerprint_key");
+
+                    b.ToTable("device_credential", null, t =>
+                        {
+                            t.HasCheckConstraint("device_credential_algorithm_check", "algorithm = 'ed25519'");
+
+                            t.HasCheckConstraint("device_credential_key_fingerprint_check", "key_fingerprint ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("device_credential_public_key_check", "length(public_key) = 32");
+
+                            t.HasCheckConstraint("device_credential_status_check", "status IN ('active','revoked')");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceHeartbeat", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<string>("ActiveManifestHash")
+                        .HasColumnType("text")
+                        .HasColumnName("active_manifest_hash");
+
+                    b.Property<float?>("CpuPercent")
+                        .HasColumnType("real")
+                        .HasColumnName("cpu_percent");
+
+                    b.Property<float?>("CpuTempC")
+                        .HasColumnType("real")
+                        .HasColumnName("cpu_temp_c");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<long?>("DiskFreeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("disk_free_bytes");
+
+                    b.Property<float?>("MemoryPercent")
+                        .HasColumnType("real")
+                        .HasColumnName("memory_percent");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("PlayerStatus")
+                        .HasColumnType("text")
+                        .HasColumnName("player_status");
+
+                    b.Property<DateTimeOffset>("RecordedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("recorded_at");
+
+                    b.HasKey("Id")
+                        .HasName("device_heartbeat_pkey");
+
+                    b.HasIndex("RecordedAt")
+                        .HasDatabaseName("device_heartbeat_time_idx");
+
+                    b.HasIndex("DeviceId", "RecordedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("device_heartbeat_device_time_idx");
+
+                    b.ToTable("device_heartbeat", (string)null);
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DevicePairing", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<DateTimeOffset?>("ClaimedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("claimed_at");
+
+                    b.Property<Guid?>("ClaimedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("claimed_by");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("code");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<string>("DeviceInfo")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("device_info")
+                        .HasDefaultValueSql("'{}'");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("KeyFingerprint")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("key_fingerprint");
+
+                    b.Property<Guid?>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<byte[]>("PublicKey")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("public_key");
+
+                    b.Property<IPAddress>("RequesterIp")
+                        .HasColumnType("inet")
+                        .HasColumnName("requester_ip");
+
+                    b.HasKey("Id")
+                        .HasName("device_pairing_pkey");
+
+                    b.HasIndex("Code")
+                        .IsUnique()
+                        .HasDatabaseName("device_pairing_open_code_key")
+                        .HasFilter("claimed_at IS NULL");
+
+                    b.HasIndex("KeyFingerprint", "CreatedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("device_pairing_fingerprint_idx");
+
+                    b.ToTable("device_pairing", null, t =>
+                        {
+                            t.HasCheckConstraint("device_pairing_code_check", "code ~ '^[0-9A-HJKMNP-TV-Z]{8}$'");
+
+                            t.HasCheckConstraint("device_pairing_key_fingerprint_check", "key_fingerprint ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("device_pairing_public_key_check", "length(public_key) = 32");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceState", b =>
+                {
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<Guid?>("ActiveDeploymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("active_deployment_id");
+
+                    b.Property<string>("ActiveManifestHash")
+                        .HasColumnType("text")
+                        .HasColumnName("active_manifest_hash");
+
+                    b.Property<string>("BootId")
+                        .HasColumnType("text")
+                        .HasColumnName("boot_id");
+
+                    b.Property<bool?>("ClockSynced")
+                        .HasColumnType("boolean")
+                        .HasColumnName("clock_synced");
+
+                    b.Property<float?>("CpuPercent")
+                        .HasColumnType("real")
+                        .HasColumnName("cpu_percent");
+
+                    b.Property<float?>("CpuTempC")
+                        .HasColumnType("real")
+                        .HasColumnName("cpu_temp_c");
+
+                    b.Property<Guid?>("CurrentAdvertisementId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("current_advertisement_id");
+
+                    b.Property<Guid?>("CurrentItemId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("current_item_id");
+
+                    b.Property<DateTimeOffset?>("CurrentItemStartedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("current_item_started_at");
+
+                    b.Property<long?>("DiskFreeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("disk_free_bytes");
+
+                    b.Property<long?>("DiskTotalBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("disk_total_bytes");
+
+                    b.Property<bool?>("DisplayConnected")
+                        .HasColumnType("boolean")
+                        .HasColumnName("display_connected");
+
+                    b.Property<int?>("DisplayHeight")
+                        .HasColumnType("integer")
+                        .HasColumnName("display_height");
+
+                    b.Property<float?>("DisplayRefreshHz")
+                        .HasColumnType("real")
+                        .HasColumnName("display_refresh_hz");
+
+                    b.Property<int?>("DisplayWidth")
+                        .HasColumnType("integer")
+                        .HasColumnName("display_width");
+
+                    b.Property<string>("Inventory")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("inventory");
+
+                    b.Property<DateTimeOffset?>("InventoryAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("inventory_at");
+
+                    b.Property<DateTimeOffset?>("LastHeartbeatAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_heartbeat_at");
+
+                    b.Property<IPAddress>("LastIp")
+                        .HasColumnType("inet")
+                        .HasColumnName("last_ip");
+
+                    b.Property<DateTimeOffset?>("LastPlaybackErrorAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_playback_error_at");
+
+                    b.Property<string>("LastPlaybackErrorCode")
+                        .HasColumnType("text")
+                        .HasColumnName("last_playback_error_code");
+
+                    b.Property<DateTimeOffset>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_seen_at");
+
+                    b.Property<DateTimeOffset?>("LastSyncAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_sync_at");
+
+                    b.Property<float?>("MemoryPercent")
+                        .HasColumnType("real")
+                        .HasColumnName("memory_percent");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("PlayerStatus")
+                        .HasColumnType("text")
+                        .HasColumnName("player_status");
+
+                    b.Property<string>("PlayerVersion")
+                        .HasColumnType("text")
+                        .HasColumnName("player_version");
+
+                    b.Property<string>("PreviousManifestHash")
+                        .HasColumnType("text")
+                        .HasColumnName("previous_manifest_hash");
+
+                    b.Property<string>("SyncErrorCode")
+                        .HasColumnType("text")
+                        .HasColumnName("sync_error_code");
+
+                    b.Property<string>("SyncErrorMessage")
+                        .HasColumnType("text")
+                        .HasColumnName("sync_error_message");
+
+                    b.Property<string>("SyncState")
+                        .HasColumnType("text")
+                        .HasColumnName("sync_state");
+
+                    b.Property<int?>("ThrottledFlags")
+                        .HasColumnType("integer")
+                        .HasColumnName("throttled_flags");
+
+                    b.Property<string>("UpdateState")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("update_state");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<long?>("UptimeSeconds")
+                        .HasColumnType("bigint")
+                        .HasColumnName("uptime_seconds");
+
+                    b.HasKey("DeviceId")
+                        .HasName("device_state_pkey");
+
+                    b.ToTable("device_state", null, t =>
+                        {
+                            t.HasCheckConstraint("device_state_player_status_check", "player_status IN ('pairing','idle','playing','fallback','error')");
+
+                            t.HasCheckConstraint("device_state_sync_state_check", "sync_state IN ('idle','downloading','staged','failed')");
+                        });
+
+                    b.HasAnnotation("Npgsql:StorageParameter:fillfactor", 70);
+                });
+
             modelBuilder.Entity("Signora.Core.Organizations.AppUser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -280,6 +838,136 @@ namespace Signora.Core.Data.Migrations
                         .HasForeignKey("OrganizationId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("audit_log_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.Device", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_created_by_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_organization_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("RevokedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_revoked_by_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceAccessToken", b =>
+                {
+                    b.HasOne("Signora.Core.Devices.DeviceCredential", null)
+                        .WithMany()
+                        .HasForeignKey("CredentialId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_access_token_credential_id_fkey");
+
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_access_token_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_access_token_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceCredential", b =>
+                {
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_credential_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_credential_organization_id_fkey");
+
+                    b.HasOne("Signora.Core.Devices.DevicePairing", null)
+                        .WithMany()
+                        .HasForeignKey("PairingId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("device_credential_pairing_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("RevokedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_credential_revoked_by_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceHeartbeat", b =>
+                {
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("device_heartbeat_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_heartbeat_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DevicePairing", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("ClaimedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_pairing_claimed_by_fkey");
+
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_pairing_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_pairing_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceState", b =>
+                {
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithOne()
+                        .HasForeignKey("Signora.Core.Devices.DeviceState", "DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("device_state_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_state_organization_id_fkey");
                 });
 
             modelBuilder.Entity("Signora.Core.Organizations.Membership", b =>

@@ -1,6 +1,7 @@
 using Hangfire;
 using Hangfire.PostgreSql;
 using Signora.Core.Data;
+using Signora.Worker;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -15,6 +16,8 @@ builder.Services.AddHangfire(config => config
         options => options.UseNpgsqlConnection(connectionString),
         new PostgreSqlStorageOptions { SchemaName = "hangfire" }));
 builder.Services.AddHangfireServer();
+builder.Services.AddSignoraDatabase(builder.Configuration);
+builder.Services.AddHostedService<RecurringJobRegistration>();
 
 var host = builder.Build();
 host.Run();

@@ -1,0 +1,51 @@
+using Hangfire;
+using Signora.Core.CrossTenant;
+
+namespace Signora.Worker;
+
+/// <summary>
+/// Registers the maintenance jobs (database-schema.md §4.1) once the database answers. It runs in
+/// the background with a capped backoff, so a database that is down or slow at startup is logged
+/// and retried instead of crashing the worker. Recurring schedules are UTC.
+/// </summary>
+internal sealed partial class RecurringJobRegistration(IServiceProvider services, ILogger<RecurringJobRegistration> logger) : BackgroundService
+{
+    private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan MaxRetry = TimeSpan.FromMinutes(1);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        // Leave host startup before the first, possibly slow, database call.
+        await Task.Yield();
+        var retry = FirstRetry;
+        while (true)
+        {
+            try
+            {
+                // Hangfire runs each job in its own DI scope, so a job gets its own DbContext.
+                var recurring = services.GetRequiredService<IRecurringJobManager>();
+                recurring.AddOrUpdate<PruneAuthArtifacts>(PruneAuthArtifacts.JobId, job => job.RunAsync(CancellationToken.None), PruneAuthArtifacts.Cron);
+                recurring.AddOrUpdate<PruneHeartbeats>(PruneHeartbeats.JobId, job => job.RunAsync(CancellationToken.None), PruneHeartbeats.Cron);
+                LogRegistered(logger);
+                return;
+            }
+            catch (Exception exception)
+            {
+                if (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+
+                LogFailed(logger, exception, retry);
+                await Task.Delay(retry, stoppingToken);
+                retry = TimeSpan.FromTicks(Math.Min(retry.Ticks * 2, MaxRetry.Ticks));
+            }
+        }
+    }
+
+    [LoggerMessage(LogLevel.Information, "Recurring jobs registered")]
+    private static partial void LogRegistered(ILogger logger);
+
+    [LoggerMessage(LogLevel.Warning, "Registering recurring jobs failed; retrying in {Retry}")]
+    private static partial void LogFailed(ILogger logger, Exception exception, TimeSpan retry);
+}

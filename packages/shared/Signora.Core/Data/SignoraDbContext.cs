@@ -2,6 +2,7 @@ using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Signora.Core.Audit;
+using Signora.Core.Devices;
 using Signora.Core.Organizations;
 using Signora.Core.Tenancy;
 
@@ -29,6 +30,13 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<AppUser> Users => Set<AppUser>();
     public DbSet<Membership> Memberships => Set<Membership>();
     public DbSet<AuditLog> AuditLog => Set<AuditLog>();
+    public DbSet<Device> Devices => Set<Device>();
+    public DbSet<DevicePairing> DevicePairings => Set<DevicePairing>();
+    public DbSet<DeviceCredential> DeviceCredentials => Set<DeviceCredential>();
+    public DbSet<DeviceAuthChallenge> DeviceAuthChallenges => Set<DeviceAuthChallenge>();
+    public DbSet<DeviceAccessToken> DeviceAccessTokens => Set<DeviceAccessToken>();
+    public DbSet<DeviceState> DeviceStates => Set<DeviceState>();
+    public DbSet<DeviceHeartbeat> DeviceHeartbeats => Set<DeviceHeartbeat>();
 
     /// <summary>
     /// No automatic index per foreign key: every index is declared, named and justified by a query
