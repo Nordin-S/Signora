@@ -138,6 +138,8 @@ Every file the agent writes uses **write tmp → fsync → rename → fsync dir*
 
 ## 5. systemd units
 
+The two player units below are kept as files in `player/systemd/`, together with `signora.tmpfiles` (creates `/run/signora`, `0770 signora:signora`, so the renderer reaches `agent.sock` through the group). Change the files and this section together. Until the image (M5), `player/dev/install-pi.sh` installs them on a development Pi.
+
 ```ini
 # /etc/systemd/system/signora-agent.service
 [Unit]

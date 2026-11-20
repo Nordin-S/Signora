@@ -377,4 +377,19 @@ docker compose ps                 # all healthy, migrate exited 0
 | Web | `npm run dev` in `apps/web` | Vite proxies `/api`, `/auth` and `/healthz` to the API (`SIGNORA_API_URL`, default `http://localhost:5080`) |
 | Player | `uv run signora-agent --config signora.dev.toml --data-dir ./.player-data --run-dir ./.player-data/run` and `uv run signora-renderer --windowed --data-dir ./.player-data --run-dir ./.player-data/run` in `player/` | Dev mode: `signora.dev.toml` points the agent at `http://localhost:5080` with `allow_insecure_http`, mpv in a desktop window, data and socket dirs outside `/var/lib` and `/run` (player-spec.md §7.1). Both take the same `--run-dir`: the agent listens on `agent.sock` there and the renderer connects to it. |
 
+### Watched demo on a development Pi
+
+Until the image (M5), a Pi running Raspberry Pi OS Lite (64-bit) gets the player from the checkout with `player/dev/install-pi.sh <ssh-target> <api-base-url> <dashboard-hint> [ssh options]`. It builds the wheels, exports the locked requirements, copies the matching `uv` for aarch64 (checked against its published SHA-256), and runs `player/dev/setup-pi.sh` as root on the Pi. That script creates the users, the `/var/lib/signora` layout and a release venv on the system Python 3.13, writes `/boot/firmware/signora/signora.toml` (`allow_insecure_http = true`), installs the units from `player/systemd/` and starts them (player-spec.md §3–§5). A rerun installs a new release and keeps the device's key and state.
+
+For the phone to claim it, `player/dev/run-demo-api.sh <tailnet-host> <lan-ip>` runs the API with two listeners:
+- **App host** (SPA, `/api/v1`, `/auth`) on `127.0.0.1:5080`, published with the mock IdP (`:8443`) by `tailscale serve`, so only the tailnet can reach them. The session cookies are `Secure`, so the phone needs HTTPS. The mock IdP signs anyone in as the owner, so it must never be reachable from the LAN or the internet.
+- **Device host** (`/device/v1` only) on `<lan-ip>:5081` over plain http for the Pi. Open the host firewall for the Pi's address only, and close it again afterwards.
+
+Known snags:
+- **Tailscale setup:** HTTPS certificates must be enabled for the tailnet, and the user needs `sudo tailscale set --operator=$USER` once.
+- **The owner's login binding:** the dev owner is bound to the issuer and subject of their first login. A login through the tailnet issuer is a different identity and gets "no access". Clear `app_user.oidc_issuer`/`oidc_subject` for the owner before and after the demo so the next login binds again.
+- **Curly quotes on iOS:** Smart Punctuation turns the mock IdP's claims JSON into curly quotes, so the claims are silently dropped (`unknown_user`). Turn it off for the demo.
+
+The M1 run (#49) used this setup.
+
 Commands will be added to `CLAUDE.md` as each component is scaffolded.

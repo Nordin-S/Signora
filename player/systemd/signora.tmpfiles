@@ -1,0 +1,3 @@
+# /etc/tmpfiles.d/signora.conf: the agent's IPC socket directory (player-spec.md §5, §8).
+# The renderer reaches /run/signora/agent.sock through the shared group.
+d /run/signora 0770 signora signora -
