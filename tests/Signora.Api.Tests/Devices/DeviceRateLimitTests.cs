@@ -19,13 +19,84 @@ public sealed class DeviceRateLimitTests(PostgresFixture postgres)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    /// <summary>A client from its own documentation-range IP, so audit rows of other tests never match.</summary>
-    private static (HttpClient Client, IPAddress Ip) ClientFrom(WebApplication app)
+    /// <summary>
+    /// A client from its own documentation-range /64 (limits and audit windows key on the /64), so
+    /// audit rows of other tests never match. <paramref name="host"/> picks the address within it.
+    /// </summary>
+    private static (HttpClient Client, IPAddress Ip) ClientFrom(WebApplication app, string? prefix = null, int host = 1)
     {
-        var ip = IPAddress.Parse("2001:db8::" + string.Join(':', Guid.NewGuid().ToString("N").Chunk(4).Take(4).Select(c => new string(c))));
+        prefix ??= NewPrefix();
+        var ip = IPAddress.Parse($"{prefix}::{host:x}");
         var client = app.GetTestClient();
         client.DefaultRequestHeaders.Add("CF-Connecting-IP", ip.ToString());
         return (client, ip);
+    }
+
+    /// <summary>A random /64 in 2001:db8::/32.</summary>
+    private static string NewPrefix() =>
+        "2001:db8:" + string.Join(':', Guid.NewGuid().ToString("N").Chunk(4).Take(2).Select(c => new string(c)));
+
+    /// <summary>Review fix: one client usually holds a whole IPv6 /64, so the limits key on the /64.</summary>
+    [Fact]
+    public async Task Addresses_in_one_IPv6_64_share_a_limit_and_an_audit_window()
+    {
+        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString);
+        var prefix = NewPrefix();
+
+        // Rotating through the /64: 30 hosts use up the burst, the 31st and 32nd are limited.
+        var statuses = new List<HttpStatusCode>();
+        var ips = new List<IPAddress>();
+        for (var host = 1; host <= 32; host++)
+        {
+            var (client, ip) = ClientFrom(app, prefix, host);
+            using var _client = client;
+            using var response = await new TestDevice().PairAsync(client);
+            statuses.Add(response.StatusCode);
+            ips.Add(ip);
+        }
+
+        Assert.Equal(30, statuses.Count(s => s == HttpStatusCode.Created));
+        Assert.Equal(2, statuses.Count(s => s == HttpStatusCode.TooManyRequests));
+
+        // Another /64 is unaffected.
+        var (other, _) = ClientFrom(app);
+        using (other)
+        {
+            using var response = await new TestDevice().PairAsync(other);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        }
+
+        await using var db = postgres.CreateContext();
+        var rows = await db.AuditLog.IgnoreQueryFilters()
+            .Where(a => a.Action == "device.pairing_rejected" && a.Ip != null && ips.Contains(a.Ip))
+            .ToListAsync(Ct);
+        Assert.Single(rows);
+    }
+
+    /// <summary>Review fix: every device request is limited per IP before authentication.</summary>
+    [Fact]
+    public async Task Bogus_bearer_tokens_are_limited_per_IP_before_authentication()
+    {
+        await using var app = await TestApi.StartAsync(
+            map: a => a.MapDeviceApi().RequireDeviceToken().MapGet("/probe", () => "ok"),
+            connectionString: postgres.AppConnectionString);
+        var (client, _) = ClientFrom(app);
+        using var _client = client;
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+
+        var statuses = new ConcurrentBag<HttpStatusCode>();
+        // Small batches: each well-formed token costs a lookup, and the test database is shared.
+        foreach (var batch in Enumerable.Range(0, DeviceRateLimits.DeviceHostPerIpPerMinute + 10).Chunk(10))
+        {
+            await Task.WhenAll(batch.Select(async _ =>
+            {
+                using var response = await client.GetAsync(TestApi.DeviceHost + "/device/v1/probe", Ct);
+                statuses.Add(response.StatusCode);
+            }));
+        }
+
+        Assert.Equal(DeviceRateLimits.DeviceHostPerIpPerMinute, statuses.Count(s => s == HttpStatusCode.Unauthorized));
+        Assert.Equal(10, statuses.Count(s => s == HttpStatusCode.TooManyRequests));
     }
 
     /// <summary>PAIR-6/7: a site with 25 unclaimed screens behind one NAT pairs and polls for a minute.</summary>

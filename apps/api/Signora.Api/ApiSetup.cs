@@ -98,6 +98,8 @@ internal static class ApiSetup
             return next(context);
         });
 
+        // Before authentication, so bogus device tokens are limited before they cost a lookup.
+        app.UseDeviceHostRateLimit();
         app.UseAuthentication();
         app.UseTenant();
         app.RequireTenantForAppApi();

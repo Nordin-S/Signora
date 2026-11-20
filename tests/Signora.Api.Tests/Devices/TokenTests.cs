@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Signora.Api.Devices;
 using Signora.Api.Hosting;
@@ -402,6 +403,156 @@ public sealed class TokenTests(PostgresFixture postgres)
         Assert.All(endpoints, e => Assert.Equal(
             ["device.example.com"],
             e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.IHostMetadata>()?.Hosts));
+    }
+
+    /// <summary>Review fix: the fingerprint is no secret, so unverified attempts must not use up the key's limit.</summary>
+    [Fact]
+    public async Task Requests_with_a_bad_signature_do_not_lock_the_device_out()
+    {
+        var tenant = await postgres.TenantAsync();
+        var device = new TestDevice();
+        await device.ClaimAsync(postgres, tenant.Organization.Id);
+        await using var app = await StartAsync();
+        using var client = app.GetTestClient();
+        var attacker = new TestDevice();
+
+        for (var i = 0; i < DeviceRateLimits.TokenPerKeyPerMinute + 5; i++)
+        {
+            using var forged = await device.TokenAsync(client, (id, nonce) =>
+                Base64Url.EncodeToString(attacker.SignBytes(TestDevice.Message(id, nonce, device.Fingerprint))));
+            Assert.Equal(HttpStatusCode.Unauthorized, forged.StatusCode);
+        }
+
+        using var response = await device.TokenAsync(client);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    /// <summary>Review fix: the anonymous endpoints ignore a bearer token, even a valid one of another organization.</summary>
+    [Fact]
+    public async Task A_bearer_token_on_the_anonymous_endpoints_is_ignored()
+    {
+        var tenantA = await postgres.TenantAsync();
+        var tenantB = await postgres.TenantAsync();
+        var deviceA = new TestDevice();
+        var deviceB = new TestDevice();
+        var (rowA, _) = await deviceA.ClaimAsync(postgres, tenantA.Organization.Id);
+        await deviceB.ClaimAsync(postgres, tenantB.Organization.Id);
+        await using var app = await StartAsync();
+        using var client = app.GetTestClient();
+        using (var issuedB = await deviceB.TokenAsync(client))
+        {
+            var tokenB = (await issuedB.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("accessToken").GetString()!;
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
+        }
+
+        using var tokenA = await deviceA.TokenAsync(client);
+        Assert.Equal(HttpStatusCode.OK, tokenA.StatusCode);
+        Assert.Equal(rowA.Id, (await tokenA.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("deviceId").GetGuid());
+
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+        using var paired = await new TestDevice().PairAsync(client);
+        Assert.Equal(HttpStatusCode.Created, paired.StatusCode);
+    }
+
+    /// <summary>Review fix: a failed audit save keeps the 403 and leaves the window open for the next attempt.</summary>
+    [Fact]
+    public async Task A_failed_token_denied_audit_still_answers_403_and_is_retried()
+    {
+        var tenant = await postgres.TenantAsync();
+        var device = new TestDevice();
+        var (row, _) = await device.ClaimAsync(postgres, tenant.Organization.Id, CredentialStatus.Revoked);
+        var failOnce = new FailAuditOnce("device.token_denied");
+        await using var app = await TestApi.StartAsync(
+            MapProbe,
+            connectionString: postgres.AppConnectionString,
+            configure: b => b.Services.ConfigureDbContext<SignoraDbContext>(o => o.AddInterceptors(failOnce)));
+        using var client = app.GetTestClient();
+
+        using (var first = await device.TokenAsync(client))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, first.StatusCode);
+            Assert.Equal("device_revoked", await ProblemCodeAsync(first));
+        }
+
+        Assert.True(failOnce.Failed);
+        await using (var db = postgres.CreateContext(tenant.Organization.Id))
+        {
+            Assert.Empty(await db.AuditLog.Where(a => a.Action == "device.token_denied" && a.TargetId == row.Id).ToListAsync(Ct));
+        }
+
+        using (var second = await device.TokenAsync(client))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, second.StatusCode);
+        }
+
+        await using (var db = postgres.CreateContext(tenant.Organization.Id))
+        {
+            Assert.Single(await db.AuditLog.Where(a => a.Action == "device.token_denied" && a.TargetId == row.Id).ToListAsync(Ct));
+        }
+    }
+
+    /// <summary>
+    /// Review fix: PruneAuthArtifacts may delete a challenge the moment it is consumed. The endpoint
+    /// has read the nonce by then, so the exchange still succeeds.
+    /// </summary>
+    [Fact]
+    public async Task A_challenge_pruned_right_after_it_is_consumed_still_works()
+    {
+        var tenant = await postgres.TenantAsync();
+        var device = new TestDevice();
+        await device.ClaimAsync(postgres, tenant.Organization.Id);
+        var prune = new PruneAfterConsume(postgres.AppConnectionString);
+        await using var app = await TestApi.StartAsync(
+            MapProbe,
+            connectionString: postgres.AppConnectionString,
+            configure: b => b.Services.ConfigureDbContext<SignoraDbContext>(o => o.AddInterceptors(prune)));
+        using var client = app.GetTestClient();
+
+        using var response = await device.TokenAsync(client);
+
+        Assert.True(prune.Pruned);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    /// <summary>Makes the first save that adds an audit row with <paramref name="action"/> fail.</summary>
+    private sealed class FailAuditOnce(string action) : SaveChangesInterceptor
+    {
+        public bool Failed { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var adding = eventData.Context!.ChangeTracker.Entries<Core.Audit.AuditLog>()
+                .Any(e => e.State == EntityState.Added && e.Entity.Action == action);
+            if (adding && !Failed)
+            {
+                Failed = true;
+                throw new DbUpdateException("Simulated failure.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    /// <summary>Deletes consumed challenges, as PruneAuthArtifacts does, right after the consuming UPDATE.</summary>
+    private sealed class PruneAfterConsume(string connectionString) : DbCommandInterceptor
+    {
+        public bool Pruned { get; private set; }
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            System.Data.Common.DbCommand command, CommandExecutedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("UPDATE device_auth_challenge", StringComparison.Ordinal))
+            {
+                await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var delete = new Npgsql.NpgsqlCommand("DELETE FROM device_auth_challenge WHERE consumed_at IS NOT NULL", connection);
+                await delete.ExecuteNonQueryAsync(cancellationToken);
+                Pruned = true;
+            }
+
+            return result;
+        }
     }
 
     private static Task<HttpResponseMessage> ProbeAsync(HttpClient client, string token)

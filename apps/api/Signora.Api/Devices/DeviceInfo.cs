@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -79,10 +80,38 @@ internal sealed partial class DeviceInfo
         {
             errors[field] = [$"At most {maxLength} characters."];
         }
-        else if (value.Any(char.IsControl))
+        else if (!IsPlainText(value))
         {
-            errors[field] = ["Control characters are not allowed."];
+            errors[field] = ["Control and format characters (bidi overrides, zero-width) and lone surrogates are not allowed."];
         }
+    }
+
+    /// <summary>
+    /// No control or format characters (bidi overrides and zero-width characters can disguise text
+    /// in the dashboard) and no lone surrogates.
+    /// </summary>
+    private static bool IsPlainText(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsSurrogate(value[i]) && !char.IsSurrogatePair(value, i))
+            {
+                return false;
+            }
+
+            var category = CharUnicodeInfo.GetUnicodeCategory(value, i);
+            if (category is UnicodeCategory.Control or UnicodeCategory.Format)
+            {
+                return false;
+            }
+
+            if (char.IsHighSurrogate(value[i]))
+            {
+                i++;
+            }
+        }
+
+        return true;
     }
 
     [GeneratedRegex(@"^[0-9a-f]{2}(:[0-9a-f]{2}){5}\z", RegexOptions.CultureInvariant)]

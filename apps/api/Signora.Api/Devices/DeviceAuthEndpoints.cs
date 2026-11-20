@@ -41,14 +41,18 @@ internal static partial class DeviceAuthEndpoints
 
     public static RouteGroupBuilder MapDeviceAuthEndpoints(this RouteGroupBuilder device)
     {
+        // Anonymous: a bearer token on these requests is ignored, never authenticated (DeviceTokenAuth).
         device.MapPost("/pairing", PairAsync)
+            .AllowAnonymous()
             .RequireRateLimiting(DeviceRateLimits.Pairing)
             .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         device.MapPost("/token/challenge", ChallengeAsync)
+            .AllowAnonymous()
             .RequireRateLimiting(DeviceRateLimits.TokenExchange)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         device.MapPost("/token", TokenAsync)
+            .AllowAnonymous()
             .RequireRateLimiting(DeviceRateLimits.TokenExchange)
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden)
@@ -148,9 +152,9 @@ internal static partial class DeviceAuthEndpoints
 
     /// <summary>
     /// <c>POST /device/v1/token</c>: consumes the challenge, then verifies the signature against the
-    /// key on the credential or the latest pairing. Only then does it answer with the key's state
-    /// (security.md TOK-4): an access token, <c>409 pairing_pending</c>, <c>410 pairing_expired</c>
-    /// or <c>403 device_revoked</c>.
+    /// key on the credential or the latest pairing. Only then does it charge the key's rate limit and
+    /// answer with the key's state (security.md TOK-4): an access token, <c>409 pairing_pending</c>,
+    /// <c>410 pairing_expired</c> or <c>403 device_revoked</c>.
     /// </summary>
     private static async Task<Results<Ok<TokenResponse>, ValidationProblem, ProblemHttpResult>> TokenAsync(
         TokenRequest request,
@@ -158,8 +162,6 @@ internal static partial class DeviceAuthEndpoints
         DeviceAuthLookup lookup,
         TenantContext tenant,
         KeyFingerprintLimiter limiter,
-        AuditWindows auditWindows,
-        AuditTrail audit,
         TimeProvider time,
         HttpContext http,
         ILoggerFactory loggers,
@@ -189,23 +191,19 @@ internal static partial class DeviceAuthEndpoints
 
         var challengeId = request.ChallengeId;
         var fingerprint = request.KeyFingerprint!;
-        using (var lease = limiter.Acquire(fingerprint))
-        {
-            if (!lease.IsAcquired)
-            {
-                DeviceRateLimits.SetRetryAfter(http.Response, lease);
-                return Problem(StatusCodes.Status429TooManyRequests, "rate_limited", null);
-            }
-        }
 
         // Consumed before anything else, so a challenge is used once whatever the outcome (TOK-1).
+        // The nonce is read first: once consumed, PruneAuthArtifacts may delete the row at any time.
         var now = time.GetUtcNow();
-        if (!await db.DeviceAuthChallenges.TryConsumeAsync(challengeId, now, ct))
+        var nonce = await db.DeviceAuthChallenges.AsNoTracking()
+            .Where(c => c.Id == challengeId && c.ConsumedAt == null && c.ExpiresAt > now)
+            .Select(c => c.Nonce)
+            .SingleOrDefaultAsync(ct);
+        if (nonce is null || !await db.DeviceAuthChallenges.TryConsumeAsync(challengeId, now, ct))
         {
             return ChallengeInvalid();
         }
 
-        var nonce = await db.DeviceAuthChallenges.Where(c => c.Id == challengeId).Select(c => c.Nonce).SingleAsync(ct);
         var credential = await lookup.FindCredentialAsync(fingerprint, ct);
         var pairing = credential is null
             ? await db.DevicePairings.AsNoTracking()
@@ -225,6 +223,17 @@ internal static partial class DeviceAuthEndpoints
             return ChallengeInvalid();
         }
 
+        // Charged only once the signature verifies: the fingerprint is no secret, so counting
+        // failed attempts would let anyone lock a device out. Those count against the IP limit.
+        using (var lease = limiter.Acquire(fingerprint))
+        {
+            if (!lease.IsAcquired)
+            {
+                DeviceRateLimits.SetRetryAfter(http.Response, lease);
+                return Problem(StatusCodes.Status429TooManyRequests, "rate_limited", null);
+            }
+        }
+
         var logger = loggers.CreateLogger(typeof(DeviceAuthEndpoints));
         if (credential is null)
         {
@@ -242,11 +251,12 @@ internal static partial class DeviceAuthEndpoints
         if (credential.Status == CredentialStatus.Revoked)
         {
             // Once per credential per hour, so a revoked key cannot flood the audit log (TOK-8).
-            if (auditWindows.TryOpen("device.token_denied", credential.Id.ToString()))
-            {
-                audit.Record("device.token_denied", "device", credential.DeviceId, new Dictionary<string, object?> { ["credentialId"] = credential.Id });
-                await db.SaveChangesAsync(ct);
-            }
+            await AuditWindows.RecordOnceAsync(
+                http,
+                "device.token_denied",
+                credential.Id.ToString(),
+                audit => audit.Record("device.token_denied", "device", credential.DeviceId, new Dictionary<string, object?> { ["credentialId"] = credential.Id }),
+                ct);
 
             LogRevokedKey(logger, credential.DeviceId, credential.Id);
             return Problem(StatusCodes.Status403Forbidden, "device_revoked", "This device's key is revoked.");

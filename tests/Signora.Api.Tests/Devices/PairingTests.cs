@@ -55,6 +55,17 @@ public sealed class PairingTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task Emoji_and_other_scripts_are_plain_text()
+    {
+        await using var app = await StartAsync();
+        using var client = app.GetTestClient();
+
+        using var response = await new TestDevice().PairAsync(client, new { hostname = "skärm-📺-東京" });
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Device_info_is_optional()
     {
         await using var app = await StartAsync();
@@ -107,6 +118,9 @@ public sealed class PairingTests(PostgresFixture postgres)
         { "deviceInfo.serial", new { serial = new string('s', 65) } },
         { "deviceInfo.hostname", new { hostname = "evil\u001b[2Jhost" } },
         { "deviceInfo.playerVersion", new { playerVersion = "1.0\n<script>" } },
+        { "deviceInfo.model", new { model = "Pi ‮gnp.exe" } }, // right-to-left override
+        { "deviceInfo.hostname", new { hostname = "sig​nora" } }, // zero-width space
+        { "deviceInfo.serial", new { serial = "abc﻿" } }, // zero-width no-break space
         { "deviceInfo.macs", new { macs = Enumerable.Repeat("dc:a6:32:01:02:03", 9).ToArray() } },
         { "deviceInfo.macs", new { macs = new List<string> { "DC-A6-32-01-02-03" } } },
         { "deviceInfo.macs", new { macs = new List<string> { "dc:a6:32:01:02:03\n" } } },
@@ -123,6 +137,24 @@ public sealed class PairingTests(PostgresFixture postgres)
         using var response = await new TestDevice().PairAsync(client, deviceInfo);
 
         await AssertValidationErrorAsync(response, field);
+    }
+
+    /// <summary>PAIR-9: a lone surrogate, sent as a JSON escape (serializers on the client side replace it).</summary>
+    [Theory]
+    [InlineData(@"lone \ud800 high")]
+    [InlineData(@"lone \udc00 low")]
+    [InlineData(@"\udc00\ud800 reversed")]
+    public async Task Lone_surrogates_are_rejected(string escapedModel)
+    {
+        await using var app = await StartAsync();
+        using var client = app.GetTestClient();
+        var json = "{\"publicKey\":\"" + new TestDevice().PublicKeyText + "\",\"deviceInfo\":{\"model\":\"" + escapedModel + "\"}}";
+
+        using var response = await client.PostAsync(
+            TestApi.DeviceHost + "/device/v1/pairing", new StringContent(json, System.Text.Encoding.UTF8, "application/json"), Ct);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("validation_failed", await ProblemCodeAsync(response));
     }
 
     [Fact]
