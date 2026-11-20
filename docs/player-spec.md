@@ -273,10 +273,13 @@ stateDiagram-v2
   Authenticating --> Pairing: 409 pairing_pending / 410 / 401 unknown_key
   Authenticating --> Wipe: 403 device_revoked
   Running --> Wipe: 403 device_revoked
+  Running --> Pairing: token refresh gets 409 / 410 / 401 unknown_key
   Wipe --> NeedKey
 ```
 
 Network failures never change the top-level state. In `Authenticating`, the agent works offline: it keeps the renderer playing `active` and retries with backoff.
+
+Entering `Pairing` forgets the last server config and device name (`state/agent-config.json`), so the idle screen never shows a previous claim's name (security.md PAIR-3). Once the token arrives, the spent code leaves the screen: black until the first check-in names the device. Pairing deadlines (code expiry, next retry) are kept on the monotonic clock; every screen refresh (at least every 5 s) turns them into wall-clock `expiresAt`/`retryAt` again, so an NTP correction while a code is shown does not end its countdown early. A refresh resends the screen only when that time moved by over 2 s. The 5 s poll and `Retry-After` delays are jittered ±10 % like every other interval.
 
 ### 6.3 Tasks in `Running`
 
@@ -289,7 +292,7 @@ Network failures never change the top-level state. In `Authenticating`, the agen
 | commands | check-in result | Persisted before execution |
 | updater | check-in result | Never runs while a sync is `Activating` |
 | ipc server | always | Accepts one renderer connection, replaces it on reconnect |
-| watchdog | 20 s | Sends `WATCHDOG=1` only if the event loop is responsive and no task has been wedged for over 120 s |
+| watchdog | 20 s | Sends `WATCHDOG=1` only if the event loop is responsive and no task has been wedged for over 120 s: every HTTP request and every blocking call run in a thread (sysfs, statvfs, subprocesses, the wipe) is tracked while it runs, and one running for over 120 s withholds the ping (`signora_agent.watchdog`) |
 
 ### 6.4 SQLite schema (`state/agent.db`)
 

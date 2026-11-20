@@ -14,6 +14,8 @@ from typing import Any
 
 import httpx
 
+from signora_agent.watchdog import busy
+
 log = logging.getLogger(__name__)
 
 PAIRING = "/device/v1/pairing"
@@ -86,7 +88,8 @@ class DeviceApi:
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
         try:
-            response = await self._client.post(path, content=content, headers=headers)
+            with busy(path):
+                response = await self._client.post(path, content=content, headers=headers)
         except httpx.HTTPError as error:
             raise Unreachable(f"{path}: {type(error).__name__}") from None
         date = _http_date(response.headers.get("Date"))
@@ -127,7 +130,7 @@ def _retry_after(value: str | None, date: datetime | None) -> float | None:
     if not value:
         return None
     value = value.strip()
-    if value.isdigit():
+    if value.isascii() and value.isdigit():  # not `²`, which isdigit() accepts
         seconds = float(value)
     else:
         at = _http_date(value)

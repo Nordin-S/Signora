@@ -272,7 +272,10 @@ def test_pair_claim_check_in_revoke_and_pair_again(
             # Next check-in 401, next token 403 device_revoked: wipe, new key, new code.
             await until(lambda: link.last(ShowBlack), "the wipe", timeout=120)
             again = await until(
-                lambda: (p := link.last(ShowPairing)) and p != pairing and p, "a new code"
+                lambda: (
+                    (p := link.last(ShowPairing)) and p.display_code != pairing.display_code and p
+                ),
+                "a new code",
             )
             assert again.display_code != pairing.display_code
             assert not (data_dir / "cache").exists()

@@ -44,13 +44,14 @@ class FakeClock(Clock):
     def __init__(self) -> None:
         super().__init__(random.Random(7))
         self.t = 0.0
+        self.step = timedelta(0)  # the wall clock's correction, e.g. when NTP syncs
         self.sleeps: list[float] = []
 
     def monotonic(self) -> float:
         return self.t
 
     def now(self) -> datetime:
-        return DEVICE_T0 + timedelta(seconds=self.t)
+        return DEVICE_T0 + self.step + timedelta(seconds=self.t)
 
     async def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
@@ -93,6 +94,7 @@ class FakeServer:
         self.device_name = "Lobby TV"
         self.rotation = 0
         self.issued: list[str] = []  # every token and code handed out, for the log checks
+        self.token_delay = 0.0  # virtual seconds each /token takes
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
@@ -184,6 +186,7 @@ class FakeServer:
 
     def _token(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         assert "Authorization" not in request.headers
+        self.clock.t += self.token_delay
         nonce = self.challenges.pop(body["challengeId"], None)
         if nonce is None:
             return problem(401, "challenge_invalid")

@@ -7,7 +7,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,7 @@ from signora_common.ipc import (
 CHECK_IN = "/device/v1/check-in"
 PAIRING = "/device/v1/pairing"
 TOKEN = "/device/v1/token"
+DEVICE_T0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
 SETTINGS = Settings("https://device.example.com", "app.example.com")
 
 
@@ -157,13 +158,12 @@ async def test_pairing_rate_limited_without_a_code(
     async with harness() as h:
         await eventually(lambda: h.link.screens(ShowPairingUnavailable))
         unavailable = h.link.screens(ShowPairingUnavailable)[0]
-        assert unavailable.retry_at == h.clock.now().__class__.fromisoformat(
-            "2026-11-20T10:02:00+00:00"
-        )
-        # It retries after Retry-After and then shows a code.
+        # Retry-After, jittered ±10 % (sync-protocol.md §2), on the device's clock.
+        after = (unavailable.retry_at - DEVICE_T0).total_seconds()
+        assert 108 <= after <= 132
         await eventually(lambda: h.link.screens(ShowPairing))
         retried_at = h.server.requests[1].at
-        assert retried_at == pytest.approx(120, abs=1)
+        assert retried_at == pytest.approx(after, abs=1)
 
 
 async def test_pairing_rate_limited_keeps_the_last_code_until_it_expires(
@@ -308,10 +308,11 @@ async def test_revoked_device_wipes_and_pairs_again_with_a_new_key(
         server.revoke()
         await eventually(lambda: len(h.link.screens(ShowPairing)) >= 2)
 
-        black = h.link.screens(ShowBlack)
-        assert black and h.link.shown.index(black[0]) < h.link.shown.index(
-            h.link.screens(ShowPairing)[1]
-        )
+        # Idle, then black for the wipe, then the new code.
+        shown = h.link.shown
+        idle = max(i for i, screen in enumerate(shown) if isinstance(screen, ShowIdle))
+        second = shown.index(h.link.screens(ShowPairing)[1])
+        assert any(isinstance(screen, ShowBlack) for screen in shown[idle:second])
         for name in ("cache", "deployments", "active", "state"):
             assert not (h.data_dir / name).exists() and not (h.data_dir / name).is_symlink()
         assert (h.data_dir / "releases").exists()  # the player release stays
@@ -355,12 +356,13 @@ async def test_no_other_check_in_response_wipes(
         await paired(h, eventually)
         (h.data_dir / "cache").mkdir()
         fingerprint = h.fingerprint()
+        before = len(h.link.shown)
         server.script(CHECK_IN, *[problem(status, code) for _ in range(3)])
         count = len(h.check_ins())
         await eventually(lambda: len(h.check_ins()) >= count + 5)
         assert h.fingerprint() == fingerprint
         assert (h.data_dir / "cache").exists()
-        assert not h.link.screens(ShowBlack)
+        assert not any(isinstance(screen, ShowBlack) for screen in h.link.shown[before:])
 
 
 @pytest.mark.parametrize(("status", "code"), [(403, "forbidden"), (500, "internal_error")])
@@ -494,3 +496,88 @@ async def test_oversized_reports_are_clamped_before_sending(
 def test_clamp_keeps_nulls_and_numbers() -> None:
     payload = {"a": None, "b": 1.5, "c": [None], "d": {"e": "x" * 201}}
     assert clamp(payload) == {"a": None, "b": 1.5, "c": [None], "d": {"e": "x" * 200}}
+
+
+async def test_clock_step_keeps_the_countdown_right(
+    harness: Any, eventually: Any, clock: Any
+) -> None:
+    """NTP corrects the wall clock by an hour while a code is shown (no RTC on a Pi 4): the
+    screen's expiry moves with it, so the countdown still shows the time left."""
+    async with harness() as h:
+        await eventually(lambda: h.link.screens(ShowPairing))
+        first = h.link.screens(ShowPairing)[0]
+        left = (first.expires_at - clock.now()).total_seconds()
+        clock.step = timedelta(hours=1)
+        await eventually(
+            lambda: h.link.screen.expires_at > first.expires_at + timedelta(minutes=59)
+        )
+        shown = h.link.screen
+        assert shown.display_code == first.display_code
+        assert (shown.expires_at - clock.now()).total_seconds() <= left
+        assert (shown.expires_at - clock.now()).total_seconds() > 0
+
+
+async def test_drift_does_not_resend_the_pairing_screen(
+    harness: Any, eventually: Any, clock: Any
+) -> None:
+    async with harness() as h:
+        await eventually(lambda: TOKEN in h.server.paths())
+        clock.step = timedelta(seconds=1)  # within CLOCK_STEP
+        polls = len(h.server.bodies(TOKEN))
+        await eventually(lambda: len(h.server.bodies(TOKEN)) >= polls + 3)
+        assert len(h.link.screens(ShowPairing)) == 1
+
+
+async def test_pairing_poll_is_jittered(harness: Any, eventually: Any) -> None:
+    async with harness() as h:
+        await eventually(lambda: len(h.server.bodies(TOKEN)) >= 6)
+        times = [s.at for s in h.server.requests if s.path == TOKEN][:6]
+    gaps = [b - a for a, b in itertools.pairwise(times)]
+    assert all(4.5 <= gap <= 5.5 for gap in gaps)
+    assert len(set(gaps)) > 1
+
+
+async def test_claimed_code_leaves_the_screen_before_the_first_check_in(
+    harness: Any, eventually: Any, server: Any
+) -> None:
+    server.script(CHECK_IN, *[httpx.ConnectError("offline") for _ in range(5)])
+    async with harness() as h:
+        await eventually(lambda: h.link.screens(ShowPairing))
+        server.claim()
+        await eventually(lambda: isinstance(h.link.screen, ShowBlack))
+        await eventually(lambda: len(h.check_ins()) >= 3)
+        assert isinstance(h.link.screen, ShowBlack)  # never back to the spent code
+        await eventually(lambda: h.link.screens(ShowIdle))
+
+
+async def test_a_new_pairing_forgets_the_old_name(
+    harness: Any, eventually: Any, server: Any, problem: Any
+) -> None:
+    """PAIR-3: after pairing again the screen must name the new claim, never the old one."""
+    async with harness() as h:
+        await paired(h, eventually)
+    state = h.data_dir / "state" / "agent-config.json"
+    assert state.exists()
+    server.requests.clear()
+    server.keys.clear()  # the server no longer knows this key: 401 unknown_key
+    server.device_name = "Back office"
+    async with harness() as h:
+        await eventually(lambda: PAIRING in h.server.paths())
+        assert not state.exists()
+        h.server.claim()
+        await eventually(lambda: getattr(h.link.screen, "device_name", None) == "Back office")
+        after_pairing = h.link.shown[h.link.shown.index(h.link.screens(ShowPairing)[0]) :]
+        assert all(s.device_name == "Back office" for s in after_pairing if isinstance(s, ShowIdle))
+
+
+async def test_a_401_retry_reports_a_fresh_device_time(
+    harness: Any, eventually: Any, server: Any, problem: Any
+) -> None:
+    async with harness() as h:
+        await paired(h, eventually)
+        server.token_delay = 20.0
+        server.script(CHECK_IN, problem(401, "token_expired"))
+        count = len(h.check_ins())
+        await eventually(lambda: len(h.check_ins()) >= count + 2)
+        refused, retried = h.check_ins()[count : count + 2]
+        assert retried["deviceTime"] > refused["deviceTime"]

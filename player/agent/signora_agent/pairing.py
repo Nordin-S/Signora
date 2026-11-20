@@ -5,7 +5,6 @@ exception message (security.md TOK-5). Neither does the pairing code: the screen
 log does not.
 """
 
-import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,6 +21,7 @@ from signora_agent.api import invalid_response as _invalid
 from signora_agent.identity import Identity, b64url, record_device
 from signora_agent.ipc import RendererLink
 from signora_agent.timing import TOKEN_BACKOFF, Backoff, Clock
+from signora_agent.watchdog import blocking
 from signora_common.ipc import Network, ShowPairing, ShowPairingUnavailable
 
 log = logging.getLogger(__name__)
@@ -126,10 +126,18 @@ class Tokens:
         self._token = None
 
 
-@dataclass
+@dataclass(frozen=True)
 class _Code:
-    screen: ShowPairing
+    display_code: str
+    claim_url: str
+    expires: float  # monotonic: the wall clock may step when NTP syncs (no RTC on a Pi 4)
     poll_interval: float
+
+
+# A screen's wall-clock time is rebuilt from the monotonic deadline on every refresh, but only
+# sent again when it moved by more than this (a clock step), so the screen is not re-rendered for
+# drift.
+CLOCK_STEP = 2.0
 
 
 class Pairing:
@@ -156,7 +164,7 @@ class Pairing:
         self._device_info = device_info
         self._network = network or system.network
         self._code: _Code | None = None
-        self._retry_at: datetime | None = None  # when the next /pairing is due, if one failed
+        self._retry: float | None = None  # monotonic: when the next /pairing is due, if one failed
 
     async def run(self) -> Token:
         """Returns the first token. Raises Revoked."""
@@ -180,9 +188,9 @@ class Pairing:
                     poll_backoff.reset()
                     need_code = False
                     assert self._code is not None
-                    delay = self._code.poll_interval
+                    delay = self._clock.jittered(self._code.poll_interval)
                 if need_code:
-                    self._retry_at = self._clock.now() + timedelta(seconds=delay)
+                    self._retry = self._clock.monotonic() + delay
                 await self._wait(delay)
                 continue
 
@@ -193,7 +201,8 @@ class Pairing:
                     raise Revoked from None
                 if error.code == "pairing_pending":
                     poll_backoff.reset()
-                    delay = self._code.poll_interval if self._code else DEFAULT_POLL_INTERVAL
+                    poll = self._code.poll_interval if self._code else DEFAULT_POLL_INTERVAL
+                    delay = self._clock.jittered(poll)
                 elif error.code in ("pairing_expired", "unknown_key"):
                     log.info("the pairing code expired; getting a new one")
                     need_code = True
@@ -205,14 +214,14 @@ class Pairing:
                 delay = poll_backoff.next()
                 log.warning("pairing poll failed (%s); retrying in %.0f s", error, delay)
             else:
-                self._claimed(token)
+                await self._claimed(token)
                 return token
             await self._wait(delay)
 
     async def _new_code(self) -> Token | None:
         """`POST /pairing`. A key that is already bound (`409 device_has_credential`, e.g. after
         losing device.json) goes straight to `/token`: returns its token."""
-        info = await asyncio.to_thread(self._device_info)
+        info = await blocking("device info", self._device_info)
         try:
             reply = await self._api.post(
                 PAIRING, {"publicKey": b64url(self._identity.public_key), "deviceInfo": info}
@@ -224,9 +233,10 @@ class Pairing:
             token = await authenticate(self._api, self._identity, self._clock)
             if token is None:
                 raise
-            self._claimed(token)
+            await self._claimed(token)
             return token
         body = reply.body
+        previous = self._code
         try:
             server_expiry = _datetime.validate_python(body["expiresAt"])
             poll = body.get("pollIntervalSeconds", DEFAULT_POLL_INTERVAL)
@@ -236,23 +246,25 @@ class Pairing:
             # measured on the server's clock (its Date header), clamped to a code's lifetime.
             remaining = server_expiry - reply.date if reply.date else CODE_LIFETIME
             remaining = min(max(remaining, timedelta(0)), CODE_LIFETIME)
-            screen = ShowPairing(
+            code = _Code(
                 display_code=body["displayCode"],
                 claim_url=body["claimUrl"],
-                expires_at=self._clock.now() + remaining,
-                network=await asyncio.to_thread(self._network),
-                dashboard_hint=self._hint,
+                expires=self._clock.monotonic() + remaining.total_seconds(),
+                poll_interval=min(max(float(poll), 1.0), 60.0),
             )
+            self._code = code
+            await self._refresh_screen()  # validates the code and the claim URL
         except (KeyError, ValueError, TypeError, ValidationError):
+            self._code = previous
             raise _invalid("pairing") from None
-        self._code = _Code(screen, min(max(float(poll), 1.0), 60.0))
-        self._retry_at = None
-        self._link.show(screen)
+        self._retry = None
         log.info("showing a new pairing code; it expires in %d s", remaining.total_seconds())
         return None
 
-    def _claimed(self, token: Token) -> None:
-        record_device(
+    async def _claimed(self, token: Token) -> None:
+        await blocking(
+            "device.json",
+            record_device,
             self._identity_dir,
             token.device_id,
             token.organization_id,
@@ -261,8 +273,9 @@ class Pairing:
         )
 
     async def _wait(self, seconds: float) -> None:
-        """Sleeps, waking every few seconds to keep the screen current: the network line, and the
-        switch to "unavailable" when the last code expires before the retry."""
+        """Sleeps, waking every few seconds to keep the screen current: the network line, the
+        times after a clock step, and the switch to "unavailable" when the last code expires
+        before the retry."""
         end = self._clock.monotonic() + seconds
         while True:
             await self._refresh_screen()
@@ -271,12 +284,33 @@ class Pairing:
                 return
             await self._clock.sleep(min(left, SCREEN_REFRESH))
 
+    def _wall(self, deadline: float, shown: datetime | None) -> datetime:
+        """The monotonic `deadline` on the device's wall clock as it reads now; `shown` when that
+        is within CLOCK_STEP of it, so drift does not change the message."""
+        wall = self._clock.now() + timedelta(seconds=max(0.0, deadline - self._clock.monotonic()))
+        if shown is not None and abs((wall - shown).total_seconds()) <= CLOCK_STEP:
+            return shown
+        return wall
+
     async def _refresh_screen(self) -> None:
-        network = await asyncio.to_thread(self._network)
-        now = self._clock.now()
+        network = await blocking("network", self._network)
+        screen = self._link.screen
         code = self._code
-        if code is not None and (self._retry_at is None or now < code.screen.expires_at):
-            code.screen = code.screen.model_copy(update={"network": network})
-            self._link.show(code.screen)
-        elif self._retry_at is not None:
-            self._link.show(ShowPairingUnavailable(retry_at=self._retry_at, network=network))
+        if code is not None and (self._retry is None or self._clock.monotonic() < code.expires):
+            shown = None
+            if isinstance(screen, ShowPairing) and screen.display_code == code.display_code:
+                shown = screen.expires_at
+            self._link.show(
+                ShowPairing(
+                    display_code=code.display_code,
+                    claim_url=code.claim_url,
+                    expires_at=self._wall(code.expires, shown),
+                    network=network,
+                    dashboard_hint=self._hint,
+                )
+            )
+        elif self._retry is not None:
+            shown = screen.retry_at if isinstance(screen, ShowPairingUnavailable) else None
+            self._link.show(
+                ShowPairingUnavailable(retry_at=self._wall(self._retry, shown), network=network)
+            )

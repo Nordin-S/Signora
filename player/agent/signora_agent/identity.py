@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from uuid import UUID
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -54,14 +55,22 @@ def load_or_create(identity_dir: Path) -> tuple[Identity, bool]:
     identity_dir.chmod(0o700)
     path = identity_dir / KEY_FILE
     try:
-        key = serialization.load_pem_private_key(path.read_bytes(), password=None)
+        pem = path.read_bytes()
     except FileNotFoundError:
-        pass
-    except (OSError, ValueError, TypeError) as error:
-        # atomic_write leaves either no key or a whole one, so this is a damaged card. The old
-        # key is unusable either way: a new one pairs as a new device.
-        log.error("the device key is unreadable (%s); generating a new one", type(error).__name__)
-    else:
+        pem = None
+    # Any other OSError (EIO, EACCES) propagates: systemd restarts the agent and it tries again.
+    # Replacing the key on a transient error would lose the device's identity for good.
+    key = None
+    if pem is not None:
+        try:
+            key = serialization.load_pem_private_key(pem, password=None)
+        except (ValueError, TypeError, UnsupportedAlgorithm) as error:
+            # atomic_write leaves either no key or a whole one, so this is a damaged card. The
+            # old key is unusable either way: a new one pairs as a new device.
+            log.error(
+                "the device key is unreadable (%s); generating a new one", type(error).__name__
+            )
+    if key is not None:
         if isinstance(key, Ed25519PrivateKey):
             return Identity(key), False
         log.error("the device key is not Ed25519; generating a new one")

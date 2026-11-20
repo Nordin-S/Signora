@@ -3,10 +3,10 @@ up; device name, rotation and config down. No deployments, commands or releases 
 M6): the agent reports none and ignores what the server sends for them.
 """
 
-import asyncio
 import json
 import logging
 from collections.abc import Callable
+from datetime import datetime
 from importlib import metadata
 from pathlib import Path
 from typing import Any, NoReturn
@@ -19,6 +19,7 @@ from signora_agent.config import ServerState, intervals
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import Revoked, Tokens
 from signora_agent.timing import CHECK_IN_BACKOFF, Backoff, Clock
+from signora_agent.watchdog import blocking
 from signora_common.ipc import Network, ShowIdle
 
 log = logging.getLogger(__name__)
@@ -91,8 +92,9 @@ class CheckIn:
     async def check_in(self) -> Reply:
         """One check-in. A `401` refreshes the token once and retries (sync-protocol.md §3.3)."""
         inventory_due = self._clock.monotonic() >= self._next_inventory
-        payload = await self._payload(inventory_due)
+        # The token first: a refresh can take a while, and the report should be fresh.
         token = await self._tokens.get()
+        payload = await self._payload(inventory_due)
         try:
             reply = await self._api.post(CHECK_IN, payload, token=token)
         except ApiError as error:
@@ -101,6 +103,7 @@ class CheckIn:
             log.info("access token refused (%s); requesting a new one", error.code)
             self._tokens.invalidate()
             token = await self._tokens.get()
+            payload["deviceTime"] = _utc(self._clock.now())
             reply = await self._api.post(CHECK_IN, payload, token=token)
         if inventory_due:
             self._next_inventory = self._clock.monotonic() + intervals(self._state.config).inventory
@@ -110,11 +113,12 @@ class CheckIn:
         status = self._link.status
         hello = self._link.hello
         display = status.display.model_dump(mode="json") if status else _NO_DISPLAY
-        facts = await asyncio.to_thread(self._facts)
-        health = await asyncio.to_thread(self._health, self._data_dir, display)
+        facts = await blocking("facts", self._facts)
+        health = await blocking("health", self._health, self._data_dir, display)
         inventory = None
         if with_inventory:
-            inventory = await asyncio.to_thread(
+            inventory = await blocking(
+                "inventory",
                 self._inventory,
                 hello.renderer_version if hello else None,
                 hello.mpv_version if hello else None,
@@ -125,7 +129,7 @@ class CheckIn:
                 "bootId": facts["bootId"],
                 "uptimeSeconds": facts["uptimeSeconds"],
                 "clockSynced": facts["clockSynced"],
-                "deviceTime": self._clock.now().isoformat().replace("+00:00", "Z"),
+                "deviceTime": _utc(self._clock.now()),
                 "status": _player_status(self._link),
                 "active": None,
                 "previous": None,
@@ -171,7 +175,7 @@ async def show_idle(
     device = state.device
     if device is None:
         return
-    current = await asyncio.to_thread(network or system.network)
+    current = await blocking("network", network or system.network)
     try:
         screen = ShowIdle(
             device_name=device.get("name"),  # type: ignore[arg-type]
@@ -209,6 +213,10 @@ def clamp(value: Any, key: str | None = None) -> Any:
                 result[name] = [] if name != "edid" else None
         return result
     return value
+
+
+def _utc(moment: datetime) -> str:
+    return moment.isoformat().replace("+00:00", "Z")
 
 
 def _player_status(link: RendererLink) -> str:

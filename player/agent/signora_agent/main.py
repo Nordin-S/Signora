@@ -10,11 +10,12 @@ import asyncio
 import logging
 import signal
 import sys
+from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 from typing import NoReturn
 
-from signora_agent import system
+from signora_agent import system, watchdog
 from signora_agent.api import DeviceApi
 from signora_agent.checkin import CheckIn, show_idle
 from signora_agent.config import (
@@ -28,6 +29,7 @@ from signora_agent.identity import load_or_create, record_device, wipe
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import NeedsPairing, Pairing, Revoked, Tokens, authenticate
 from signora_agent.timing import Clock
+from signora_agent.watchdog import blocking
 from signora_common.ipc import ShowBlack
 from signora_common.systemd import sd_notify
 
@@ -59,18 +61,20 @@ class Agent:
             except Revoked:
                 log.warning("this device was revoked; wiping it and pairing again")
                 self._link.show(ShowBlack())
-                await asyncio.to_thread(wipe, self._data_dir)
+                await blocking("wipe", wipe, self._data_dir)
             except NeedsPairing:
                 log.warning("the server no longer knows this key; pairing again")
 
     async def _session(self) -> NoReturn:
-        identity, created = await asyncio.to_thread(load_or_create, self.identity_dir)
+        identity, created = await blocking("device key", load_or_create, self.identity_dir)
         state = ServerState(self._data_dir / "state" / "agent-config.json")
-        await asyncio.to_thread(state.load)
+        await blocking("agent-config.json", state.load)
         # A paired device shows its name at once, also when it starts offline.
         await show_idle(self._link, state)
         token = None if created else await authenticate(self._api, identity, self._clock)
         if token is None:
+            # A new pairing, maybe as another device: forget the old name (PAIR-3).
+            await blocking("agent-config.json", state.clear)
             pairing = Pairing(
                 self._api,
                 identity,
@@ -81,9 +85,13 @@ class Agent:
                 lambda: system.device_info(self._version),
             )
             token = await pairing.run()
+            # Claimed: the code is spent, so it leaves the screen. Black until the first
+            # check-in names the device.
+            self._link.show(ShowBlack())
         else:
             # device.json may be missing (lost, or written by nobody yet).
-            await asyncio.to_thread(
+            await blocking(
+                "device.json",
                 record_device,
                 self.identity_dir,
                 token.device_id,
@@ -104,11 +112,21 @@ class Agent:
         await check_in.run()
 
 
-async def _watchdog() -> NoReturn:
-    """WATCHDOG=1 while the event loop runs; every wait in the agent is bounded by a timeout,
-    so a responsive loop means a working agent."""
+async def watchdog_loop(notify: Callable[[str], None] = sd_notify) -> NoReturn:
+    """WATCHDOG=1 every 20 s while the event loop runs and no operation is wedged (player-spec.md
+    §6.3); otherwise systemd restarts the agent after WatchdogSec."""
+    reported = None
     while True:
-        sd_notify("WATCHDOG=1")
+        wedged = watchdog.wedged()
+        if wedged is None:
+            notify("WATCHDOG=1")
+        elif wedged != reported:
+            log.error(
+                "%s has not finished for %.0f s; withholding the watchdog",
+                wedged,
+                watchdog.WEDGED_AFTER,
+            )
+        reported = wedged
         await asyncio.sleep(WATCHDOG_INTERVAL)
 
 
@@ -118,7 +136,7 @@ async def _run(settings: Settings, data_dir: Path, run_dir: Path) -> None:
     link = RendererLink(run_dir / "agent.sock")
     api = DeviceApi(
         settings.api_base_url,
-        f"Signora-Player/{version} ({await asyncio.to_thread(system.model)})",
+        f"Signora-Player/{version} ({await blocking('model', system.model)})",
     )
     agent = Agent(settings, data_dir, api, link, Clock(), player_version=version)
     task = asyncio.current_task()
@@ -127,11 +145,11 @@ async def _run(settings: Settings, data_dir: Path, run_dir: Path) -> None:
         asyncio.get_running_loop().add_signal_handler(signum, task.cancel)
     await link.start()
     sd_notify("READY=1")
-    watchdog = asyncio.create_task(_watchdog())
+    pinger = asyncio.create_task(watchdog_loop())
     try:
         await agent.run()
     finally:
-        watchdog.cancel()
+        pinger.cancel()
         await link.close()
         await api.aclose()
 

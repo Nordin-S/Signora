@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import hashlib
 import json
 from pathlib import Path
@@ -9,7 +10,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from signora_agent import identity, system
+from signora_agent import identity, main, system, watchdog
 from signora_agent.api import ApiError, DeviceApi, Unreachable
 from signora_agent.config import ConfigError, ServerState, intervals, load_settings
 from signora_agent.ipc import RendererLink
@@ -106,6 +107,26 @@ def test_wipe_removes_identity_content_and_state_but_not_releases(tmp_path: Path
     assert sorted(p.name for p in tmp_path.iterdir()) == ["releases", "screens"]
 
 
+def test_a_transient_read_error_keeps_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EIO or EACCES must not cost the device its identity: the agent fails and systemd
+    restarts it."""
+    first, _ = identity.load_or_create(tmp_path)
+    original = Path.read_bytes
+
+    def failing(path: Path) -> bytes:
+        if path.name == identity.KEY_FILE:
+            raise OSError(errno.EIO, "I/O error")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", failing)
+    with pytest.raises(OSError):
+        identity.load_or_create(tmp_path)
+    monkeypatch.undo()
+    assert identity.load_or_create(tmp_path)[0].fingerprint == first.fingerprint
+
+
 def test_wipe_deletes_the_key_last() -> None:
     assert identity.WIPED[-1] == "identity"
 
@@ -162,6 +183,19 @@ def test_retry_after_as_a_date_uses_the_server_clock() -> None:
     assert error.retry_after == 120.0
     assert error.code == "unknown"
     assert not error.revoked
+
+
+@pytest.mark.parametrize("value", ["²", "1.5", "-3", "soon"])
+def test_odd_retry_after_is_ignored(value: str) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers=[(b"Retry-After", value.encode())])
+
+    async def scenario() -> ApiError:
+        with pytest.raises(ApiError) as raised:
+            await _api(handler).post("/device/v1/pairing", {})
+        return raised.value
+
+    assert asyncio.run(scenario()).retry_after is None
 
 
 def test_only_403_device_revoked_is_revoked() -> None:
@@ -283,7 +317,7 @@ def test_backoff_has_full_jitter_and_a_cap() -> None:
     assert 15 <= delays[0] <= 30
     assert all(delay <= 300 for delay in delays)
     assert delays[-1] >= 150
-    assert backoff.next(7.0) == 7.0
+    assert 6.3 <= backoff.next(7.0) <= 7.7  # Retry-After, jittered ±10 %
     backoff.reset()
     assert backoff.next() <= 30
 
@@ -408,3 +442,40 @@ def test_ipc_server(run_dir: Path) -> None:
             await link.close()
 
     asyncio.run(scenario())
+
+
+# watchdog (player-spec.md §6.3)
+
+
+def test_a_wedged_operation_withholds_the_watchdog(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scenario() -> list[str]:
+        notes: list[str] = []
+        monkeypatch.setattr(main, "WATCHDOG_INTERVAL", 0.01)
+        pinger = asyncio.create_task(main.watchdog_loop(notes.append))
+        await asyncio.sleep(0.05)
+        healthy = len(notes)
+        with watchdog.busy("statvfs"):
+            monkeypatch.setattr(watchdog.time, "monotonic", lambda: real() + 121)
+            await asyncio.sleep(0.05)
+            wedged = len(notes)
+        monkeypatch.setattr(watchdog.time, "monotonic", real)
+        await asyncio.sleep(0.05)
+        pinger.cancel()
+        assert healthy > 0
+        assert wedged - healthy <= 1  # at most the tick already under way
+        return notes
+
+    import time as time_module
+
+    real = time_module.monotonic
+    notes = asyncio.run(scenario())
+    assert notes[-1] == "WATCHDOG=1"  # pinging again once nothing is wedged
+
+
+def test_wedged_names_the_operation() -> None:
+    import time as time_module
+
+    with watchdog.busy("wipe"):
+        assert watchdog.wedged() is None
+        assert watchdog.wedged(time_module.monotonic() + 121) == "wipe"
+    assert watchdog.wedged(time_module.monotonic() + 1000) is None

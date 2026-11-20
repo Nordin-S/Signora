@@ -37,7 +37,7 @@ class Backoff:
 
     def next(self, retry_after: float | None = None) -> float:
         if retry_after is not None:
-            delay = retry_after
+            delay = retry_after * self._clock.rng.uniform(0.9, 1.1)  # jittered ±10 % too
         else:
             exponent = min(self._attempt, 32)  # 2^32 · base is past any cap
             delay = min(self._cap, self._base * 2**exponent) * self._clock.rng.uniform(0.5, 1.0)

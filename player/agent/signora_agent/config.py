@@ -102,6 +102,11 @@ class ServerState:
             self.config = config if isinstance(config, dict) else {}
             self.device = device if isinstance(device, dict) else None
 
+    def clear(self) -> None:
+        """Forgets both: a new pairing must not show the previous device's name (PAIR-3)."""
+        self.config, self.device = {}, None
+        self._path.unlink(missing_ok=True)
+
     def update(self, config: dict[str, Any], device: dict[str, Any] | None) -> None:
         """Persists both when either changed."""
         if config == self.config and device == self.device:
