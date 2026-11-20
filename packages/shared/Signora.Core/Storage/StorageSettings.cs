@@ -19,18 +19,27 @@ internal sealed class StorageSettings
     {
         var serviceUrl = Required(configuration, "Storage:ServiceUrl");
         if (!Uri.TryCreate(serviceUrl, UriKind.Absolute, out var uri)
-            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp))
+            || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+            || uri.AbsolutePath != "/" || uri.Query.Length > 0 || uri.Fragment.Length > 0 || uri.UserInfo.Length > 0)
         {
-            throw new InvalidOperationException("Storage:ServiceUrl must be an absolute http(s) URL.");
+            // The bucket is not part of the endpoint: path-style URLs add it themselves.
+            throw new InvalidOperationException("Storage:ServiceUrl must be an absolute http(s) URL with no path or query.");
+        }
+
+        var bucket = Required(configuration, "Storage:Bucket");
+        var accessKeyId = Required(configuration, "Storage:AccessKeyId");
+        var secretAccessKey = File.ReadAllText(Required(configuration, "Storage:SecretAccessKeyFile")).Trim();
+        if (secretAccessKey.Length == 0)
+        {
+            throw new InvalidOperationException("Storage:SecretAccessKeyFile is empty.");
         }
 
         return new StorageSettings
         {
             ServiceUrl = uri,
-            Bucket = Required(configuration, "Storage:Bucket"),
-            AccessKeyId = Required(configuration, "Storage:AccessKeyId"),
-            // Secret files usually end with a newline.
-            SecretAccessKey = File.ReadAllText(Required(configuration, "Storage:SecretAccessKeyFile")).TrimEnd('\r', '\n'),
+            Bucket = bucket,
+            AccessKeyId = accessKeyId,
+            SecretAccessKey = secretAccessKey,
             ForcePathStyle = configuration["Storage:ForcePathStyle"] is not { Length: > 0 } forcePathStyle
                 || (bool.TryParse(forcePathStyle, out var value)
                     ? value

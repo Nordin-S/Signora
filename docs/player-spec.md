@@ -542,7 +542,7 @@ Each of these is a later decision, deliberately not implemented now:
 | Level | What | How |
 | --- | --- | --- |
 | Unit | Manifest validation, planning and eviction, backoff, IPC framing, atomic write | pytest |
-| Agent integration | Full sync against a fake device API + local S3 (respx or a small FastAPI test server, plus Garage in Docker) | pytest-asyncio. Fault injection: truncated downloads, 403 on URLs, hash mismatch, ENOSPC via a small loop-mounted filesystem. |
+| Agent integration | Full sync against a fake device API + local S3 (respx or a small FastAPI test server, plus Garage in Docker) | pytest-asyncio. Fault injection: truncated downloads, 400 and 403 on URLs (expired, as Garage and R2 answer), hash mismatch, ENOSPC via a small loop-mounted filesystem. |
 | Renderer integration | mpv with `--vo=null` (headless) or `--vo=gpu` windowed on a dev machine | Asserts on the IPC event sequence |
 | Crash safety | Kill -9 the agent at randomized points during sync (100 runs), then assert the invariants: `active` valid, no partial files in `cache/sha256` | Scripted, runs in CI on x86 |
 | Hardware-in-the-loop | Pi 4 and Pi 5 on a lab network with a smart plug for power cuts | Nightly. 20 power cuts mid-sync; 72 h offline run before each release candidate. |

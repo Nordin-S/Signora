@@ -11,7 +11,7 @@ public sealed class StorageSettingsTests
         var file = Path.GetTempFileName();
         try
         {
-            File.WriteAllText(file, "s3cret-key\n");
+            File.WriteAllText(file, " s3cret-key\r\n");
 
             var settings = StorageSettings.From(Configuration(Valid(file)));
 
@@ -41,9 +41,47 @@ public sealed class StorageSettingsTests
         Assert.Contains(key, error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Empty_secret_file_fails_fast()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, "\n");
+
+            var error = Assert.Throws<InvalidOperationException>(() => StorageSettings.From(Configuration(Valid(file))));
+
+            Assert.Contains("Storage:SecretAccessKeyFile", error.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public void Http_service_url_is_allowed_for_the_dev_store()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, "secret");
+            var values = Valid(file);
+            values["Storage:ServiceUrl"] = "http://localhost:9000";
+
+            Assert.Equal(new Uri("http://localhost:9000/"), StorageSettings.From(Configuration(values)).ServiceUrl);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
     [Theory]
     [InlineData("account.r2.cloudflarestorage.com")]
     [InlineData("ftp://account.r2.cloudflarestorage.com")]
+    [InlineData("https://account.r2.cloudflarestorage.com/signora-media")]
+    [InlineData("https://account.r2.cloudflarestorage.com/?x=1")]
     public void Service_url_must_be_absolute_http(string serviceUrl)
     {
         var values = Valid("/nonexistent");

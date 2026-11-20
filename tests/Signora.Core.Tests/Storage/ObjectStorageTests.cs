@@ -1,6 +1,9 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Web;
+using Signora.Core.Storage;
 
 namespace Signora.Core.Tests.Storage;
 
@@ -50,13 +53,13 @@ public sealed class ObjectStorageTests(GarageFixture garage) : IClassFixture<Gar
     {
         var key = NewKey();
         await UploadAsync(key, [1, 2, 3]);
-        var download = await garage.Storage.PresignGetAsync(key, TimeSpan.FromSeconds(2));
+        var download = await garage.Storage.PresignGetAsync(key, TimeSpan.FromSeconds(5));
         using (var fresh = await Http.GetAsync(download.Url, Cancel))
         {
             Assert.Equal(HttpStatusCode.OK, fresh.StatusCode);
         }
 
-        await Task.Delay(TimeSpan.FromSeconds(3.5), Cancel);
+        await Task.Delay(TimeSpan.FromSeconds(7), Cancel);
         using var expired = await Http.GetAsync(download.Url, Cancel);
 
         // Garage answers 400 ("Date is too old"), R2 403.
@@ -64,14 +67,37 @@ public sealed class ObjectStorageTests(GarageFixture garage) : IClassFixture<Gar
     }
 
     [Fact]
-    public async Task Presigned_url_expiry_is_the_requested_lifetime()
+    public async Task Presigned_url_expiry_is_what_was_signed()
     {
         var before = DateTimeOffset.UtcNow;
 
         var download = await garage.Storage.PresignGetAsync(NewKey(), TimeSpan.FromMinutes(15));
 
-        Assert.InRange(download.ExpiresAt, before.AddMinutes(15), DateTimeOffset.UtcNow.AddMinutes(15));
-        Assert.Contains("X-Amz-Expires=900", download.Url.Query, StringComparison.Ordinal);
+        var query = HttpUtility.ParseQueryString(download.Url.Query);
+        // 899 when the second ticks over between reading the clock and signing.
+        var seconds = int.Parse(query["X-Amz-Expires"]!, CultureInfo.InvariantCulture);
+        Assert.InRange(seconds, 899, 900);
+        var signedAt = DateTimeOffset.ParseExact(
+            query["X-Amz-Date"]!, "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
+        Assert.Equal(signedAt.AddSeconds(seconds), download.ExpiresAt);
+        // The SDK clock is the machine clock here (no skew seen from Garage).
+        Assert.InRange(download.ExpiresAt, before.AddMinutes(15).AddSeconds(-1), DateTimeOffset.UtcNow.AddMinutes(15).AddSeconds(1));
+    }
+
+    [Fact]
+    public void Signed_expiry_is_read_from_the_url()
+    {
+        var url = new Uri("https://account.r2.cloudflarestorage.com/signora-media/k?X-Amz-Date=20261120T101500Z&X-Amz-Expires=3600&X-Amz-Signature=ab");
+
+        Assert.Equal(new DateTimeOffset(2026, 11, 20, 11, 15, 0, TimeSpan.Zero), ObjectStorage.SignedExpiry(url));
+    }
+
+    [Fact]
+    public async Task Head_in_a_missing_bucket_throws_rather_than_reporting_a_missing_object()
+    {
+        using var storage = garage.Create("no-such-bucket");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => storage.GetSizeAsync(NewKey(), Cancel));
     }
 
     [Fact]

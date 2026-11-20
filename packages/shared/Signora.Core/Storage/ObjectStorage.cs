@@ -1,7 +1,11 @@
+using System.Globalization;
 using System.Net;
+using System.Web;
 using Amazon.Runtime;
 using Amazon.S3;
 using Amazon.S3.Model;
+using Amazon.S3.Util;
+using Amazon.Util;
 
 namespace Signora.Core.Storage;
 
@@ -16,9 +20,8 @@ public sealed class ObjectStorage : IDisposable
     private readonly AmazonS3Client _client;
     private readonly string _bucket;
     private readonly Protocol _protocol;
-    private readonly TimeProvider _time;
 
-    internal ObjectStorage(StorageSettings settings, TimeProvider time)
+    internal ObjectStorage(StorageSettings settings)
     {
         var config = new AmazonS3Config
         {
@@ -34,7 +37,6 @@ public sealed class ObjectStorage : IDisposable
         _client = new AmazonS3Client(new BasicAWSCredentials(settings.AccessKeyId, settings.SecretAccessKey), config);
         _bucket = settings.Bucket;
         _protocol = settings.ServiceUrl.Scheme == Uri.UriSchemeHttp ? Protocol.HTTP : Protocol.HTTPS;
-        _time = time;
     }
 
     /// <summary>
@@ -48,7 +50,11 @@ public sealed class ObjectStorage : IDisposable
     public Task<PresignedUrl> PresignGetAsync(string key, TimeSpan lifetime) =>
         PresignAsync(new GetPreSignedUrlRequest { Key = key, Verb = HttpVerb.GET }, lifetime);
 
-    /// <summary>The object's size in bytes (HEAD), or null when it does not exist.</summary>
+    /// <summary>
+    /// The object's size in bytes (HEAD), or null when it does not exist. A HEAD 404 has no body,
+    /// so a missing bucket looks the same: that case is checked and throws, rather than passing
+    /// for a missing object.
+    /// </summary>
     public async Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken)
     {
         try
@@ -59,6 +65,11 @@ public sealed class ObjectStorage : IDisposable
         }
         catch (AmazonS3Exception e) when (e.StatusCode == HttpStatusCode.NotFound)
         {
+            if (!await AmazonS3Util.DoesS3BucketExistV2Async(_client, _bucket))
+            {
+                throw new InvalidOperationException($"Bucket {_bucket} does not exist.", e);
+            }
+
             return null;
         }
     }
@@ -81,12 +92,28 @@ public sealed class ObjectStorage : IDisposable
             cancellationToken);
     }
 
-    /// <summary>Downloads <paramref name="key"/> to a local file, replacing it.</summary>
+    /// <summary>
+    /// Downloads <paramref name="key"/> to a local file, replacing it. The bytes go to a temporary
+    /// sibling first, renamed over <paramref name="filePath"/> only once complete, so a failed
+    /// download never leaves a partial file under the final name.
+    /// </summary>
     public async Task DownloadAsync(string key, string filePath, CancellationToken cancellationToken)
     {
-        using var response = await _client.GetObjectAsync(
-            new GetObjectRequest { BucketName = _bucket, Key = key }, cancellationToken);
-        await response.WriteResponseStreamToFileAsync(filePath, append: false, cancellationToken);
+        var partial = $"{filePath}.{Guid.CreateVersion7():N}.part";
+        try
+        {
+            using (var response = await _client.GetObjectAsync(
+                new GetObjectRequest { BucketName = _bucket, Key = key }, cancellationToken))
+            {
+                await response.WriteResponseStreamToFileAsync(partial, append: false, cancellationToken);
+            }
+
+            File.Move(partial, filePath, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(partial);
+        }
     }
 
     /// <summary>Deletes <paramref name="key"/>. Deleting a missing object succeeds.</summary>
@@ -97,13 +124,33 @@ public sealed class ObjectStorage : IDisposable
 
     public void Dispose() => _client.Dispose();
 
+    /// <remarks>
+    /// The SDK signs with its own (skew-corrected) clock, so the lifetime is counted from that
+    /// clock, and <see cref="PresignedUrl.ExpiresAt"/> is read back from what was signed:
+    /// <c>X-Amz-Date</c> plus <c>X-Amz-Expires</c>.
+    /// </remarks>
     private async Task<PresignedUrl> PresignAsync(GetPreSignedUrlRequest request, TimeSpan lifetime)
     {
-        var expiresAt = _time.GetUtcNow() + lifetime;
         request.BucketName = _bucket;
         request.Protocol = _protocol;
-        request.Expires = expiresAt.UtcDateTime;
-        var url = await _client.GetPreSignedURLAsync(request);
-        return new PresignedUrl(new Uri(url), expiresAt);
+        // X-Amz-Date has whole seconds, and the SDK rounds the difference: start from a whole second.
+        var now = AWSSDKUtils.CorrectedUtcNow;
+        request.Expires = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)) + lifetime;
+        var url = new Uri(await _client.GetPreSignedURLAsync(request));
+        return new PresignedUrl(url, SignedExpiry(url));
+    }
+
+    internal static DateTimeOffset SignedExpiry(Uri url)
+    {
+        var query = HttpUtility.ParseQueryString(url.Query);
+        var signedAt = DateTimeOffset.ParseExact(
+            query["X-Amz-Date"] ?? throw new InvalidOperationException("The presigned URL has no X-Amz-Date."),
+            "yyyyMMdd'T'HHmmss'Z'",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+        var seconds = long.Parse(
+            query["X-Amz-Expires"] ?? throw new InvalidOperationException("The presigned URL has no X-Amz-Expires."),
+            CultureInfo.InvariantCulture);
+        return signedAt.AddSeconds(seconds);
     }
 }

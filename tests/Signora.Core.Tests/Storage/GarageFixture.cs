@@ -38,29 +38,43 @@ public sealed class GarageFixture : IAsyncLifetime
     {
         await _container.StartAsync();
         await File.WriteAllTextAsync(_secretFile, SecretAccessKey + "\n");
-        Storage = new ObjectStorage(StorageSettings.From(Configuration()), TimeProvider.System);
+        Storage = Create(Bucket);
 
-        // Healthy is not yet ready: the key and bucket are created right after the layout.
-        for (var attempt = 0; ; attempt++)
+        // Healthy is not yet ready: the key and bucket are created right after the layout. Wait
+        // until an object can be written to the bucket.
+        var probe = Path.Combine(Path.GetTempPath(), "signora-probe-" + Guid.CreateVersion7().ToString("N"));
+        await File.WriteAllTextAsync(probe, "ready");
+        try
         {
-            try
+            for (var attempt = 0; ; attempt++)
             {
-                await Storage.GetSizeAsync("ready-check", CancellationToken.None);
-                return;
+                try
+                {
+                    await Storage.UploadAsync("ready-check", probe, "text/plain", CancellationToken.None);
+                    await Storage.DeleteAsync("ready-check", CancellationToken.None);
+                    return;
+                }
+                catch (AmazonS3Exception) when (attempt < 50)
+                {
+                    await Task.Delay(200);
+                }
             }
-            catch (AmazonS3Exception) when (attempt < 50)
-            {
-                await Task.Delay(200);
-            }
+        }
+        finally
+        {
+            File.Delete(probe);
         }
     }
 
-    private IConfiguration Configuration() =>
+    /// <summary>A client of the same store for another bucket (the caller disposes it).</summary>
+    public ObjectStorage Create(string bucket) => new(StorageSettings.From(Configuration(bucket)));
+
+    private IConfiguration Configuration(string bucket) =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Storage:ServiceUrl"] = $"http://{_container.Hostname}:{_container.GetMappedPublicPort(3900)}",
-                ["Storage:Bucket"] = Bucket,
+                ["Storage:Bucket"] = bucket,
                 ["Storage:AccessKeyId"] = AccessKeyId,
                 ["Storage:SecretAccessKeyFile"] = _secretFile,
             })

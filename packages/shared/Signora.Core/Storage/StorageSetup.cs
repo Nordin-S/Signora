@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Signora.Core.Storage;
 
@@ -11,8 +10,7 @@ public static class StorageSetup
     public static IServiceCollection AddSignoraStorage(this IServiceCollection services, IConfiguration configuration)
     {
         var settings = StorageSettings.From(configuration);
-        services.TryAddSingleton(TimeProvider.System);
-        services.AddSingleton(provider => new ObjectStorage(settings, provider.GetRequiredService<TimeProvider>()));
+        services.AddSingleton(_ => new ObjectStorage(settings));
         return services;
     }
 }
