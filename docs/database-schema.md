@@ -553,7 +553,7 @@ A soft-deleted asset's objects (original, renditions, thumbnail) are deleted fro
 
 ## 5. Derived device status
 
-Status is never stored. It is computed in the query, with `@now` passed as a parameter and the thresholds coming from configuration:
+Status is never stored. It is computed in the query, with `@now` passed as a parameter and the thresholds coming from configuration (`Signora:DeviceStatus:OfflineAfter`, `PlaybackErrorWindow`; defaults as below):
 
 ```sql
 CASE

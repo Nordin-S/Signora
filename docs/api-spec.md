@@ -95,13 +95,13 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 
 | Method | Path | Min role | Description |
 | --- | --- | --- | --- |
-| GET | `/api/v1/devices` | Viewer | `?q&status&location&campaignId&limit&cursor`. `status` takes several values: `online,degraded`. Default excludes `revoked`. |
+| GET | `/api/v1/devices` | Viewer | `?q&status&location&campaignId&limit&cursor`, sorted by name. `q` matches name or location (case-insensitive substring), `location` matches exactly. `status` takes several values, comma-separated or repeated: `online,degraded`. Default excludes `revoked`. |
 | POST | `/api/v1/devices` | Admin | Create a pending device: `name, location, rotation, resolutionOverride, defaultFit` |
 | GET | `/api/v1/devices/{id}` | Viewer | Device detail |
 | PATCH | `/api/v1/devices/{id}` | Admin | Any field of create. Display changes re-resolve the desired manifest (D7). |
 | POST | `/api/v1/devices/bulk-update` | Admin | `{ deviceIds[≤500], changes: { location?, rotation?, defaultFit? } }` |
 | POST | `/api/v1/devices/claim` | Admin | Claim by pairing code (below) |
-| POST | `/api/v1/devices/{id}/revoke` | Admin | Revoke (database-schema.md §2.2) |
+| POST | `/api/v1/devices/{id}/revoke` | Admin | Revoke (database-schema.md §2.2). `200` with the device detail; revoking a revoked device changes nothing |
 | POST | `/api/v1/devices/{id}/commands` | Admin | `{ type: "reboot" \| "upload_logs", payload: { sinceHours?: 24 } }` |
 | GET | `/api/v1/devices/{id}/commands` | Viewer | Recent commands (last 50) |
 | GET | `/api/v1/devices/{id}/heartbeats` | Viewer | `?from&to` (max 7 days), sampled health history |
@@ -126,7 +126,7 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 
 **Claim page (SPA route `/devices/claim`)**: reads `#code=` from the URL fragment, pre-fills the form, and removes the fragment with `history.replaceState`. If the user is not logged in, the SPA stores the code in `sessionStorage` before redirecting to `/auth/login?returnUrl=/devices/claim` and restores it afterwards. The code never travels in a query string, so it never reaches server, proxy or Cloudflare logs.
 
-Claiming creates the `device_credential` (status `active`) from the pairing's public key, sets `device.activated_at` (first time) and clears `revoked_at`. It also deletes the other open pairings for the same fingerprint. A pairing whose key belongs to a revoked credential is never claimed (security.md PAIR-8). Claim attempts are rate-limited per user (§7).
+With `deviceId`, the device keeps its own settings and the create fields are ignored. Claiming creates the `device_credential` (status `active`) from the pairing's public key, sets `device.activated_at` (first time) and clears `revoked_at`. It also deletes the other open pairings for the same fingerprint. A pairing whose key belongs to a revoked credential is never claimed (security.md PAIR-8). Claim attempts are rate-limited per user (§7).
 
 **Device detail**
 

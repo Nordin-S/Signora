@@ -32,6 +32,7 @@ internal static class ApiSetup
         builder.Services.AddSignoraAuth(builder.Configuration, builder.Environment);
         builder.Services.AddDeviceTokenAuth();
         builder.Services.AddDeviceRateLimits();
+        builder.Services.AddDevices(builder.Configuration);
         // api-spec.md §2: camelCase (the default) and snake_case enum values, as stored. Numbers
         // are JSON numbers only; the web default would also accept "5", and the contract would say so.
         builder.Services.ConfigureHttpJsonOptions(options =>
@@ -105,13 +106,15 @@ internal static class ApiSetup
         app.RequireTenantForAppApi();
         app.RequireAntiforgery();
         app.UseAuthorization();
-        // After authorization: an unauthenticated device request is a 401, not a counted request.
+        // After authorization: an unauthenticated request is a 401, not a counted request, and
+        // the per-device and per-user limits know who is asking.
         app.UseRateLimiter();
 
         app.MapAuthEndpoints();
         app.MapAppApi()
             .MapMeEndpoints()
-            .MapOrganizationEndpoints();
+            .MapOrganizationEndpoints()
+            .MapDeviceEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();
         app.MapSpa(hosts);

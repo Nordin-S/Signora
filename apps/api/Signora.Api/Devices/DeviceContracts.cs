@@ -1,0 +1,245 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Signora.Core.Devices;
+using Signora.Core.Organizations;
+
+namespace Signora.Api.Devices;
+
+// Shapes of api-spec.md §4.2. Fields of the spec's device detail that need tables of later
+// milestones (desired, reported.inSync and currentAdvertisement, player.targetVersion) are added
+// with those tables.
+
+internal sealed record Resolution(int Width, int Height);
+
+/// <summary>The device detail (<c>GET /api/v1/devices/{id}</c>).</summary>
+internal sealed record DeviceDetail(
+    Guid Id,
+    string Name,
+    string? Location,
+    DeviceStatus Status,
+    DateTimeOffset? LastSeenAt,
+    DateTimeOffset? ActivatedAt,
+    DateTimeOffset? RevokedAt,
+    DeviceDisplay Display,
+    DeviceReported? Reported,
+    DeviceHealth? Health,
+    DevicePlayer? Player,
+    DeviceInventory? Inventory,
+    DateTimeOffset CreatedAt)
+{
+    public static DeviceDetail From(DeviceWithStatus row)
+    {
+        var (d, s) = (row.Device, row.State);
+        return new(
+            d.Id,
+            d.Name,
+            d.Location,
+            row.Status,
+            s?.LastSeenAt,
+            d.ActivatedAt,
+            d.RevokedAt,
+            new DeviceDisplay(
+                d.Rotation,
+                Override(d),
+                d.DefaultFit,
+                s is null ? null : new DetectedDisplay(s.DisplayConnected, s.DisplayWidth, s.DisplayHeight, s.DisplayRefreshHz),
+                Effective(d, s)),
+            DeviceReported.From(s),
+            DeviceHealth.From(s),
+            DevicePlayer.From(s),
+            DeviceJson.Parse<DeviceInventory>(s?.Inventory),
+            d.CreatedAt);
+    }
+
+    internal static Resolution? Override(Device d) =>
+        d is { ResolutionOverrideWidth: { } w, ResolutionOverrideHeight: { } h } ? new Resolution(w, h) : null;
+
+    internal static Resolution Effective(Device d, DeviceState? s)
+    {
+        var (width, height) = DisplayResolution.Effective(d, s);
+        return new Resolution(width, height);
+    }
+}
+
+/// <summary>A device in the list: the detail without <c>inventory</c> and <c>display.detected</c>.</summary>
+internal sealed record DeviceListItem(
+    Guid Id,
+    string Name,
+    string? Location,
+    DeviceStatus Status,
+    DateTimeOffset? LastSeenAt,
+    DateTimeOffset? ActivatedAt,
+    DateTimeOffset? RevokedAt,
+    DeviceListDisplay Display,
+    DeviceReported? Reported,
+    DeviceHealth? Health,
+    DevicePlayer? Player,
+    DateTimeOffset CreatedAt)
+{
+    public static DeviceListItem From(DeviceWithStatus row)
+    {
+        var (d, s) = (row.Device, row.State);
+        return new(
+            d.Id,
+            d.Name,
+            d.Location,
+            row.Status,
+            s?.LastSeenAt,
+            d.ActivatedAt,
+            d.RevokedAt,
+            new DeviceListDisplay(d.Rotation, DeviceDetail.Override(d), d.DefaultFit, DeviceDetail.Effective(d, s)),
+            DeviceReported.From(s),
+            DeviceHealth.From(s),
+            DevicePlayer.From(s),
+            d.CreatedAt);
+    }
+}
+
+internal sealed record DeviceList(IReadOnlyList<DeviceListItem> Items, string? NextCursor);
+
+internal sealed record DeviceDisplay(
+    int Rotation,
+    Resolution? ResolutionOverride,
+    Fit? DefaultFit,
+    DetectedDisplay? Detected,
+    Resolution Effective);
+
+internal sealed record DeviceListDisplay(int Rotation, Resolution? ResolutionOverride, Fit? DefaultFit, Resolution Effective);
+
+/// <summary>The display mode the device detected. Null before its first check-in.</summary>
+internal sealed record DetectedDisplay(bool? Connected, int? Width, int? Height, float? RefreshHz);
+
+/// <summary>What the device last reported. Null before its first check-in.</summary>
+internal sealed record DeviceReported(
+    PlayerStatus? PlayerStatus,
+    Guid? DeploymentId,
+    string? ManifestHash,
+    DateTimeOffset? LastSyncAt,
+    bool? ClockSynced)
+{
+    public static DeviceReported? From(DeviceState? s) => s is null
+        ? null
+        : new(s.PlayerStatus, s.ActiveDeploymentId, Checksum(s.ActiveManifestHash), s.LastSyncAt, s.ClockSynced);
+
+    /// <summary>Stored as bare hex (database-schema.md §1), sent as <c>sha256:&lt;hex&gt;</c> (api-spec.md §2).</summary>
+    private static string? Checksum(string? hex) => hex is null ? null : "sha256:" + hex;
+}
+
+internal sealed record DeviceHealth(
+    float? CpuPercent,
+    float? MemoryPercent,
+    float? CpuTempC,
+    bool? Throttled,
+    long? DiskFreeBytes,
+    long? DiskTotalBytes,
+    long? UptimeSeconds)
+{
+    /// <summary>
+    /// Bits 0–3 of <c>vcgencmd get_throttled</c>: under-voltage, frequency capped, throttled or soft
+    /// temperature limit <em>now</em>. The higher bits only say it happened since boot.
+    /// </summary>
+    private const int ThrottledNow = 0xF;
+
+    public static DeviceHealth? From(DeviceState? s) => s is null
+        ? null
+        : new(
+            s.CpuPercent,
+            s.MemoryPercent,
+            s.CpuTempC,
+            s.ThrottledFlags is { } flags ? (flags & ThrottledNow) != 0 : null,
+            s.DiskFreeBytes,
+            s.DiskTotalBytes,
+            s.UptimeSeconds);
+}
+
+internal sealed record DevicePlayer(string? Version, PlayerUpdateState? UpdateState)
+{
+    public static DevicePlayer? From(DeviceState? s) => s is null
+        ? null
+        : new(s.PlayerVersion, DeviceJson.Parse<PlayerUpdateState>(s.UpdateState));
+}
+
+internal sealed record PlayerUpdateState(string? PendingVersion, string? FailedVersion, DateTimeOffset? FailedAt);
+
+/// <summary>The inventory the device reports (api-spec.md §8.2). Device-supplied: display as text only.</summary>
+internal sealed record DeviceInventory(
+    string? Model,
+    string? Serial,
+    string? Os,
+    string? Kernel,
+    string? RendererVersion,
+    string? MpvVersion,
+    IReadOnlyList<DeviceNetworkInterface>? Network,
+    DeviceEdid? Edid,
+    IReadOnlyList<string>? Modes);
+
+internal sealed record DeviceNetworkInterface(string? Name, string? Mac, IReadOnlyList<string>? Ipv4, string? WifiSsid, int? SignalDbm);
+
+internal sealed record DeviceEdid(string? Manufacturer, string? Model, string? Serial, string? PreferredMode);
+
+/// <summary>
+/// <c>POST /api/v1/devices</c>, and the new device of a claim. Rotation in degrees (0, 90, 180, 270).
+/// </summary>
+internal sealed record CreateDeviceRequest(
+    string Name,
+    string? Location,
+    int? Rotation,
+    Resolution? ResolutionOverride,
+    Fit? DefaultFit);
+
+/// <summary>
+/// <c>PATCH /api/v1/devices/{id}</c>: only the fields sent change, and <c>null</c> clears a
+/// nullable one. The setters record which fields the body had.
+/// </summary>
+internal sealed class UpdateDeviceRequest
+{
+    private readonly HashSet<string> _sent = [];
+
+    public string? Name { get; set { field = value; _sent.Add(nameof(Name)); } }
+    public string? Location { get; set { field = value; _sent.Add(nameof(Location)); } }
+    public int? Rotation { get; set { field = value; _sent.Add(nameof(Rotation)); } }
+    public Resolution? ResolutionOverride { get; set { field = value; _sent.Add(nameof(ResolutionOverride)); } }
+    public Fit? DefaultFit { get; set { field = value; _sent.Add(nameof(DefaultFit)); } }
+
+    public bool Sent(string property) => _sent.Contains(property);
+}
+
+/// <summary>
+/// <c>POST /api/v1/devices/claim</c>. With <see cref="DeviceId"/>, claims into that pending or revoked
+/// device and leaves its settings as they are; without, creates a device from the other fields.
+/// </summary>
+internal sealed record ClaimDeviceRequest(
+    string Code,
+    Guid? DeviceId,
+    string? Name,
+    string? Location,
+    int? Rotation,
+    Resolution? ResolutionOverride,
+    Fit? DefaultFit);
+
+/// <summary>Device-reported JSON columns, read leniently: they are display only, and a bad one must not break the page.</summary>
+internal static class DeviceJson
+{
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower) },
+    };
+
+    public static T? Parse<T>(string? json)
+        where T : class
+    {
+        if (json is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json, Options);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+}
