@@ -1,8 +1,12 @@
 using System.Net;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Signora.Api.Auth;
 using Signora.Api.Hosting;
 
 namespace Signora.Api.Tests;
@@ -12,13 +16,16 @@ public sealed class SecurityHeadersTests
 {
     private const string StorageUrl = "https://account.r2.cloudflarestorage.com";
 
-    /// <summary>The policy for <see cref="TestApi"/>'s IdP and <see cref="StorageUrl"/>.</summary>
+    /// <summary>The IdP's discovery names an end-session endpoint on another origin than its authority.</summary>
+    private const string EndSessionEndpoint = "https://logout.example.net/end-session";
+
+    /// <summary>The policy for <see cref="TestApi"/>'s IdP, <see cref="EndSessionEndpoint"/> and <see cref="StorageUrl"/>.</summary>
     private const string ExpectedPolicy =
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         + "img-src 'self' blob: https://account.r2.cloudflarestorage.com; "
         + "media-src 'self' blob: https://account.r2.cloudflarestorage.com; "
         + "connect-src 'self' https://account.r2.cloudflarestorage.com; "
-        + "frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://idp.example.com";
+        + "frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://idp.example.com https://logout.example.net";
 
     private const string IndexHtml = "<!doctype html><title>Signora</title><div id=\"root\"></div>";
 
@@ -32,7 +39,7 @@ public sealed class SecurityHeadersTests
         return root;
     });
 
-    private static Task<WebApplication> StartAsync() => TestApi.StartAsync(
+    private static Task<WebApplication> StartAsync(string appHost = "app.example.com") => TestApi.StartAsync(
         app =>
         {
             app.MapAppApi().MapGet("/probe", () => "app");
@@ -41,7 +48,16 @@ public sealed class SecurityHeadersTests
                 .RequireHost("app.example.com");
         },
         signedIn: true,
-        configure: builder => builder.Configuration["Storage:ServiceUrl"] = StorageUrl,
+        configureHosts: false,
+        configure: builder =>
+        {
+            builder.Configuration["Signora:Hosts:App"] = appHost;
+            builder.Configuration["Signora:Hosts:Device"] = "device.example.com";
+            builder.Configuration["Storage:ServiceUrl"] = StorageUrl;
+            // The discovery document the OIDC handler would have fetched.
+            builder.Services.Configure<OpenIdConnectOptions>(AuthSetup.OidcScheme, options =>
+                options.Configuration = new OpenIdConnectConfiguration { EndSessionEndpoint = EndSessionEndpoint });
+        },
         webRoot: WebRoot.Value);
 
     [Theory]
@@ -119,6 +135,38 @@ public sealed class SecurityHeadersTests
         Assert.NotEqual("text/html", response.Content.Headers.ContentType?.MediaType);
     }
 
+    [Theory]
+    [InlineData("app.example.com:443", "https://app.example.com")]
+    [InlineData("*.example.com", "http://app.example.com")]
+    public async Task Files_and_routes_match_the_app_host_as_RequireHost_does(string configuredHost, string origin)
+    {
+        await using var app = await StartAsync(configuredHost);
+        using var client = app.GetTestClient();
+        var ct = TestContext.Current.CancellationToken;
+
+        using var page = await client.GetAsync(origin + "/devices", ct);
+        using var asset = await client.GetAsync(origin + "/assets/index-Cx3d9a1F.js", ct);
+        using var otherPort = await client.GetAsync("http://app.example.com:8080/assets/index-Cx3d9a1F.js", ct);
+
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, asset.StatusCode);
+        Assert.Equal(configuredHost.Contains(':', StringComparison.Ordinal) ? HttpStatusCode.NotFound : HttpStatusCode.OK, otherPort.StatusCode);
+    }
+
+    [Fact]
+    public async Task Without_discovery_the_policy_allows_the_authority_origin()
+    {
+        await using var app = await TestApi.StartAsync(
+            configure: builder => builder.Configuration["Oidc:Authority"] = "https://127.0.0.1:1/default",
+            webRoot: WebRoot.Value);
+        using var client = app.GetTestClient();
+
+        using var page = await client.GetAsync(TestApi.AppHost + "/", TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.EndsWith("form-action 'self' https://127.0.0.1:1", Assert.Single(page.Headers.GetValues("Content-Security-Policy")));
+    }
+
     [Fact]
     public async Task Without_a_build_SPA_paths_are_not_found()
     {
@@ -129,6 +177,23 @@ public sealed class SecurityHeadersTests
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         AssertCommonHeaders(response);
+    }
+
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("http://localhost:8090/default/endsession", "")]
+    [InlineData("https://logout.example.net/end-session", " https://logout.example.net")]
+    [InlineData("not a url", "")]
+    public void The_end_session_origin_joins_form_action_when_it_differs(string? endSession, string extra)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Oidc:Authority"] = "http://localhost:8090/default",
+        }).Build();
+
+        var policy = SecurityHeaders.ContentSecurityPolicy(configuration, endSession);
+
+        Assert.EndsWith("form-action 'self' http://localhost:8090" + extra, policy, StringComparison.Ordinal);
     }
 
     [Theory]

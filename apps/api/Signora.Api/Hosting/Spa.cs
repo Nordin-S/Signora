@@ -5,7 +5,8 @@ namespace Signora.Api.Hosting;
 /// <summary>
 /// The built SPA (blueprint D2), served from the web root on the app host only: <c>wwwroot</c> in
 /// the image, the Vite build in end-to-end runs. Without one (<c>dotnet run</c> next to
-/// <c>npm run dev</c>, and most tests) nothing is mapped, and SPA paths return 404.
+/// <c>npm run dev</c>, and most tests) nothing is mapped, and SPA paths return 404. Files and
+/// client-side routes are endpoints, so both match the host with <c>RequireHost</c>, like the APIs.
 /// </summary>
 internal static class Spa
 {
@@ -27,30 +28,28 @@ internal static class Spa
                 : CacheControlHeaderValue.NoCacheString,
     };
 
-    /// <summary>Static files; before authentication, because none of them needs a session.</summary>
-    public static WebApplication UseSpaFiles(this WebApplication app, ApiHosts hosts)
+    public static WebApplication MapSpa(this WebApplication app, ApiHosts hosts)
     {
-        if (HasBuild(app))
+        if (!Directory.Exists(app.Environment.WebRootPath))
         {
-            app.UseWhen(
-                context => hosts.App.Contains(context.Request.Host.Host, StringComparer.OrdinalIgnoreCase),
-                branch => branch.UseStaticFiles(Files));
+            return app;
         }
 
-        return app;
-    }
-
-    /// <summary>Every client-side route on the app host is answered with <c>index.html</c>.</summary>
-    public static WebApplication MapSpaFallback(this WebApplication app, ApiHosts hosts)
-    {
-        if (HasBuild(app))
+        // The static file middleware serves only requests without an endpoint, so clear the one
+        // that routed here (as MapFallbackToFile does). A missing file ends in a 404.
+        var files = ((IEndpointRouteBuilder)app).CreateApplicationBuilder();
+        files.Use(next => context =>
         {
-            app.MapFallbackToFile("/", "index.html", Files).RequireHost(hosts.App);
-            app.MapFallbackToFile(ClientRoute, "index.html", Files).RequireHost(hosts.App);
-        }
+            context.SetEndpoint(null);
+            return next(context);
+        });
+        files.UseStaticFiles(Files);
+        app.MapMethods("{**path:file}", [HttpMethods.Get, HttpMethods.Head], files.Build())
+            .RequireHost(hosts.App)
+            .ExcludeFromDescription();
 
+        app.MapFallbackToFile("/", "index.html", Files).RequireHost(hosts.App);
+        app.MapFallbackToFile(ClientRoute, "index.html", Files).RequireHost(hosts.App);
         return app;
     }
-
-    private static bool HasBuild(WebApplication app) => Directory.Exists(app.Environment.WebRootPath);
 }

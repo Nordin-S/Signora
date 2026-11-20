@@ -1,6 +1,7 @@
 /**
- * Run before `playwright test` (npm run e2e): starts the dev dependencies and recreates the
- * end-to-end database, migrated as signora_owner like production (CLAUDE.md → Database).
+ * Run before `playwright test` (npm run e2e): starts the dev dependencies, recreates the
+ * end-to-end database, migrated as signora_owner like production (CLAUDE.md → Database), and
+ * builds the SPA the API serves (playwright.config.ts).
  */
 import { execFileSync } from 'node:child_process'
 
@@ -8,9 +9,9 @@ import { join } from 'node:path'
 
 import { connectionString, database, devStackRoot, repositoryRoot } from './environment.ts'
 
-function run(command: string, args: string[]) {
+function run(command: string, args: string[], cwd = repositoryRoot) {
   console.log(`$ ${command} ${args.join(' ')}`)
-  execFileSync(command, args, { cwd: repositoryRoot, stdio: 'inherit' })
+  execFileSync(command, args, { cwd, stdio: 'inherit' })
 }
 
 // The main checkout's compose files, even from a worktree: the same paths, so the shared stack
@@ -29,3 +30,5 @@ run('dotnet', ['tool', 'restore'])
 // --no-restore` (playwright.config.ts) build without restoring.
 run('dotnet', ['restore', '--locked-mode'])
 run('dotnet', ['ef', 'database', 'update', '--project', 'packages/shared/Signora.Core', '--connection', connectionString('signora_owner')])
+// Into apps/web/dist, the API's web root in playwright.config.ts.
+run('npx', ['vite', 'build'], join(repositoryRoot, 'apps/web'))

@@ -11,7 +11,8 @@ export const test = base.extend<{ cspViolations: void }>({
     async ({ page }, use) => {
       const violations: string[] = []
       page.on('console', (message) => {
-        if (message.text().includes('Content Security Policy') && page.url().startsWith(appUrl)) {
+        // Where it was logged, not where the page is now: the SPA may already be off to the IdP.
+        if (message.text().includes('Content Security Policy') && message.location().url.startsWith(appUrl)) {
           violations.push(message.text())
         }
       })

@@ -83,7 +83,6 @@ internal static class ApiSetup
         });
 
         app.MapGet("/healthz", () => "ok").RequireHost(hosts.App).ExcludeFromDescription();
-        app.UseSpaFiles(hosts);
 
         // api-spec.md §2: API responses are never cached by shared caches, nor reused unvalidated.
         app.Use((context, next) =>
@@ -107,7 +106,7 @@ internal static class ApiSetup
         app.MapAppApi()
             .MapMeEndpoints()
             .MapOrganizationEndpoints();
-        app.MapSpaFallback(hosts);
+        app.MapSpa(hosts);
 
         return app;
     }

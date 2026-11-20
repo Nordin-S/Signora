@@ -372,7 +372,7 @@ docker compose ps                 # all healthy, migrate exited 0
 | --- | --- | --- |
 | API | `dotnet watch --project apps/api/Signora.Api` | `ASPNETCORE_ENVIRONMENT=Development`: both host bindings accept `localhost`, the device API is served at `http://localhost:5080/device/v1`, health at `http://localhost:8081/health/live` |
 | Worker | `dotnet watch --project apps/worker/Signora.Worker` | Needs local `ffmpeg` and `vips` |
-| End-to-end | `npm run e2e` in `apps/web` | Recreates the `signora_e2e` database, then Playwright builds the SPA and starts the API on :5180, which serves the build like in production (D2) with its security headers and CSP, and runs the `phone` and `desktop` projects (`apps/web/e2e/`). CI runs the same. |
+| End-to-end | `npm run e2e` in `apps/web` | Recreates the `signora_e2e` database, builds the SPA, then Playwright starts the API on :5180, which serves the build like in production (D2) with its security headers and CSP, and runs the `phone` and `desktop` projects (`apps/web/e2e/`). CI runs the same. |
 | Web | `npm run dev` in `apps/web` | Vite proxies `/api`, `/auth` and `/healthz` to the API (`SIGNORA_API_URL`, default `http://localhost:5080`) |
 | Player | `uv run signora-agent --data-dir ./.player-data` and `uv run signora-renderer --windowed` | Dev mode: `allow_insecure_http`, mpv `--vo=gpu` in a window, data dir outside `/var/lib` |
 

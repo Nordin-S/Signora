@@ -29,8 +29,9 @@ export default defineConfig({
     },
   ],
   webServer: {
-    // The production build, served by the API like in the image (blueprint D2), with its headers.
-    command: 'npx vite build && dotnet run --project ../api/Signora.Api --no-launch-profile --no-restore',
+    // The production build (from e2e/prepare.ts), served by the API like in the image (blueprint
+    // D2), with its headers.
+    command: 'dotnet run --project ../api/Signora.Api --no-launch-profile --no-restore',
     url: `${appUrl}/healthz`,
     timeout: 180_000,
     reuseExistingServer: !process.env.CI,
@@ -40,6 +41,8 @@ export default defineConfig({
       Urls: appUrl,
       ConnectionStrings__Signora: connectionString('signora_app'),
       Signora__PublicAppUrl: appUrl,
+      // The dev bucket (docker-compose.dev.yml), so the CSP allows what its CORS allows.
+      Storage__ServiceUrl: 'http://localhost:9000',
       Bootstrap__OrganizationName: owner.organization,
       Bootstrap__OwnerEmail: owner.email,
     },
