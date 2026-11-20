@@ -10,6 +10,9 @@ dependencies = [
     "signora-common",
 ]
 
+[project.scripts]
+signora-renderer = "signora_renderer.main:main"
+
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12"]
 build-backend = "uv_build"

@@ -37,6 +37,7 @@ __pycache__/
 *.db-wal
 *.db-shm
 logs/
+.player-data/
 
 # Claude Code local settings
 .claude/settings.local.json

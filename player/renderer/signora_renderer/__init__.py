@@ -1,1 +1,1 @@
-"""Signora player renderer (player-spec.md §7). Implemented from #46."""
+"""Signora player renderer (player-spec.md §7): supervises mpv and draws its own screens."""

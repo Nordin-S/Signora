@@ -1,0 +1,188 @@
+"""One mpv process and its JSON IPC connection (player-spec.md §7.2).
+
+mpv answers each `{"command": [...], "request_id": n}` line with a line carrying the same
+`request_id`, and interleaves event lines (`{"event": ...}`). The renderer acts on no events
+before playlists (M4), so the reader drops them.
+"""
+
+import asyncio
+import contextlib
+import json
+import logging
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger(__name__)
+
+CONNECT_TIMEOUT = 3.0  # player-spec.md §7.5: connect IPC, retry for 3 s
+COMMAND_TIMEOUT = 1.0
+_READ_LIMIT = 1024 * 1024
+
+# Board → profile file in signora_renderer/profiles/. The Pi 5 profile follows from #29.
+_BOARDS = {"Raspberry Pi 4": "pi4", "Raspberry Pi 5": "pi5"}
+
+
+class MpvError(Exception):
+    """mpv refused a command, or the IPC connection is gone."""
+
+
+def board(model: str) -> str:
+    """The profile name for a device-tree model string (`/proc/device-tree/model`)."""
+    for prefix, name in _BOARDS.items():
+        if model.startswith(prefix):
+            return name
+    raise MpvError(f"no mpv profile for {model!r}")
+
+
+def profile_options(name: str) -> list[str]:
+    """The options in `profiles/<name>.conf`: one per line, `#` starts a comment line."""
+    path = resources.files(__package__).joinpath("profiles", f"{name}.conf")
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        raise MpvError(f"no mpv profile {name}.conf") from None
+    lines = (line.strip() for line in text.splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def arguments(socket: Path, profile: list[str] | None) -> list[str]:
+    """The mpv command line. With a board profile mpv drives HDMI-A-1 directly (KMS/DRM);
+    without one (`--windowed`) it opens a window on the workstation's desktop."""
+    output = [*profile, "--drm-connector=HDMI-A-1", "--fullscreen"] if profile is not None else []
+    return [
+        "mpv",
+        "--idle=yes",
+        "--no-terminal",
+        "--really-quiet",
+        f"--input-ipc-server={socket}",
+        *output,
+        "--osd-level=0",
+        "--no-osc",
+        "--no-input-default-bindings",
+        "--input-vo-keyboard=no",
+        "--cursor-autohide=always",
+        "--keep-open=no",
+        "--loop-playlist=inf",
+        "--prefetch-playlist=yes",
+        "--image-display-duration=inf",
+        "--background=color",
+        "--audio-device=auto",
+        "--volume=100",
+        "--config=no",
+        "--load-scripts=no",
+        "--ytdl=no",
+    ]
+
+
+class Mpv:
+    """A running mpv. `closed` is set as soon as its IPC connection ends (mpv exited)."""
+
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+    ) -> None:
+        self.process = process
+        self.closed = asyncio.Event()
+        self._writer = writer
+        self._pending: dict[int, asyncio.Future[Any]] = {}
+        self._next_id = 0
+        self._reading = asyncio.create_task(self._read(reader))
+
+    @classmethod
+    async def start(cls, args: list[str], socket: Path) -> "Mpv":
+        """Spawns mpv and connects to its IPC socket. Raises MpvError when it does not come up."""
+        socket.unlink(missing_ok=True)  # a socket left by an mpv that was killed
+        # stdin stays the service's tty (tty1), as in the spike; --no-terminal keeps mpv off it.
+        process = await asyncio.create_subprocess_exec(*args)
+        deadline = asyncio.get_running_loop().time() + CONNECT_TIMEOUT
+        while True:
+            try:
+                reader, writer = await asyncio.open_unix_connection(socket, limit=_READ_LIMIT)
+                return cls(process, reader, writer)
+            except OSError:
+                if process.returncode is not None or asyncio.get_running_loop().time() > deadline:
+                    await _kill(process)
+                    raise MpvError("mpv IPC did not come up") from None
+                await asyncio.sleep(0.05)
+
+    async def command(self, *args: Any, timeout: float = COMMAND_TIMEOUT) -> Any:
+        """Runs one IPC command and returns its `data`. Raises MpvError on an mpv error, and
+        TimeoutError when mpv does not answer in time."""
+        if self.closed.is_set():
+            raise MpvError("mpv is gone")
+        self._next_id += 1
+        request_id = self._next_id
+        future = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        try:
+            line = json.dumps({"command": list(args), "request_id": request_id})
+            self._writer.write(line.encode() + b"\n")
+            return await asyncio.wait_for(future, timeout)
+        finally:
+            self._pending.pop(request_id, None)
+
+    async def get_property(self, name: str) -> Any:
+        """A property's value, or None while mpv has none (`property unavailable`)."""
+        try:
+            return await self.command("get_property", name)
+        except MpvError as error:
+            if str(error) == "property unavailable":
+                return None
+            raise
+
+    async def stop(self) -> None:
+        self._reading.cancel()
+        self._writer.close()
+        await _kill(self.process)
+        self.closed.set()
+
+    async def _read(self, reader: asyncio.StreamReader) -> None:
+        try:
+            while line := await reader.readline():
+                self._dispatch(line)
+        except (OSError, ValueError) as error:  # ValueError: a line over the read limit
+            log.warning("mpv IPC failed: %s", error)
+        finally:
+            self.closed.set()
+            for future in self._pending.values():
+                if not future.done():
+                    future.set_exception(MpvError("mpv is gone"))
+
+    def _dispatch(self, line: bytes) -> None:
+        try:
+            message = json.loads(line)
+        except ValueError:
+            log.warning("mpv sent a line that is not JSON")
+            return
+        if not isinstance(message, dict) or "request_id" not in message:
+            return  # an event
+        future = self._pending.get(message["request_id"])
+        if future is None or future.done():
+            return
+        if message.get("error") == "success":
+            future.set_result(message.get("data"))
+        else:
+            future.set_exception(MpvError(str(message.get("error"))))
+
+
+async def _kill(process: asyncio.subprocess.Process) -> None:
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.terminate()
+        try:
+            await asyncio.wait_for(process.wait(), 2)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+
+
+def read_board_model() -> str:
+    """The device-tree model, e.g. `Raspberry Pi 4 Model B Rev 1.5`."""
+    try:
+        return Path("/proc/device-tree/model").read_text().rstrip("\0")
+    except OSError:
+        raise MpvError("not a Raspberry Pi (no /proc/device-tree/model)") from None

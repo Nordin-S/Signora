@@ -61,7 +61,7 @@ sequenceDiagram
 Rules:
 - **QR code:** the renderer encodes `claimUrl` as a QR code next to the typed code (decision D24). The code is in the URL fragment, so scanning it sends nothing new to any server.
 - **Code format:** 8 symbols of Crockford base32 (`0-9 A-Z` without `I L O U`, so about 40 bits). Shown on screen as `XXXX-XXXX`. Codes are unique among unclaimed pairings, and the server retries generation on collision.
-- **Expiry:** 15 minutes. On `410 pairing_expired`, the agent calls `/pairing` again with the **same key** and gets a new code. The screen updates without a flicker to black.
+- **Expiry:** 15 minutes. The device may not have a synced clock yet (no RTC), so the agent passes `expiresAt` to the renderer on its own clock: `local_now + (expiresAt − Date)`, with `Date` from the same response (player-spec.md §8). On `410 pairing_expired`, the agent calls `/pairing` again with the **same key** and gets a new code. The screen updates without a flicker to black.
 - **Single use:** the claim sets `claimed_at` and the code stops matching. Other open pairings for that fingerprint are deleted.
 - **Rate limits:** see api-spec.md §7. If pairing returns `429`, the screen shows the last code until it expires, then "Pairing temporarily unavailable, retrying" with the retry time.
 - **Already bound:** `/pairing` with a key that already has an active credential returns `409 device_has_credential`, and the agent goes straight to `/token`. This covers an agent that lost `device.json` but kept its key.

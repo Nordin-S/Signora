@@ -374,6 +374,6 @@ docker compose ps                 # all healthy, migrate exited 0
 | Worker | `dotnet watch --project apps/worker/Signora.Worker` | Needs local `ffmpeg` and `vips` |
 | End-to-end | `npm run e2e` in `apps/web` | Recreates the `signora_e2e` database, builds the SPA, then Playwright starts the API on :5180, which serves the build like in production (D2) with its security headers and CSP, and runs the `phone` and `desktop` projects (`apps/web/e2e/`). CI runs the same. |
 | Web | `npm run dev` in `apps/web` | Vite proxies `/api`, `/auth` and `/healthz` to the API (`SIGNORA_API_URL`, default `http://localhost:5080`) |
-| Player | `uv run signora-agent --data-dir ./.player-data` and `uv run signora-renderer --windowed` | Dev mode: `allow_insecure_http`, mpv `--vo=gpu` in a window, data dir outside `/var/lib` |
+| Player | `uv run signora-agent --data-dir ./.player-data --run-dir ./.player-data/run` and `uv run signora-renderer --windowed --data-dir ./.player-data --run-dir ./.player-data/run` in `player/` | Dev mode: `allow_insecure_http`, mpv in a desktop window, data and socket dirs outside `/var/lib` and `/run` (player-spec.md §7.1). Both take the same `--run-dir`: the agent listens on `agent.sock` there and the renderer connects to it. |
 
 Commands will be added to `CLAUDE.md` as each component is scaffolded.

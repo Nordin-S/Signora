@@ -1,0 +1,141 @@
+import asyncio
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from signora_renderer import mpv as mpv_module
+from signora_renderer.mpv import Mpv, MpvError, arguments, board, profile_options
+
+Args = Callable[[Path], list[str]]
+
+
+@pytest.mark.parametrize(
+    ("model", "name"),
+    [("Raspberry Pi 4 Model B Rev 1.5", "pi4"), ("Raspberry Pi 5 Model B Rev 1.0", "pi5")],
+)
+def test_board_from_device_tree_model(model: str, name: str) -> None:
+    assert board(model) == name
+
+
+def test_unknown_board_has_no_profile() -> None:
+    with pytest.raises(MpvError):
+        board("Raspberry Pi 3 Model B Plus Rev 1.3")
+
+
+def test_pi4_profile_is_the_spike_result() -> None:
+    assert profile_options("pi4") == [
+        "--vo=gpu",
+        "--gpu-context=drm",
+        "--hwdec=v4l2m2m",
+        "--gpu-hwdec-interop=drmprime-overlay",
+        "--drm-draw-plane=overlay",
+        "--drm-drmprime-video-plane=primary",
+    ]
+
+
+def test_profile_skips_blank_and_indented_comment_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "profiles").mkdir()
+    (tmp_path / "profiles" / "test.conf").write_text(
+        "# heading\n\n  --vo=gpu  \n   # indented comment\n--hwdec=v4l2m2m\n"
+    )
+    monkeypatch.setattr(mpv_module.resources, "files", lambda _: tmp_path)
+
+    assert profile_options("test") == ["--vo=gpu", "--hwdec=v4l2m2m"]
+
+
+def test_missing_profile_is_an_error() -> None:
+    with pytest.raises(MpvError):
+        profile_options("pi5")  # follows from #29
+
+
+def test_arguments_on_the_tv() -> None:
+    args = arguments(Path("/run/signora/mpv.sock"), ["--vo=gpu"])
+
+    assert args[0] == "mpv"
+    assert "--input-ipc-server=/run/signora/mpv.sock" in args
+    for option in [
+        "--vo=gpu",
+        "--drm-connector=HDMI-A-1",
+        "--fullscreen",
+        "--idle=yes",
+        "--no-terminal",
+        "--no-input-default-bindings",
+        "--image-display-duration=inf",
+        "--background=color",
+        "--config=no",
+        "--load-scripts=no",
+        "--ytdl=no",
+    ]:
+        assert option in args
+    assert args.index("--vo=gpu") < args.index("--drm-connector=HDMI-A-1")
+
+
+def test_arguments_windowed_leave_out_drm() -> None:
+    args = arguments(Path("/tmp/mpv.sock"), None)
+
+    assert not [a for a in args if a.startswith(("--vo=", "--drm", "--fullscreen", "--hwdec"))]
+    assert "--idle=yes" in args
+
+
+def test_commands_and_properties(run_dir: Path, fake_mpv_args: Args) -> None:
+    async def scenario() -> None:
+        socket = run_dir / "mpv.sock"
+        mpv = await Mpv.start(fake_mpv_args(socket), socket)
+        try:
+            # Each reply is preceded by an event line, which is skipped.
+            assert await mpv.get_property("mpv-version") == "mpv v0.40.0"
+            assert await mpv.get_property("path") is None  # property unavailable
+            reply = await mpv.command("loadfile", "/x.png", "replace")
+            assert reply == {"playlist_entry_id": 1}
+            assert await mpv.get_property("path") == "/x.png"
+            with pytest.raises(MpvError, match="invalid parameter"):
+                await mpv.command("frobnicate")
+            # Concurrent commands are matched by request_id.
+            values = await asyncio.gather(
+                mpv.get_property("display-width"), mpv.get_property("display-height")
+            )
+            assert values == [1920, 1080]
+        finally:
+            await mpv.stop()
+        assert mpv.process.returncode is not None
+
+    asyncio.run(scenario())
+
+
+def test_closed_is_set_when_mpv_dies(run_dir: Path, fake_mpv_args: Args) -> None:
+    async def scenario() -> None:
+        socket = run_dir / "mpv.sock"
+        mpv = await Mpv.start(fake_mpv_args(socket), socket)
+        mpv.process.kill()
+        await asyncio.wait_for(mpv.closed.wait(), 1)
+        with pytest.raises(MpvError):
+            await mpv.command("get_property", "path")
+        await mpv.stop()
+
+    asyncio.run(scenario())
+
+
+def test_start_fails_when_mpv_exits_without_ipc(run_dir: Path) -> None:
+    async def scenario() -> None:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        with pytest.raises(MpvError, match="did not come up"):
+            await Mpv.start([sys.executable, "-c", "pass"], run_dir / "mpv.sock")
+        assert loop.time() - started < 2  # noticed the exit, did not wait the full 3 s
+
+    asyncio.run(scenario())
+
+
+def test_start_removes_a_stale_socket(run_dir: Path, fake_mpv_args: Args) -> None:
+    async def scenario() -> None:
+        socket = run_dir / "mpv.sock"
+        socket.write_text("left over")
+        mpv = await Mpv.start(fake_mpv_args(socket), socket)
+        assert await mpv.get_property("mpv-version") == "mpv v0.40.0"
+        await mpv.stop()
+
+    asyncio.run(scenario())
