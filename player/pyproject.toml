@@ -1,0 +1,41 @@
+# uv workspace root (technical-blueprint.md §5): one lock file, one release artifact
+# (player-spec.md §9). The members are the three import packages; this root project only
+# ties them together and carries the dev tools, so it is never built itself.
+[project]
+name = "signora-player"
+version = "0.1.0"
+requires-python = "==3.13.*"
+dependencies = ["signora-agent", "signora-renderer"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["common", "agent", "renderer"]
+
+[tool.uv.sources]
+signora-common = { workspace = true }
+signora-agent = { workspace = true }
+signora-renderer = { workspace = true }
+
+[tool.ruff]
+line-length = 100
+# The hardware spike (#13) is kept as it ran on the Pi; it is not part of the player.
+extend-exclude = ["spike"]
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["signora_common", "signora_agent", "signora_renderer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true

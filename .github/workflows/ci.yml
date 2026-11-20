@@ -97,6 +97,40 @@ jobs:
       - name: Build
         run: npm run build
 
+  player:
+    name: Player
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: player
+    env:
+      # Every uv command asserts that uv.lock is current instead of updating it.
+      UV_LOCKED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The same uv version as CLAUDE.md asks for locally. `uv sync` then installs the Python 3.13
+      # that player/.python-version pins.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.8"
+          working-directory: player
+          enable-cache: true
+          cache-dependency-glob: "**/uv.lock"
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check
+
+      - name: Format
+        run: uv run ruff format --check
+
+      - name: Test
+        run: uv run pytest
+
   e2e:
     name: End-to-end
     runs-on: ubuntu-24.04

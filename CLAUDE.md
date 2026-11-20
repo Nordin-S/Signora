@@ -93,6 +93,18 @@ npx playwright install chromium            # once, and after a Playwright upgrad
 
 **Signing in locally** (dev stack, migrated database, API and `npm run dev`): open http://localhost:5173. On first start the API creates the organization "Signora Dev" with owner `owner@example.com` (`Bootstrap` in `apps/api/Signora.Api/appsettings.Development.json`). The mock IdP's login form takes a username (the subject) and the ID token's claims as JSON. The first login binds the owner to that username, so keep using the same one (for example `owner`). Sign in as the owner with `{"email": "owner@example.com", "email_verified": true, "name": "Dev Owner"}`; any other email gets "no access". Tests drive the same mock in Testcontainers (`tests/Signora.Api.Tests/Auth/`).
 
+**Player** (`player/`, uv ≥ 0.11.8; uv installs the pinned Python 3.13 itself, so the system Python does not matter):
+
+```bash
+uv sync --locked          # create player/.venv from uv.lock (fails if the lock is stale)
+uv run ruff check         # lint; `uv run ruff check --fix` to fix
+uv run ruff format --check   # formatting; `uv run ruff format` to fix
+uv run pytest             # tests under player/tests
+uv add --package signora-agent <pkg>   # add a dependency to one member, then commit uv.lock
+```
+
+`player/` is a uv workspace: `common/` (`signora_common`), `agent/` (`signora_agent`) and `renderer/` (`signora_renderer`) each have a `pyproject.toml` with the dependencies player-spec.md §6.1 and §7.1 list, and share one `uv.lock`. `.python-version` and `requires-python = "==3.13.*"` pin the interpreter. Whole files the agent writes go through `signora_common.fs.atomic_write()` (player-spec.md §4); resumable downloads (`cache/tmp/*.part`, verified, then renamed), SQLite (WAL) and symlink switches (`symlink(tmp) → rename`) are handled separately. Agent ↔ renderer messages go through `signora_common.ipc`. `player/spike/` is the hardware spike, kept as it ran and excluded from ruff. The CI `Player` job runs the four commands above with the same uv version.
+
 ## Architectural principles (do not violate)
 
 1. **Pull-based devices.** The Pi initiates every connection. No inbound ports, no port forwarding, no server-initiated connections to devices. Push channels (WebSocket/SSE) may only ever be an optimization, never required for correctness.

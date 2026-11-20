@@ -113,8 +113,8 @@ Signora/
 │   ├── Signora.Core.Tests/
 │   └── Signora.Api.Tests/          # Integration tests on Testcontainers PostgreSQL, incl. cross-tenant suite
 ├── player/
-│   ├── pyproject.toml              # One Python project, one release artifact
-│   ├── agent/signora_agent/
+│   ├── pyproject.toml              # uv workspace root: one uv.lock, one release artifact
+│   ├── agent/signora_agent/        # each member (agent, renderer, common) has its own pyproject.toml
 │   ├── renderer/signora_renderer/
 │   ├── common/signora_common/      # Paths, IPC protocol, manifest model
 │   ├── tests/

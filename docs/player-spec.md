@@ -437,7 +437,7 @@ The screens never show a terminal, a stack trace or a dialog.
 
 ## 8. Agent ↔ renderer IPC
 
-Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660, group `signora`). Messages carry `type` and are at most 64 KB.
+Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660, group `signora`). Messages carry `type` and are at most 64 KiB per line, newline included. The models and the framing live in `signora_common.ipc`.
 
 | Direction | `type` | Fields |
 | --- | --- | --- |
@@ -454,7 +454,17 @@ Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660,
 | A → R | `show_black` | — |
 | A → R | `ack` | `eventIds` (persisted proof-of-play events; renderer drops them from its queue) |
 
-The renderer keeps unacknowledged `play_ended` events in memory, up to 10,000, and resends them on reconnect. The agent deduplicates by `eventId`.
+Field rules:
+- Names are camelCase. Checksums and manifest hashes use the API form `sha256:<64 lowercase hex>`. IDs are canonical lowercase UUIDs (`8-4-4-4-12`). Times are ISO 8601 in UTC: `Z` (or `+00:00` on input), any other offset is rejected, and the encoder always writes `Z`.
+- `status`: `playing` requires `manifestHash` and `itemId`. `fallback` has no `itemId`, and has a `manifestHash` only when the fallback image comes from that manifest. `pairing`, `idle` and `black` have neither. `display.width`, `height` and `refreshHz` are set exactly when `connected` is true and are `null` otherwise.
+- `play_ended` carries the event's fields flat, named exactly as in api-spec.md §8.6 (so its ID field is `id`, the `eventId` of the matching `play_started`). The agent uploads it unchanged.
+- `item_error.detail` and `play_ended.errorCode` may be `null`. `show_idle.rotation` is 0, 90, 180 or 270.
+- `show_pairing.network` is `{kind, address, ssid}`: `kind` is `ethernet`, `wifi` or `none`, `address` the interface's IPv4 address (dotted decimal) or `null`, `ssid` the Wi-Fi network or `null`. The renderer turns it into the network line of §7.4. `displayCode` is `XXXX-XXXX` in the code alphabet (sync-protocol.md §3.2), `claimUrl` an `http` or `https` URL with a host and without user info (transport security is enforced on the agent's server connection, not here), and `dashboardHint` the dashboard hostname (`app.example.com`).
+- Text is one line without control characters and bounded: versions 100, `deviceName` 1–100 (as `device.name`), `ssid` 32, `errorCode` 64, `reason` and `detail` 500 characters.
+- `ack` names at most 1,000 event IDs, so it fits one line. The agent acknowledges a larger backlog in batches.
+- Agent and renderer ship in one release, so the decoders are strict: each side rejects unknown `type`s, unknown or repeated keys, snake_case keys, values that would need coercion (`"12"` or `true` for a number, `90.0` for `rotation`, a number for a time) and out-of-range values, and drops the message. A line holds exactly one message: a `\r` or a second `\n` makes it invalid.
+
+The renderer keeps unacknowledged `play_ended` events in memory, up to 10,000, and resends them on reconnect. The agent deduplicates by the event `id`.
 
 ## 9. Release bundle
 

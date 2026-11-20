@@ -15,6 +15,9 @@ trim_trailing_whitespace = false
 [packages.lock.json]
 insert_final_newline = false
 
+[*.py]
+indent_size = 4
+
 [*.{cs,csx}]
 indent_size = 4
 
