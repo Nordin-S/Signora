@@ -106,6 +106,8 @@ uv run signora-renderer --windowed --data-dir ./.player-data --run-dir ./.player
 SIGNORA_PLAYER_IT=1 uv run pytest tests/agent/test_integration.py   # agent against the real API: own PostgreSQL + mock IdP containers and `dotnet run` on free ports; needs Docker and the .NET SDK
 ```
 
+On a development Pi: `player/dev/install-pi.sh <ssh-target> <api-base-url> <dashboard-hint> [ssh options]` installs both services, and `player/dev/run-demo-api.sh <tailnet-host> <lan-ip>` serves the API for a watched demo (infrastructure.md §11, "Watched demo on a development Pi").
+
 Delete `.player-data/identity` to pair the dev agent again as a new device. `--run-dir` paths must stay short: a Unix socket path holds at most 107 bytes.
 
 `player/` is a uv workspace: `common/` (`signora_common`), `agent/` (`signora_agent`) and `renderer/` (`signora_renderer`) each have a `pyproject.toml` with the dependencies player-spec.md §6.1 and §7.1 list, and share one `uv.lock`. `.python-version` and `requires-python = "==3.13.*"` pin the interpreter. Whole files the agent writes go through `signora_common.fs.atomic_write()` (player-spec.md §4); resumable downloads (`cache/tmp/*.part`, verified, then renamed), SQLite (WAL) and symlink switches (`symlink(tmp) → rename`) are handled separately. Agent ↔ renderer messages go through `signora_common.ipc`. `player/spike/` is the hardware spike, kept as it ran and excluded from ruff. The CI `Player` job runs the four commands above with the same uv version.

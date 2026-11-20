@@ -1,0 +1,32 @@
+[Unit]
+Description=Signora renderer
+After=systemd-user-sessions.service signora-firstboot.service
+RequiresMountsFor=/var/lib/signora
+Conflicts=getty@tty1.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=signora-renderer
+Group=signora
+SupplementaryGroups=video render audio
+ExecStart=/var/lib/signora/releases/current/bin/signora-renderer
+Restart=always
+RestartSec=1
+WatchdogSec=5
+TimeoutStopSec=5
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+StandardInput=tty-force
+StandardOutput=journal
+StandardError=journal
+ProtectSystem=strict
+ReadOnlyPaths=/var/lib/signora
+ReadWritePaths=/var/lib/signora/screens /run/signora
+NoNewPrivileges=yes
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target
