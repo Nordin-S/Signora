@@ -379,11 +379,13 @@ docker compose ps                 # all healthy, migrate exited 0
 
 ### Watched demo on a development Pi
 
-Until the image (M5), a Pi running Raspberry Pi OS Lite (64-bit) gets the player from the checkout with `player/dev/install-pi.sh <ssh-target> <api-base-url> <dashboard-hint> [ssh options]`. It builds the wheels, exports the locked requirements, copies the matching `uv` for aarch64 (checked against its published SHA-256), and runs `player/dev/setup-pi.sh` as root on the Pi. That script creates the users, the `/var/lib/signora` layout and a release venv on the system Python 3.13, writes `/boot/firmware/signora/signora.toml` (`allow_insecure_http = true`), installs the units from `player/systemd/` and starts them (player-spec.md §3–§5). A rerun installs a new release and keeps the device's key and state.
+This is a development-only exception to "only Cloudflare Tunnel exposes the app": the demo binds the API to the LAN and publishes it to a tailnet.
+
+Until the image (M5), a Pi running Raspberry Pi OS Lite 13 (trixie, 64-bit, which ships Python 3.13), ideally with the player-spec.md §2.5 boot settings, gets the player from the checkout with `player/dev/install-pi.sh <ssh-target> <api-base-url> <dashboard-hint> [ssh options]`. It builds the wheels, exports the locked requirements, copies the matching `uv` for aarch64 (checked against its published SHA-256), and runs `player/dev/setup-pi.sh` as root on the Pi. That script creates the users, the `/var/lib/signora` layout and a release venv on the system Python 3.13, writes `/boot/firmware/signora/signora.toml` (`allow_insecure_http = true`), installs `mpv` if it is missing, masks `getty@tty1`, installs the units from `player/systemd/` and starts them (player-spec.md §3–§5). A rerun installs a new release, moves `previous` to the old one, deletes older releases, and keeps the device's key and state.
 
 For the phone to claim it, `player/dev/run-demo-api.sh <tailnet-host> <lan-ip>` runs the API with two listeners:
 - **App host** (SPA, `/api/v1`, `/auth`) on `127.0.0.1:5080`, published with the mock IdP (`:8443`) by `tailscale serve`, so only the tailnet can reach them. The session cookies are `Secure`, so the phone needs HTTPS. The mock IdP signs anyone in as the owner, so it must never be reachable from the LAN or the internet.
-- **Device host** (`/device/v1` only) on `<lan-ip>:5081` over plain http for the Pi. Open the host firewall for the Pi's address only, and close it again afterwards.
+- **Device host** on `<lan-ip>:5081` over plain http for the Pi. In Development the API also accepts `localhost` as both hosts, so this listener answers app routes to any request sending `Host: localhost`. Only the firewall keeps it private: open it for the Pi's address only, and close it again afterwards.
 
 Known snags:
 - **Tailscale setup:** HTTPS certificates must be enabled for the tailnet, and the user needs `sudo tailscale set --operator=$USER` once.

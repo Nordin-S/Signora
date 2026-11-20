@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs the player from this checkout on a development Raspberry Pi (issue #49).
-# Runs on the workstation; the Pi needs Raspberry Pi OS Lite (64-bit), SSH with sudo and
-# internet access for the third-party wheels. The production image is M5 (player-spec.md §2).
+# Runs on the workstation. The Pi needs Raspberry Pi OS Lite 13 (trixie, 64-bit; it ships
+# Python 3.13), SSH with sudo, internet access for the third-party wheels and apt (mpv), and
+# ideally the player-spec.md §2.5 boot settings. The production image is M5 (player-spec.md §2).
 #
 #   player/dev/install-pi.sh <ssh-target> <api-base-url> <dashboard-hint> [ssh options...]
 #   player/dev/install-pi.sh spike@192.168.50.142 http://192.168.50.243:5081 \
@@ -18,6 +19,12 @@ fi
 target=$1 api=$2 hint=$3
 shift 3
 ssh_opts=("$@")
+case "$api$hint" in
+  *'"'* | *'\'*)
+    echo "install-pi: the API URL and dashboard hint may not contain quotes or backslashes" >&2
+    exit 2
+    ;;
+esac
 
 player=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -48,7 +55,6 @@ dashboard_hint = "$hint"
 allow_insecure_http = true
 EOF
 
-remote=/tmp/signora-install
-ssh "${ssh_opts[@]}" "$target" "rm -rf $remote && mkdir -p $remote"
-tar -C "$work/bundle" -czf - . | ssh "${ssh_opts[@]}" "$target" "tar -xzf - -C $remote"
-ssh "${ssh_opts[@]}" "$target" "sudo sh $remote/setup-pi.sh $remote && rm -rf $remote"
+# One session: a private temporary directory, the bundle into it, then the root half.
+tar -C "$work/bundle" -czf - . | ssh "${ssh_opts[@]}" "$target" \
+  'set -e; d=$(mktemp -d); trap "rm -rf \"\$d\"" EXIT; tar -xzf - -C "$d"; sudo sh "$d/setup-pi.sh" "$d"'

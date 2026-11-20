@@ -3,8 +3,11 @@
 #   - the app host (SPA, /api/v1, /auth) on 127.0.0.1:5080, published to the tailnet over HTTPS
 #     by `tailscale serve`, together with the mock IdP. Secure cookies need HTTPS, and the mock
 #     IdP lets anyone sign in as the owner, so neither may be reachable from the LAN or internet.
-#   - the device host (/device/v1 only) on <lan-ip>:5081 for the Pi, plain http
-#     (allow_insecure_http on the Pi). Open the firewall for the Pi's address only.
+#   - the device host on <lan-ip>:5081 for the Pi, plain http (allow_insecure_http on the Pi).
+#     In Development the API also accepts `localhost` as both hosts, so this listener answers
+#     app routes to a request that sends `Host: localhost`: open the firewall for the Pi's
+#     address only, and close it again after the demo.
+# This is a development-only exception to "only Cloudflare Tunnel exposes the app".
 #
 #   player/dev/run-demo-api.sh <tailnet-host> <lan-ip>
 #   player/dev/run-demo-api.sh prime.example.ts.net 192.168.50.243
@@ -27,9 +30,10 @@ set +a
 
 (cd "$repo/apps/web" && npm run build --silent)
 
+# Only these two entries are removed again; other serve config on this machine is left alone.
+trap 'tailscale serve --https=443 off >/dev/null 2>&1; tailscale serve --https=8443 off >/dev/null 2>&1' EXIT
 tailscale serve --bg --https=443 http://127.0.0.1:5080
 tailscale serve --bg --https=8443 http://127.0.0.1:8090
-trap 'tailscale serve reset' EXIT
 
 ASPNETCORE_ENVIRONMENT=Development \
 ASPNETCORE_WEBROOT="$repo/apps/web/dist" \
