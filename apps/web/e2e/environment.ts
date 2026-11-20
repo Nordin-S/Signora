@@ -17,6 +17,12 @@ export const repositoryRoot = fileURLToPath(new URL('../../..', import.meta.url)
  */
 export const devStackRoot = mainCheckout() ?? repositoryRoot
 
+/**
+ * `docker compose` on the main checkout's compose file, even from a worktree: the same paths, so
+ * the shared stack (project signora-dev) is reused rather than recreated.
+ */
+export const compose = ['compose', '--project-directory', devStackRoot, '-f', `${devStackRoot}/docker-compose.dev.yml`]
+
 /** The API, serving both the SPA and `/api`, `/auth`. */
 export const appUrl = 'http://localhost:5180'
 

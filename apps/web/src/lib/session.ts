@@ -12,6 +12,13 @@ export const roleLabels: Record<Role, string> = {
   owner: 'Owner',
 }
 
+const roleRank: Record<Role, number> = { viewer: 0, editor: 1, administrator: 2, owner: 3 }
+
+/** Roles are cumulative (api-spec.md §3.1): true when `role` is `min` or above. */
+export function hasRole(role: Role, min: Role) {
+  return roleRank[role] >= roleRank[min]
+}
+
 /** `GET /api/v1/me` (api-spec.md §4.1). */
 export type Me = Schemas['MeResponse']
 
