@@ -18,7 +18,7 @@ How a Signora Player becomes a trusted device, learns what to play, fetches it, 
 | TLS | System CA store, TLS ≥ 1.2, hostname verification on. HTTP is refused unless the dev flag `allow_insecure_http = true` is set (development images only). |
 | Timeouts | Connect 10 s. Read 30 s for API calls, 60 s idle for media downloads. |
 | User-Agent | `Signora-Player/<version> (<model>)` |
-| Compression | Requests: JSON bodies over 8 KB are gzipped (`Content-Encoding: gzip`). Responses: `Accept-Encoding: gzip`. |
+| Compression | Requests: JSON bodies are sent uncompressed (the largest, a check-in with inventory, stays under about 20 KB), so the server decompresses nothing a device sends. The log upload is the one exception: its body is a gzip file (`Content-Type: application/gzip`, api-spec.md §8.7). Responses: `Accept-Encoding: gzip`. |
 | Retries | Only on network errors, `429`, `502`, `503`, `504`. Honor `Retry-After`. Otherwise use exponential backoff with full jitter: `min(cap, base · 2^n) · random(0.5, 1.0)`. |
 | Backoff | Check-in: base 30 s, cap 5 min. Downloads: base 5 s, cap 5 min. Token: base 5 s, cap 2 min. |
 | Thundering herd | The first check-in after boot waits `random(0, 10)` s. Every interval is jittered ±10 %. |

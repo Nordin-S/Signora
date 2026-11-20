@@ -1,1 +1,1 @@
-"""Signora player agent (player-spec.md §6). Implemented from #45."""
+"""Signora player agent: identity, pairing, tokens and check-in (player-spec.md §6)."""

@@ -39,3 +39,6 @@ known-first-party = ["signora_common", "signora_agent", "signora_renderer"]
 testpaths = ["tests"]
 addopts = ["--import-mode=importlib", "-ra", "--strict-markers", "--strict-config"]
 xfail_strict = true
+markers = [
+    "real_system: an agent test that runs the real device probes instead of the fakes",
+]

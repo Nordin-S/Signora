@@ -27,6 +27,7 @@ from pydantic import (
     PositiveInt,
     StringConstraints,
     TypeAdapter,
+    ValidationError,
     model_validator,
 )
 from pydantic.alias_generators import to_camel
@@ -162,8 +163,8 @@ class Display(_Message):
         return self
 
 
-class PairingNetwork(_Message):
-    """The network line on the pairing screen (player-spec.md §7.4)."""
+class Network(_Message):
+    """The network line on the pairing and idle screens (player-spec.md §7.4)."""
 
     kind: Literal["ethernet", "wifi", "none"]
     address: Ipv4 | None
@@ -265,15 +266,25 @@ class ShowPairing(_Message):
     type: Literal["show_pairing"] = "show_pairing"
     display_code: DisplayCode
     claim_url: WebUrl
-    expires_at: Timestamp
-    network: PairingNetwork
+    expires_at: Timestamp  # on the device's clock
+    network: Network
     dashboard_hint: Hostname  # dashboard host for the "go to … → Devices → Add device" line
+
+
+class ShowPairingUnavailable(_Message):
+    """No pairing code to show: the server refused a new one (`429`) or could not be reached.
+    The agent retries at `retryAt`, on the device's clock (sync-protocol.md §3.2)."""
+
+    type: Literal["show_pairing_unavailable"] = "show_pairing_unavailable"
+    retry_at: Timestamp
+    network: Network
 
 
 class ShowIdle(_Message):
     type: Literal["show_idle"] = "show_idle"
     device_name: DeviceName
     rotation: Rotation
+    network: Network
 
 
 class ShowBlack(_Message):
@@ -293,12 +304,49 @@ RendererMessage = Annotated[
     Field(discriminator="type"),
 ]
 AgentMessage = Annotated[
-    Activate | ShowPairing | ShowIdle | ShowBlack | Ack,
+    Activate | ShowPairing | ShowPairingUnavailable | ShowIdle | ShowBlack | Ack,
     Field(discriminator="type"),
 ]
 
 _renderer_messages: TypeAdapter[RendererMessage] = TypeAdapter(RendererMessage)
 _agent_messages: TypeAdapter[AgentMessage] = TypeAdapter(AgentMessage)
+
+
+class LineSplitter:
+    """Cuts a byte stream into lines of at most MAX_LINE_BYTES, newline included. A longer line
+    is dropped whole, without buffering more than the limit."""
+
+    def __init__(self) -> None:
+        self._buffer = bytearray()
+        self._skipping = False  # inside a line that is already too long
+        self.dropped = 0
+
+    def feed(self, data: bytes) -> list[bytes]:
+        self._buffer += data
+        lines: list[bytes] = []
+        while (end := self._buffer.find(b"\n")) >= 0:
+            line = bytes(self._buffer[: end + 1])
+            del self._buffer[: end + 1]
+            if self._skipping or len(line) > MAX_LINE_BYTES:
+                self._skipping = False
+                self.dropped += 1
+            else:
+                lines.append(line)
+        if len(self._buffer) >= MAX_LINE_BYTES:
+            self._skipping = True
+            self._buffer.clear()
+        return lines
+
+
+def describe_error(error: ValueError) -> str:
+    """A decoding error for the log: the failing fields, never their values (a value could be a
+    pairing code)."""
+    if isinstance(error, ValidationError):
+        return "; ".join(
+            f"{'.'.join(str(part) for part in item['loc']) or 'message'}: {item['type']}"
+            for item in error.errors(include_input=False, include_url=False)
+        )
+    return str(error)  # framing and JSON errors name a position or size, not the content
 
 
 class MessageTooLarge(ValueError):

@@ -8,15 +8,16 @@ import pytest
 import segno
 from PIL import Image
 
-from signora_common.ipc import PairingNetwork, ShowPairing
+from signora_common.ipc import Network, ShowPairing, ShowPairingUnavailable
 from signora_renderer import screens
 
 T0 = datetime(2026, 11, 20, 10, 0, 0, tzinfo=UTC)
+NET = Network(kind="wifi", address="10.0.0.7", ssid="Office")
 PAIRING = ShowPairing(
     display_code="7KQ3-M9XD",
     claim_url="https://app.example.com/devices/claim#code=7KQ3M9XD",
     expires_at=T0 + timedelta(minutes=15),
-    network=PairingNetwork(kind="ethernet", address="10.0.0.12", ssid=None),
+    network=Network(kind="ethernet", address="10.0.0.12", ssid=None),
     dashboard_hint="app.example.com",
 )
 LONG_HOST = ".".join(["a" * 63] * 4)[:253]
@@ -122,7 +123,7 @@ def test_long_dashboard_hint_wraps_inside_the_text_column() -> None:
 @pytest.mark.usefixtures("fonts")
 @pytest.mark.parametrize("rotation", [0, 90, 180, 270])
 def test_idle_screen_is_laid_out_for_each_rotation(rotation: int) -> None:
-    rendered = screens.render_idle("Lobby TV", "signora-3fa9c1", "1.0.0", rotation)
+    rendered = screens.render_idle("Lobby TV", NET, "signora-3fa9c1", "1.0.0", rotation)
 
     assert rendered.image.size == (1920, 1080)
     portrait = rotation in (90, 270)
@@ -140,7 +141,7 @@ def test_idle_screen_is_laid_out_for_each_rotation(rotation: int) -> None:
     ],
 )
 def test_idle_screen_is_turned_clockwise(rotation: int, undo: Image.Transpose) -> None:
-    rendered = screens.render_idle("Lobby TV", "signora-3fa9c1", "1.0.0", rotation)
+    rendered = screens.render_idle("Lobby TV", NET, "signora-3fa9c1", "1.0.0", rotation)
 
     # Turning the output counter-clockwise by the rotation gives back the logical layout.
     upright = rendered.image.transpose(undo)
@@ -155,9 +156,51 @@ def test_idle_screen_is_turned_clockwise(rotation: int, undo: Image.Transpose) -
 @pytest.mark.usefixtures("fonts")
 @pytest.mark.parametrize("rotation", [0, 90])
 def test_longest_device_name_fits(rotation: int) -> None:
-    rendered = screens.render_idle("W" * 100, "signora-3fa9c1", "1.0.0", rotation)
+    rendered = screens.render_idle("W" * 100, NET, "signora-3fa9c1", "1.0.0", rotation)
 
     assert_laid_out(rendered)
+
+
+def test_idle_footer_carries_the_network_line() -> None:
+    with_wifi = screens.render_idle("Lobby TV", NET, "signora-3fa9c1", "1.0.0", 0)
+    no_network = screens.render_idle(
+        "Lobby TV", Network(kind="none", address=None, ssid=None), "signora-3fa9c1", "1.0.0", 0
+    )
+
+    # The longer network line makes the footer wider; nothing else changes.
+    assert no_network.boxes["footer"][2] > with_wifi.boxes["footer"][2]
+    assert no_network.boxes["name"] == with_wifi.boxes["name"]
+
+
+@pytest.mark.usefixtures("fonts")
+def test_pairing_unavailable_screen_is_laid_out() -> None:
+    unavailable = ShowPairingUnavailable(retry_at=T0 + timedelta(minutes=4), network=NET)
+
+    rendered = screens.render_pairing_unavailable(unavailable, 4, LONG_HOST, "1.0.0")
+
+    assert rendered.image.size == (1920, 1080)
+    assert set(rendered.boxes) == {"wordmark", "title", "retry", "footer"}
+    assert_laid_out(rendered)
+
+
+@pytest.mark.parametrize(
+    ("left", "minutes"),
+    [
+        (timedelta(seconds=30), 1),
+        (timedelta(minutes=40), 40),
+        (timedelta(0), 0),
+        (timedelta(minutes=-1), 0),
+        (timedelta(days=2), 60),
+    ],
+)
+def test_retry_minutes(left: timedelta, minutes: int) -> None:
+    assert screens.retry_minutes(T0 + left, T0) == minutes
+
+
+def test_retrying_text() -> None:
+    assert screens.retrying(3) == "Retrying in 3 minutes"
+    assert screens.retrying(1) == "Retrying in 1 minute"
+    assert screens.retrying(0) == "Retrying…"
 
 
 def test_black_screen() -> None:
@@ -168,7 +211,7 @@ def test_black_screen() -> None:
 
 
 def test_png_round_trips() -> None:
-    png = screens.render_idle("Lobby TV", "signora-3fa9c1", "1.0.0", 90).png()
+    png = screens.render_idle("Lobby TV", NET, "signora-3fa9c1", "1.0.0", 90).png()
 
     assert Image.open(io.BytesIO(png)).size == (1920, 1080)
 
@@ -198,14 +241,14 @@ def test_countdown_text() -> None:
 @pytest.mark.parametrize(
     ("network", "line"),
     [
-        (PairingNetwork(kind="ethernet", address="10.0.0.12", ssid=None), "Ethernet 10.0.0.12"),
-        (PairingNetwork(kind="ethernet", address=None, ssid=None), "Ethernet, no address"),
-        (PairingNetwork(kind="wifi", address="10.0.0.7", ssid="Office"), "Wi-Fi Office"),
-        (PairingNetwork(kind="wifi", address=None, ssid=None), "Wi-Fi"),
-        (PairingNetwork(kind="none", address=None, ssid=None), "No network: connect a cable"),
+        (Network(kind="ethernet", address="10.0.0.12", ssid=None), "Ethernet 10.0.0.12"),
+        (Network(kind="ethernet", address=None, ssid=None), "Ethernet, no address"),
+        (Network(kind="wifi", address="10.0.0.7", ssid="Office"), "Wi-Fi Office"),
+        (Network(kind="wifi", address=None, ssid=None), "Wi-Fi"),
+        (Network(kind="none", address=None, ssid=None), "No network: connect a cable"),
     ],
 )
-def test_network_line(network: PairingNetwork, line: str) -> None:
+def test_network_line(network: Network, line: str) -> None:
     assert screens.network_line(network) == line
 
 
