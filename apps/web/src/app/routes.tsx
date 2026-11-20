@@ -4,6 +4,9 @@ import { navItems } from '@/app/navigation'
 import { RequireSession } from '@/components/auth/RequireSession'
 import { AppShell } from '@/components/layout/AppShell'
 import { NoAccessPage, SignedOutPage } from '@/pages/AuthPages'
+import { DeviceDetailPage } from '@/pages/devices/DeviceDetailPage'
+import { EditDevicePage, NewDevicePage } from '@/pages/devices/DeviceFormPage'
+import { DeviceListPage } from '@/pages/devices/DeviceListPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { SectionPage } from '@/pages/SectionPage'
 
@@ -17,11 +20,18 @@ export const routes: RouteObject[] = [
       {
         element: <AppShell />,
         children: [
-          ...navItems.map((item) =>
-            item.to === '/'
-              ? { index: true, element: <SectionPage item={item} /> }
-              : { path: item.to.slice(1), element: <SectionPage item={item} /> },
-          ),
+          // Sections without their own pages yet show a placeholder.
+          ...navItems
+            .filter((item) => item.to !== '/devices')
+            .map((item) =>
+              item.to === '/'
+                ? { index: true, element: <SectionPage item={item} /> }
+                : { path: item.to.slice(1), element: <SectionPage item={item} /> },
+            ),
+          { path: 'devices', element: <DeviceListPage /> },
+          { path: 'devices/new', element: <NewDevicePage /> },
+          { path: 'devices/:id', element: <DeviceDetailPage /> },
+          { path: 'devices/:id/edit', element: <EditDevicePage /> },
           { path: '*', element: <NotFoundPage /> },
         ],
       },
