@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using Signora.Core.Devices;
 using Signora.Core.Organizations;
 
 namespace Signora.Testing;
@@ -39,6 +41,31 @@ public static class Seed
         }
 
         return new SeededTenant(organization, user, membership);
+    }
+
+    /// <summary>A device of <paramref name="organizationId"/> as a claim leaves it: activated, with an active credential.</summary>
+    public static async Task<(Device Device, DeviceCredential Credential)> PairedDeviceAsync(this PostgresFixture postgres, Guid organizationId)
+    {
+        var device = new Device { Name = "Screen " + Guid.CreateVersion7().ToString()[..8], ActivatedAt = DateTimeOffset.UtcNow };
+        var (publicKey, fingerprint) = DeviceKey();
+        var credential = new DeviceCredential
+        {
+            DeviceId = device.Id,
+            PublicKey = publicKey,
+            KeyFingerprint = fingerprint,
+            Status = CredentialStatus.Active,
+        };
+        await using var db = postgres.CreateContext(organizationId);
+        db.AddRange(device, credential);
+        await db.SaveChangesAsync(Ct);
+        return (device, credential);
+    }
+
+    /// <summary>32 random bytes and their fingerprint. The schema checks only the length, not the curve.</summary>
+    public static (byte[] PublicKey, string Fingerprint) DeviceKey()
+    {
+        var publicKey = RandomNumberGenerator.GetBytes(32);
+        return (publicKey, Convert.ToHexStringLower(SHA256.HashData(publicKey)));
     }
 
     public static string UniqueEmail() => $"{Guid.CreateVersion7()}@example.com";

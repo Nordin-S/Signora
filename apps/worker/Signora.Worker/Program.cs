@@ -1,5 +1,6 @@
 using Hangfire;
 using Hangfire.PostgreSql;
+using Signora.Core.CrossTenant;
 using Signora.Core.Data;
 
 var builder = Host.CreateApplicationBuilder(args);
@@ -15,6 +16,14 @@ builder.Services.AddHangfire(config => config
         options => options.UseNpgsqlConnection(connectionString),
         new PostgreSqlStorageOptions { SchemaName = "hangfire" }));
 builder.Services.AddHangfireServer();
+builder.Services.AddSignoraDatabase(builder.Configuration);
 
 var host = builder.Build();
+
+// Maintenance jobs (database-schema.md §4.1). Hangfire runs each in its own DI scope, so a job gets
+// its own DbContext; recurring schedules are UTC.
+var recurring = host.Services.GetRequiredService<IRecurringJobManager>();
+recurring.AddOrUpdate<PruneAuthArtifacts>(PruneAuthArtifacts.JobId, job => job.RunAsync(CancellationToken.None), PruneAuthArtifacts.Cron);
+recurring.AddOrUpdate<PruneHeartbeats>(PruneHeartbeats.JobId, job => job.RunAsync(CancellationToken.None), PruneHeartbeats.Cron);
+
 host.Run();

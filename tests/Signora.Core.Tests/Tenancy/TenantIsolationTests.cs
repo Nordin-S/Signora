@@ -39,10 +39,17 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
         foreach (var entity in db.Model.GetEntityTypes())
         {
             var table = entity.GetTableName()!;
-            var hasOrganization = entity.FindProperty(nameof(ITenantOwned.OrganizationId)) is not null;
+            var organization = entity.FindProperty(nameof(ITenantOwned.OrganizationId));
+            var hasOrganization = organization is not null;
             var tenantOwned = typeof(ITenantOwned).IsAssignableFrom(entity.ClrType);
 
-            if (PlatformTables.Contains(table))
+            if (table == "device_pairing")
+            {
+                // A platform table whose nullable organization_id only records the claim.
+                Assert.False(tenantOwned, $"{table} is a platform table but tenant-owned.");
+                Assert.True(organization?.IsNullable);
+            }
+            else if (PlatformTables.Contains(table))
             {
                 Assert.False(hasOrganization || tenantOwned, $"{table} is a platform table but has organization_id.");
             }

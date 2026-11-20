@@ -203,6 +203,7 @@ CREATE TABLE device_state (
   display_refresh_hz       real NULL,
   inventory                jsonb NULL,            -- OS, kernel, model, serial, EDID summary, network interfaces
   inventory_at             timestamptz NULL,
+  last_heartbeat_at        timestamptz NULL,      -- recorded_at of the latest device_heartbeat sample
   updated_at               timestamptz NOT NULL DEFAULT now()
 ) WITH (fillfactor = 70);                         -- leaves room for HOT updates
 
@@ -252,7 +253,7 @@ CREATE INDEX device_log_upload_device_idx ON device_log_upload (device_id, creat
 CREATE UNIQUE INDEX device_log_upload_command_key ON device_log_upload (command_id);  -- one upload per command (api-spec.md §8.7)
 ```
 
-**Heartbeat sampling.** The check-in handler updates `device_state` every time. It inserts into `device_heartbeat` only when the device's last sample is more than 5 minutes old or `player_status` changed. That check uses a timestamp kept on `device_state`, so it costs no extra query.
+**Heartbeat sampling.** The check-in handler updates `device_state` every time. It inserts into `device_heartbeat` only when the device's last sample is more than 5 minutes old or `player_status` changed. That check uses `device_state.last_heartbeat_at` and the previous `player_status`, so it costs no extra query.
 
 ### 2.4 Media
 
@@ -515,7 +516,7 @@ The server never holds the release signing key, so a compromised server cannot p
 
 ## 3. Tenant isolation
 
-Tables **without** `organization_id`, which bypass the tenant filter by design: `organization`, `app_user`, `device_pairing`, `device_auth_challenge`, `player_release`. `audit_log` has a nullable `organization_id` and is filtered with `organization_id = current OR` (platform admins only) `IS NULL`.
+**Platform tables**, which have no tenant and bypass the tenant filter by design: `organization`, `app_user`, `device_pairing`, `device_auth_challenge`, `player_release`. None has `organization_id` except `device_pairing`, whose nullable one only records the claim: the pairing and token endpoints read the row before there is a tenant. `audit_log` has a nullable `organization_id` and is filtered with `organization_id = current OR` (platform admins only) `IS NULL`.
 
 Implementation in `Signora.Core` (`Tenancy/`):
 
