@@ -294,6 +294,7 @@ CREATE TABLE media_rendition (
   organization_id  uuid NOT NULL REFERENCES organization(id),
   media_asset_id   uuid NOT NULL REFERENCES media_asset(id),
   profile          text NOT NULL CHECK (profile IN ('h264_1080p30','image_1080p')),
+  rotation         smallint NOT NULL DEFAULT 0 CHECK (rotation IN (0,90,180,270)), -- turned clockwise for device.rotation (D26)
   storage_key      text NOT NULL,               -- renditions/{org}/{checksum}.{ext}
   checksum_sha256  text NOT NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'),
   size_bytes       bigint NOT NULL,
@@ -302,10 +303,12 @@ CREATE TABLE media_rendition (
   height           integer NOT NULL,
   duration_ms      integer NULL,
   created_at       timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (media_asset_id, profile)
+  UNIQUE (media_asset_id, profile, rotation)
 );
 CREATE INDEX media_rendition_checksum_idx ON media_rendition (checksum_sha256);
 ```
+
+Each rotation is its own rendition with its own file, checksum and size; `width` and `height` are the file's, so a landscape video's 90° rendition is 1080×1920 (D26). Rotation 0 always exists for a `ready` asset; other rotations are made when a device needs them (infrastructure.md §4.2). The thumbnail is never rotated.
 
 Rendition object keys are content-addressed within an organization, so re-processing identical output is idempotent. Reprocessing an asset (for example with a new ffmpeg profile) replaces the rendition row. Deployments that already captured the old checksum keep working, because purging the old object follows the rule in §4.3.
 
@@ -411,9 +414,9 @@ CREATE TABLE device_deployment (
   organization_id  uuid NOT NULL REFERENCES organization(id),
   device_id        uuid NOT NULL REFERENCES device(id) ON DELETE CASCADE,
   deployment_id    uuid NOT NULL REFERENCES deployment(id),
-  manifest_id      uuid NOT NULL REFERENCES deployment_manifest(id),
+  manifest_id      uuid NULL REFERENCES deployment_manifest(id), -- NULL while preparing
   status           text NOT NULL DEFAULT 'pending'
-                     CHECK (status IN ('pending','downloading','staged','active','failed')),
+                     CHECK (status IN ('preparing','pending','downloading','staged','active','failed')),
   bytes_total      bigint NULL,
   bytes_done       bigint NULL,
   files_total      integer NULL,
@@ -424,7 +427,9 @@ CREATE TABLE device_deployment (
   assigned_by      uuid NULL REFERENCES app_user(id),
   status_at        timestamptz NOT NULL DEFAULT now(),
   activated_at     timestamptz NULL,
-  superseded_at    timestamptz NULL              -- set when replaced; row becomes history
+  superseded_at    timestamptz NULL,             -- set when replaced; row becomes history
+  CHECK (manifest_id IS NOT NULL OR status IN ('preparing','failed')),
+  CHECK (status <> 'preparing' OR manifest_id IS NULL)
 );
 CREATE UNIQUE INDEX device_deployment_open_key ON device_deployment (device_id) WHERE superseded_at IS NULL;
 CREATE INDEX device_deployment_deployment_idx  ON device_deployment (deployment_id);
@@ -435,6 +440,7 @@ CREATE INDEX device_deployment_deployment_idx  ON device_deployment (deployment_
 - `deployment.snapshot` (jsonb) holds everything that is the same for all target devices: the ordered items with resolved advertisement fields, rendition references, and the fallback. It is written once and never updated.
 - `deployment_manifest.manifest_json` is the snapshot combined with one device's display resolution (rotation, resolution, inherited fit and background), serialized deterministically. Format: sync-protocol.md §6.
 - Manifest rows are immutable. A display change on a device inserts (or reuses) a manifest row for the same deployment and repoints that device's open `device_deployment` row. This is the one permitted in-place update besides status and progress (decision D7).
+- A manifest is only built when every rendition it references exists for the device's rotation (D26). Until then the device's open row is `preparing` with `manifest_id` NULL, and the missing renditions are queued (infrastructure.md §4.2). When the last one is ready, the worker resolves the manifest, sets `manifest_id` and moves the row to `pending`. If one fails, the row becomes `failed` (`error_code = rendition_failed`) with `manifest_id` still NULL; reprocessing the asset or redeploying tries again. A display change that needs a new rotation moves an open row back to `preparing` the same way.
 
 ### 2.7 Proof of play
 

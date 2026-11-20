@@ -98,7 +98,7 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 | GET | `/api/v1/devices` | Viewer | `?q&status&location&campaignId&limit&cursor`, sorted by name. `q` matches name or location (case-insensitive substring), `location` matches exactly. `status` takes several values, comma-separated or repeated: `online,degraded`. Default excludes `revoked`. |
 | POST | `/api/v1/devices` | Admin | Create a pending device: `name, location, rotation, resolutionOverride, defaultFit` |
 | GET | `/api/v1/devices/{id}` | Viewer | Device detail |
-| PATCH | `/api/v1/devices/{id}` | Admin | Any field of create. Display changes re-resolve the desired manifest (D7). |
+| PATCH | `/api/v1/devices/{id}` | Admin | Any field of create. Display changes re-resolve the desired manifest (D7); a new rotation without renditions makes it `preparing` (D26). |
 | POST | `/api/v1/devices/bulk-update` | Admin | `{ deviceIds[≤500], changes: { location?, rotation?, defaultFit? } }` |
 | POST | `/api/v1/devices/claim` | Admin | Claim by pairing code (below) |
 | POST | `/api/v1/devices/{id}/revoke` | Admin | Revoke (database-schema.md §2.2). `200` with the device detail; revoking a revoked device changes nothing |
@@ -150,9 +150,9 @@ With `deviceId`, the device keeps its own settings and the create fields are ign
     "deploymentId": "0193...", "deploymentVersion": 4,
     "campaign": { "id": "0193...", "name": "Reception" },
     "playlist": { "id": "0193...", "name": "Reception" },
-    "manifestHash": "sha256:9f2c...",
+    "manifestHash": "sha256:9f2c...",      // null while preparing
     "assignedAt": "2026-11-15T09:58:00.000Z",
-    "status": "downloading",               // pending | downloading | staged | active | failed
+    "status": "downloading",               // preparing | pending | downloading | staged | active | failed
     "progress": { "bytesDone": 12000000, "bytesTotal": 48000000, "filesDone": 2, "filesTotal": 4 },
     "error": null                          // or { "code": "insufficient_storage", "message": "..." }
   },
@@ -189,7 +189,7 @@ The list endpoint returns the same object without `inventory`, `display.detected
 | DELETE | `/api/v1/media/{id}` | Editor | Soft delete. `409 in_use` if referenced. |
 | POST | `/api/v1/media/{id}/reprocess` | Editor | Re-run the pipeline (failed assets, or after a profile change) |
 | GET | `/api/v1/media/{id}/thumbnail` | Viewer | 302 to a presigned GET (15 min, `Cache-Control: private, max-age=600`) |
-| GET | `/api/v1/media/{id}/preview` | Viewer | 302 to the rendition's presigned GET (for `<img>`/`<video>`) |
+| GET | `/api/v1/media/{id}/preview` | Viewer | 302 to the rotation-0 rendition's presigned GET (for `<img>`/`<video>`) |
 
 ```json
 // POST /api/v1/media/uploads
@@ -216,9 +216,9 @@ The browser PUTs the file with `XMLHttpRequest` (for progress events) and then c
   "sizeBytes": 734003200, "width": 3840, "height": 2160, "durationMs": 20000,
   "status": "ready", "failure": null,             // or { "code": "unsupported_codec", "message": "..." }
   "renditions": [
-    { "profile": "h264_1080p30", "checksum": "sha256:def4...", "sizeBytes": 31457280,
+    { "profile": "h264_1080p30", "rotation": 0, "checksum": "sha256:def4...", "sizeBytes": 31457280,
       "mimeType": "video/mp4", "width": 1920, "height": 1080, "durationMs": 20000 }
-  ],
+  ],                                              // one per rotation made (D26; infrastructure.md §4.2)
   "usedBy": { "advertisements": 2 },
   "createdAt": "...", "processedAt": "..."
 }
@@ -315,7 +315,8 @@ Playback simulation in the editor runs client-side, from `effectiveDurationSecon
       "currently": { "campaign": "Lunch", "deploymentVersion": 2 },   // null = nothing
       "willPlay":  { "campaign": "Reception", "deploymentVersion": 5 },
       "movesFromCampaign": { "id": "...", "name": "Lunch" },           // D10
-      "downloadBytesEstimate": 41943040 }
+      "downloadBytesEstimate": 41943040,
+      "preparing": false }                    // true: rotated renditions must be made first (D26)
   ],
   "skipped": [ { "deviceId": "...", "reason": "device_revoked" } ]
 }
@@ -330,8 +331,8 @@ Playback simulation in the editor runs client-side, from `effectiveDurationSecon
 
 1. Load the playlist → items → advertisements → assets → renditions. Fail with `deploy_blocked` if the playlist is empty, any ad is disabled, or any asset is not `ready`.
 2. Build `snapshot`, insert `deployment` (`version = max + 1`).
-3. For each target device (activated and not revoked): resolve the display (sync-protocol.md §6.3), serialize the manifest, hash it, and upsert `deployment_manifest`.
-4. Supersede open `device_deployment` rows for those devices and insert new `pending` rows.
+3. For each target device (activated and not revoked): resolve the display (sync-protocol.md §6.3), serialize the manifest, hash it, and upsert `deployment_manifest`. If a rendition for the device's rotation is missing, build no manifest for it and enqueue `RenderRotation` for each missing one after commit (D26, infrastructure.md §4.2).
+4. Supersede open `device_deployment` rows for those devices and insert new rows: `pending` with the manifest, or `preparing` without one.
 5. Move those devices into this campaign's targets (removing them from others).
 6. Write an audit entry (`deployment.published`, with device IDs and versions).
 
@@ -343,7 +344,7 @@ Devices pick up the change at their next check-in (≤ 30 s).
   "id": "0193...", "version": 5, "campaign": { "id": "...", "name": "Reception" },
   "createdAt": "...", "createdBy": { "id": "...", "email": "..." },
   "itemCount": 4, "totalBytes": 48000000,
-  "summary": { "total": 12, "active": 9, "pending": 1, "downloading": 1, "failed": 1, "superseded": 0 },
+  "summary": { "total": 12, "active": 9, "preparing": 0, "pending": 1, "downloading": 1, "failed": 1, "superseded": 0 },
   "devices": [
     { "device": { "id": "...", "name": "Entrance TV", "status": "online" },
       "manifestHash": "sha256:9f2c...",
@@ -558,7 +559,7 @@ The pairing-state and revocation responses (`409`, `410`, `403`) are only return
 // 200
 {
   "serverTime": "2026-11-15T10:00:00.250Z",
-  "desired": { "deploymentId": "0193...", "manifestHash": "sha256:9f2c..." },   // or null: show idle screen
+  "desired": { "deploymentId": "0193...", "manifestHash": "sha256:9f2c..." },   // or null: show idle screen. While preparing: the reported active one (sync-protocol.md §9)
   "release": { "version": "1.0.0" },        // current release; agent compares
   "commands": [ { "id": "0193...", "type": "upload_logs", "payload": { "sinceHours": 24 } } ],
   "config": {

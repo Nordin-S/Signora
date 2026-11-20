@@ -511,7 +511,7 @@ Run before M4 locks the renderer. Each board loops a test playlist 24/7 for 7 da
 | # | Test | Pass criteria |
 | --- | --- | --- |
 | S1 | H.264 1080p30 landscape, 20 Mbit/s max | No dropped frames over 1 h (`mpv` `frame-drop-count`); Pi 5 CPU < 60 %, temp < 75 °C with the specified cooling |
-| S2 | H.264 1080×1920 portrait on a rotated screen | Decodes on Pi 4 (hardware or software fallback) with < 1 % drops. Pi 4 outcome: the device cannot rotate 1080p30 smoothly, so the server pre-rotates (D26) |
+| S2 | H.264 1080×1920 portrait on a rotated screen | Decodes on Pi 4 (hardware or software fallback) with < 1 % drops. Pi 4 outcome: the device cannot rotate 1080p30 smoothly, so the server pre-rotates (D26). A pre-rotated 1080×1920 file plays on the zero-copy path: 0 drops in 60 s, 1 at start in a watched 30 s run, 5 % CPU (#30) |
 | S3 | Image ↔ video transitions, all four fits, background colors | No flash of console or desktop; transition gap < 200 ms |
 | S4 | 4K TV forced to 1080p60 via `video=` | Correct mode, no overscan surprises |
 | S5 | Kill mpv / the controller / SIGSTOP the controller | Picture back within 10 s, every time (100 runs) |

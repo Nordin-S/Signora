@@ -184,6 +184,27 @@ All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z
 5. Hash the outputs. Upload to `renditions/<org>/<sha256>.<ext>` and `thumbnails/<org>/<assetId>.webp`. Upsert `media_rendition`, then set `status=ready` and `processed_at`.
 6. Delete `/scratch/<assetId>/` in a `finally` block.
 
+Step 4 also produces the rotated renditions the organization needs today: one per rotation other than 0 in `SELECT DISTINCT rotation FROM device WHERE organization_id = @org AND revoked_at IS NULL` (§4.2).
+
+### 4.2 Rotated renditions (D26)
+
+The device never rotates media, so a device with `rotation` 90, 180 or 270 plays renditions turned clockwise by that angle (player-spec.md §7.4 has the convention). The server makes them from the **original**, with the same steps and settings as rotation 0 (§4.1 step 4; the box is chosen before rotating), plus one final operation:
+
+| Rotation | Video (last filter in `-vf`, after `fps`, before `format`) | Image |
+| --- | --- | --- |
+| 90 | `transpose=clock` | `vips rot … d90` |
+| 180 | `hflip,vflip` | `vips rot … d180` |
+| 270 | `transpose=cclock` | `vips rot … d270` |
+
+A landscape video's 90° rendition is a 1080×1920 file, which the Pi 4 decodes on its zero-copy path without drops (spike S2, `player/spike/results/pi4/S2-prerotated.json`). The renderer's fit needs no change: fitting a rotated file into the landscape output gives the same picture as fitting the original into the rotated screen.
+
+**When.** A rotation is produced either when the asset is processed (for the rotations in use, above) or on demand by the job `RenderRotation(assetId, rotation)` on the `media` queue. It skips a rendition that already exists, so enqueueing twice is harmless. It is enqueued for each missing (asset, rotation):
+- by the deploy transaction, for the target devices' rotations (api-spec.md §4.6);
+- by a device display change to a rotation, for the assets of its open deployment and the fallback;
+- when `organization.fallback_asset_id` changes, for every rotation in use.
+
+After each `RenderRotation`, the job resolves the organization's `preparing` device deployments that now have every rendition (database-schema.md §2.6.1). A failure follows §4.1 (timeouts are not retried) and marks those rows `failed` with `rendition_failed`. Reprocessing an asset replaces all its renditions, rotations included (database-schema.md §2.4).
+
 Hangfire queues are `media` (worker count 1, configurable) and `maintenance` (worker count 1).
 
 ## 5. Cloudflare
