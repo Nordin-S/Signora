@@ -749,6 +749,79 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/device/v1/check-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CheckInRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CheckInResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -759,6 +832,47 @@ export interface components {
             nonce: string;
             /** Format: date-time */
             expiresAt: string;
+        };
+        CheckInConfig: {
+            /** Format: int32 */
+            checkInIntervalSeconds: number;
+            /** Format: int32 */
+            inventoryIntervalSeconds: number;
+            /** Format: int32 */
+            playbackUploadIntervalSeconds: number;
+            fallback: null | components["schemas"]["FallbackRef"];
+        };
+        CheckInDevice: {
+            name: string;
+            /** Format: int32 */
+            rotation: number;
+        };
+        CheckInRequest: {
+            playerVersion: null | string;
+            bootId: null | string;
+            /** Format: int64 */
+            uptimeSeconds: null | number;
+            clockSynced: null | boolean;
+            /** Format: date-time */
+            deviceTime: null | string;
+            status: null | string;
+            active: null | components["schemas"]["ReportedDeployment"];
+            previous: null | components["schemas"]["ReportedDeployment"];
+            currentItem: null | components["schemas"]["CurrentItemReport"];
+            sync: null | components["schemas"]["SyncReport"];
+            lastPlaybackError: null | components["schemas"]["PlaybackErrorReport"];
+            health: null | components["schemas"]["HealthReport"];
+            update: null | components["schemas"]["PlayerUpdateState"];
+            inventory: null | components["schemas"]["DeviceInventory"];
+        };
+        CheckInResponse: {
+            /** Format: date-time */
+            serverTime: string;
+            desired: null | components["schemas"]["DeploymentRef"];
+            release: null | components["schemas"]["PlayerRelease"];
+            commands: components["schemas"]["DeviceCommandItem"][];
+            config: components["schemas"]["CheckInConfig"];
+            device: components["schemas"]["CheckInDevice"];
         };
         ClaimDeviceRequest: {
             code: string;
@@ -779,6 +893,19 @@ export interface components {
             resolutionOverride: null | components["schemas"]["Resolution"];
             defaultFit: null | components["schemas"]["Fit"];
         };
+        CurrentItemReport: {
+            /** Format: uuid */
+            itemId: null | string;
+            /** Format: uuid */
+            advertisementId: null | string;
+            /** Format: date-time */
+            startedAt: null | string;
+        };
+        DeploymentRef: {
+            /** Format: uuid */
+            deploymentId: string;
+            manifestHash: string;
+        };
         DetectedDisplay: {
             connected: null | boolean;
             /** Format: int32 */
@@ -787,6 +914,12 @@ export interface components {
             height: null | number;
             /** Format: float */
             refreshHz: null | number;
+        };
+        DeviceCommandItem: {
+            /** Format: uuid */
+            id: string;
+            type: string;
+            payload: components["schemas"]["JsonElement"];
         };
         DeviceDetail: {
             /** Format: uuid */
@@ -908,8 +1041,38 @@ export interface components {
         };
         /** @enum {unknown} */
         DeviceStatus: "pending" | "online" | "offline" | "degraded" | "revoked";
+        DisplayReport: {
+            connected: null | boolean;
+            /** Format: int32 */
+            width: null | number;
+            /** Format: int32 */
+            height: null | number;
+            /** Format: float */
+            refreshHz: null | number;
+        };
+        FallbackRef: {
+            checksum: string;
+            mimeType: string;
+        };
         /** @enum {unknown} */
         Fit: "contain" | "cover" | "stretch" | "native";
+        HealthReport: {
+            /** Format: float */
+            cpuPercent: null | number;
+            /** Format: float */
+            memoryPercent: null | number;
+            /** Format: float */
+            cpuTempC: null | number;
+            /** Format: int32 */
+            throttledFlags: null | number;
+            /** Format: int64 */
+            diskFreeBytes: null | number;
+            /** Format: int64 */
+            diskTotalBytes: null | number;
+            /** Format: int64 */
+            droppedPlaybackEvents: null | number;
+            display: null | components["schemas"]["DisplayReport"];
+        };
         HttpValidationProblemDetails: {
             type?: null | string;
             title?: null | string;
@@ -925,6 +1088,7 @@ export interface components {
             /** @description Trace ID, as in the JSON logs. */
             traceId: string;
         };
+        JsonElement: unknown;
         MeOrganization: {
             /** Format: uuid */
             id: string;
@@ -966,6 +1130,16 @@ export interface components {
             pollIntervalSeconds: number;
             claimUrl: string;
         };
+        PlaybackErrorReport: {
+            code: null | string;
+            /** Format: date-time */
+            at: null | string;
+            /** Format: uuid */
+            itemId: null | string;
+        };
+        PlayerRelease: {
+            version: string;
+        };
         /** @enum {unknown} */
         PlayerStatus: "pairing" | "idle" | "playing" | "fallback" | "error" | null;
         PlayerUpdateState: {
@@ -986,6 +1160,11 @@ export interface components {
             /** @description Trace ID, as in the JSON logs. */
             traceId: string;
         };
+        ReportedDeployment: {
+            /** Format: uuid */
+            deploymentId: null | string;
+            manifestHash: null | string;
+        };
         Resolution: {
             /** Format: int32 */
             width: number;
@@ -994,6 +1173,14 @@ export interface components {
         };
         /** @enum {unknown} */
         Role: "viewer" | "editor" | "administrator" | "owner";
+        SyncReport: {
+            state: null | string;
+            /** Format: uuid */
+            deploymentId: null | string;
+            manifestHash: null | string;
+            errorCode: null | string;
+            errorMessage: null | string;
+        };
         TokenRequest: {
             /** Format: uuid */
             challengeId: string;

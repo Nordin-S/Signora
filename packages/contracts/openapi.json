@@ -733,6 +733,68 @@
           }
         }
       }
+    },
+    "/device/v1/check-in": {
+      "post": {
+        "tags": [
+          "CheckIn"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckInResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -755,6 +817,243 @@
           "expiresAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "CheckInConfig": {
+        "required": [
+          "checkInIntervalSeconds",
+          "inventoryIntervalSeconds",
+          "playbackUploadIntervalSeconds",
+          "fallback"
+        ],
+        "type": "object",
+        "properties": {
+          "checkInIntervalSeconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "inventoryIntervalSeconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "playbackUploadIntervalSeconds": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "fallback": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/FallbackRef"
+              }
+            ]
+          }
+        }
+      },
+      "CheckInDevice": {
+        "required": [
+          "name",
+          "rotation"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "rotation": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "CheckInRequest": {
+        "required": [
+          "playerVersion",
+          "bootId",
+          "uptimeSeconds",
+          "clockSynced",
+          "deviceTime",
+          "status",
+          "active",
+          "previous",
+          "currentItem",
+          "sync",
+          "lastPlaybackError",
+          "health",
+          "update",
+          "inventory"
+        ],
+        "type": "object",
+        "properties": {
+          "playerVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "bootId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "uptimeSeconds": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "clockSynced": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "deviceTime": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "active": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReportedDeployment"
+              }
+            ]
+          },
+          "previous": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ReportedDeployment"
+              }
+            ]
+          },
+          "currentItem": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CurrentItemReport"
+              }
+            ]
+          },
+          "sync": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SyncReport"
+              }
+            ]
+          },
+          "lastPlaybackError": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlaybackErrorReport"
+              }
+            ]
+          },
+          "health": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/HealthReport"
+              }
+            ]
+          },
+          "update": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlayerUpdateState"
+              }
+            ]
+          },
+          "inventory": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceInventory"
+              }
+            ]
+          }
+        }
+      },
+      "CheckInResponse": {
+        "required": [
+          "serverTime",
+          "desired",
+          "release",
+          "commands",
+          "config",
+          "device"
+        ],
+        "type": "object",
+        "properties": {
+          "serverTime": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "desired": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeploymentRef"
+              }
+            ]
+          },
+          "release": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlayerRelease"
+              }
+            ]
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceCommandItem"
+            }
+          },
+          "config": {
+            "$ref": "#/components/schemas/CheckInConfig"
+          },
+          "device": {
+            "$ref": "#/components/schemas/CheckInDevice"
           }
         }
       },
@@ -869,6 +1168,53 @@
           }
         }
       },
+      "CurrentItemReport": {
+        "required": [
+          "itemId",
+          "advertisementId",
+          "startedAt"
+        ],
+        "type": "object",
+        "properties": {
+          "itemId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "advertisementId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "startedAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DeploymentRef": {
+        "required": [
+          "deploymentId",
+          "manifestHash"
+        ],
+        "type": "object",
+        "properties": {
+          "deploymentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "manifestHash": {
+            "type": "string"
+          }
+        }
+      },
       "DetectedDisplay": {
         "required": [
           "connected",
@@ -904,6 +1250,26 @@
               "number"
             ],
             "format": "float"
+          }
+        }
+      },
+      "DeviceCommandItem": {
+        "required": [
+          "id",
+          "type",
+          "payload"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "type": {
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/JsonElement"
           }
         }
       },
@@ -1560,6 +1926,59 @@
           "revoked"
         ]
       },
+      "DisplayReport": {
+        "required": [
+          "connected",
+          "width",
+          "height",
+          "refreshHz"
+        ],
+        "type": "object",
+        "properties": {
+          "connected": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "width": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "height": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "refreshHz": {
+            "type": [
+              "null",
+              "number"
+            ],
+            "format": "float"
+          }
+        }
+      },
+      "FallbackRef": {
+        "required": [
+          "checksum",
+          "mimeType"
+        ],
+        "type": "object",
+        "properties": {
+          "checksum": {
+            "type": "string"
+          },
+          "mimeType": {
+            "type": "string"
+          }
+        }
+      },
       "Fit": {
         "enum": [
           "contain",
@@ -1567,6 +1986,80 @@
           "stretch",
           "native"
         ]
+      },
+      "HealthReport": {
+        "required": [
+          "cpuPercent",
+          "memoryPercent",
+          "cpuTempC",
+          "throttledFlags",
+          "diskFreeBytes",
+          "diskTotalBytes",
+          "droppedPlaybackEvents",
+          "display"
+        ],
+        "type": "object",
+        "properties": {
+          "cpuPercent": {
+            "type": [
+              "null",
+              "number"
+            ],
+            "format": "float"
+          },
+          "memoryPercent": {
+            "type": [
+              "null",
+              "number"
+            ],
+            "format": "float"
+          },
+          "cpuTempC": {
+            "type": [
+              "null",
+              "number"
+            ],
+            "format": "float"
+          },
+          "throttledFlags": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "diskFreeBytes": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "diskTotalBytes": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "droppedPlaybackEvents": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int64"
+          },
+          "display": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DisplayReport"
+              }
+            ]
+          }
+        }
       },
       "HttpValidationProblemDetails": {
         "required": [
@@ -1625,6 +2118,7 @@
           }
         }
       },
+      "JsonElement": { },
       "MeOrganization": {
         "required": [
           "id",
@@ -1774,6 +2268,47 @@
           }
         }
       },
+      "PlaybackErrorReport": {
+        "required": [
+          "code",
+          "at",
+          "itemId"
+        ],
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "at": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "itemId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "PlayerRelease": {
+        "required": [
+          "version"
+        ],
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "PlayerStatus": {
         "enum": [
           "pairing",
@@ -1861,6 +2396,28 @@
           }
         }
       },
+      "ReportedDeployment": {
+        "required": [
+          "deploymentId",
+          "manifestHash"
+        ],
+        "type": "object",
+        "properties": {
+          "deploymentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "manifestHash": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "Resolution": {
         "required": [
           "width",
@@ -1885,6 +2442,49 @@
           "administrator",
           "owner"
         ]
+      },
+      "SyncReport": {
+        "required": [
+          "state",
+          "deploymentId",
+          "manifestHash",
+          "errorCode",
+          "errorMessage"
+        ],
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "deploymentId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "manifestHash": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "errorCode": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "errorMessage": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
       },
       "TokenRequest": {
         "required": [
@@ -1990,6 +2590,9 @@
     },
     {
       "name": "DeviceAuthEndpoints"
+    },
+    {
+      "name": "CheckIn"
     }
   ]
 }

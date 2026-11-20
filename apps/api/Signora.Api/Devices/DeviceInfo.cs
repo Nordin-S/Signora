@@ -69,7 +69,8 @@ internal sealed partial class DeviceInfo
         }
     }
 
-    private static void Text(Dictionary<string, string[]> errors, string field, string? value, int maxLength)
+    /// <summary>A bounded plain-text field; also checks the check-in's device-supplied strings (CheckIn).</summary>
+    internal static void Text(Dictionary<string, string[]> errors, string field, string? value, int maxLength)
     {
         if (value is null)
         {

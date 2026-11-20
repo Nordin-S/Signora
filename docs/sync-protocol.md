@@ -55,10 +55,13 @@ sequenceDiagram
   A->>S: POST /token (signed)
   S-->>A: 200 {accessToken, deviceId, organizationId}
   A->>A: write identity/device.json
-  A->>R: show_idle {deviceName} (after first check-in)
+  A->>S: POST /check-in
+  S-->>A: 200 {..., device: {name, rotation}}
+  A->>R: show_idle {deviceName}
 ```
 
 Rules:
+- **Device name:** the idle screen shows `device.name` from the latest check-in response (api-spec.md §8.2), so a rename in the dashboard reaches the screen within one check-in interval.
 - **QR code:** the renderer encodes `claimUrl` as a QR code next to the typed code (decision D24). The code is in the URL fragment, so scanning it sends nothing new to any server.
 - **Code format:** 8 symbols of Crockford base32 (`0-9 A-Z` without `I L O U`, so about 40 bits). Shown on screen as `XXXX-XXXX`. Codes are unique among unclaimed pairings, and the server retries generation on collision.
 - **Expiry:** 15 minutes. The device may not have a synced clock yet (no RTC), so the agent passes `expiresAt` to the renderer on its own clock: `local_now + (expiresAt − Date)`, with `Date` from the same response (player-spec.md §8). On `410 pairing_expired`, the agent calls `/pairing` again with the **same key** and gets a new code. The screen updates without a flicker to black.
