@@ -15,7 +15,7 @@ from pathlib import Path
 import segno
 from PIL import Image, ImageDraw, ImageFont
 
-from signora_common.ipc import PairingNetwork, ShowPairing
+from signora_common.ipc import Network, ShowPairing, ShowPairingUnavailable
 
 # The mode the image forces on HDMI-A-1 (player-spec.md §2.5); mpv scales to any other mode.
 OUTPUT_SIZE = (1920, 1080)
@@ -121,7 +121,43 @@ def render_pairing(
     return canvas.finish(0)
 
 
-def render_idle(device_name: str, hostname: str, version: str, rotation: int) -> Rendered:
+def render_pairing_unavailable(
+    unavailable: ShowPairingUnavailable, minutes_left: int, hostname: str, version: str
+) -> Rendered:
+    """No code to show (sync-protocol.md §3.2): what is wrong, when the agent retries, and the
+    network line, so an installer can tell a missing cable from a busy server. Landscape, like
+    the pairing screen."""
+    width, height = OUTPUT_SIZE
+    canvas = _Canvas(width, height)
+    margin = round(0.08 * height)
+    _wordmark(canvas, margin)
+    _footer(
+        canvas, margin, [network_line(unavailable.network), hostname, f"Signora Player {version}"]
+    )
+
+    title = _font(SANS_BOLD, round(0.055 * height))
+    retry = _font(SANS, round(0.037 * height))
+    gap = round(0.03 * height)
+    total = _block_height(["W"], title) + gap + _block_height(["W"], retry)
+    y = (height - total) // 2
+    y = canvas.lines(
+        "title", (margin, y), ["Pairing temporarily unavailable"], title, TEXT, centre=width // 2
+    )
+    canvas.lines(
+        "retry", (margin, y + gap), [retrying(minutes_left)], retry, MUTED, centre=width // 2
+    )
+    return canvas.finish(0)
+
+
+def retrying(minutes: int) -> str:
+    if minutes <= 0:
+        return "Retrying…"
+    return f"Retrying in {minutes} minute{'s' if minutes != 1 else ''}"
+
+
+def render_idle(
+    device_name: str, network: Network, hostname: str, version: str, rotation: int
+) -> Rendered:
     """The name the device was claimed as, so an installer sees a wrong claim at once (PAIR-3)."""
     width, height = OUTPUT_SIZE if rotation in (0, 180) else OUTPUT_SIZE[::-1]
     canvas = _Canvas(width, height)
@@ -130,7 +166,7 @@ def render_idle(device_name: str, hostname: str, version: str, rotation: int) ->
     column = width - 2 * margin
 
     _wordmark(canvas, margin)
-    _footer(canvas, margin, [hostname, f"Signora Player {version}"])
+    _footer(canvas, margin, [network_line(network), hostname, f"Signora Player {version}"])
 
     name_font, name_lines = _fit_lines(
         device_name,
@@ -159,13 +195,20 @@ def minutes_left(expires_at: datetime, now: datetime) -> int:
     return min(max(0, minutes), CODE_LIFETIME_MINUTES)
 
 
+def retry_minutes(retry_at: datetime, now: datetime) -> int:
+    """Whole minutes until the agent retries pairing, rounded up; the agent caps a retry at an
+    hour, so a clock that jumps cannot show more."""
+    minutes = math.ceil((retry_at - now).total_seconds() / 60)
+    return min(max(0, minutes), 60)
+
+
 def countdown(minutes: int) -> str:
     if minutes <= 0:
         return "Code expired. Getting a new one…"
     return f"Code expires in {minutes} minute{'s' if minutes != 1 else ''}"
 
 
-def network_line(network: PairingNetwork) -> str:
+def network_line(network: Network) -> str:
     match network.kind:
         case "ethernet":
             return f"Ethernet {network.address}" if network.address else "Ethernet, no address"

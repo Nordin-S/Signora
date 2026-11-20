@@ -17,12 +17,13 @@ from signora_common.ipc import (
     Hello,
     ItemError,
     MessageTooLarge,
-    PairingNetwork,
+    Network,
     PlayEnded,
     PlayStarted,
     ShowBlack,
     ShowIdle,
     ShowPairing,
+    ShowPairingUnavailable,
     Status,
     decode_agent_message,
     decode_renderer_message,
@@ -61,14 +62,15 @@ PLAY_ENDED = PlayEnded(
     clock_synced=True,
 )
 ITEM_ERROR = ItemError(item_id=ITEM, checksum=ASSET, code="decode_failed", detail="mpv: end-file")
+ETHERNET = Network(kind="ethernet", address="10.0.0.12", ssid=None)
 PAIRING = ShowPairing(
     display_code="7KQ3-M9XD",
     claim_url="https://app.example.com/devices/claim#code=7KQ3M9XD",
     expires_at=T0,
-    network=PairingNetwork(kind="ethernet", address="10.0.0.12", ssid=None),
+    network=Network(kind="ethernet", address="10.0.0.12", ssid=None),
     dashboard_hint="app.example.com",
 )
-IDLE = ShowIdle(device_name="Lobby", rotation=90)
+IDLE = ShowIdle(device_name="Lobby", rotation=90, network=ETHERNET)
 ACK = Ack(event_ids=[EVENT])
 
 RENDERER_MESSAGES = [
@@ -86,7 +88,8 @@ RENDERER_MESSAGES = [
     PLAY_ENDED,
     ITEM_ERROR,
 ]
-AGENT_MESSAGES = [Activate(manifest_hash=MANIFEST), PAIRING, IDLE, ShowBlack(), ACK]
+UNAVAILABLE = ShowPairingUnavailable(retry_at=T0, network=ETHERNET)
+AGENT_MESSAGES = [Activate(manifest_hash=MANIFEST), PAIRING, UNAVAILABLE, IDLE, ShowBlack(), ACK]
 
 
 def line(obj: object) -> bytes:
@@ -201,6 +204,7 @@ def _activate(manifest_hash: str) -> bytes:
 
 
 R, A = decode_renderer_message, decode_agent_message
+_NET = {"kind": "ethernet", "address": "10.0.0.12", "ssid": None}
 
 # Each case: (decoder, line). Every line is a valid message with one thing wrong.
 INVALID: dict[str, tuple[Callable[[bytes], object], bytes]] = {
@@ -280,6 +284,10 @@ INVALID: dict[str, tuple[Callable[[bytes], object], bytes]] = {
     "address is IPv6": (A, _network("ethernet", address="fe80::1")),
     "ssid with newline": (A, _network("wifi", ssid="Cafe\nFree")),
     "ssid too long": (A, _network("wifi", ssid="x" * 33)),
+    "idle without network": (A, changed(IDLE, drop=("network",))),
+    "idle with bad address": (A, changed(IDLE, network={**_NET, "address": "10.0.0.256"})),
+    "unavailable without retryAt": (A, changed(UNAVAILABLE, drop=("retryAt",))),
+    "unavailable retryAt not UTC": (A, changed(UNAVAILABLE, retryAt="2026-11-15T08:00:00-02:00")),
     # an ack fits one line
     "ack over 1,000 IDs": (A, changed(ACK, eventIds=[str(EVENT)] * (MAX_ACK_EVENT_IDS + 1))),
     # framing: one message per line

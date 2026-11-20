@@ -11,13 +11,13 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NoReturn
 
-from pydantic import ValidationError
-
 from signora_common.ipc import (
     MAX_LINE_BYTES,
     AgentMessage,
+    LineSplitter,
     RendererMessage,
     decode_agent_message,
+    describe_error,
     encode,
 )
 
@@ -27,32 +27,6 @@ RECONNECT_DELAY = 1.0
 # An agent that stops reading must not grow the renderer's memory: past this many unsent
 # bytes the connection is dropped and made again.
 MAX_WRITE_BUFFER = 1024 * 1024
-
-
-class LineSplitter:
-    """Cuts a byte stream into lines of at most MAX_LINE_BYTES, newline included. A longer line
-    is dropped whole, without buffering more than the limit."""
-
-    def __init__(self) -> None:
-        self._buffer = bytearray()
-        self._skipping = False  # inside a line that is already too long
-        self.dropped = 0
-
-    def feed(self, data: bytes) -> list[bytes]:
-        self._buffer += data
-        lines: list[bytes] = []
-        while (end := self._buffer.find(b"\n")) >= 0:
-            line = bytes(self._buffer[: end + 1])
-            del self._buffer[: end + 1]
-            if self._skipping or len(line) > MAX_LINE_BYTES:
-                self._skipping = False
-                self.dropped += 1
-            else:
-                lines.append(line)
-        if len(self._buffer) >= MAX_LINE_BYTES:
-            self._skipping = True
-            self._buffer.clear()
-        return lines
 
 
 class AgentLink:
@@ -118,17 +92,10 @@ class AgentLink:
                 try:
                     on_message(decode_agent_message(line))
                 except ValueError as error:
-                    log.warning("dropped an invalid message from the agent: %s", _describe(error))
+                    log.warning(
+                        "dropped an invalid message from the agent: %s", describe_error(error)
+                    )
                 except Exception as error:  # e.g. RecursionError from deeply nested JSON
                     log.warning("dropped a message from the agent: %s", type(error).__name__)
             if lines.dropped > dropped:
                 log.warning("dropped a message from the agent over %d bytes", MAX_LINE_BYTES)
-
-
-def _describe(error: ValueError) -> str:
-    if isinstance(error, ValidationError):
-        return "; ".join(
-            f"{'.'.join(str(part) for part in item['loc']) or 'message'}: {item['type']}"
-            for item in error.errors(include_input=False, include_url=False)
-        )
-    return str(error)  # framing and JSON errors name a position or size, not the content

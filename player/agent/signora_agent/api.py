@@ -1,0 +1,140 @@
+"""The device API client (api-spec.md §8, sync-protocol.md §2).
+
+Errors are problem details whose `code` says what happened. Callers decide what each means; this
+module only maps transport failures to `Unreachable` and non-2xx responses to `ApiError`. The
+bearer token goes into one header and nowhere else: not into exceptions, not into logs (TOK-5).
+"""
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+import httpx
+
+from signora_agent.watchdog import busy
+
+log = logging.getLogger(__name__)
+
+PAIRING = "/device/v1/pairing"
+CHALLENGE = "/device/v1/token/challenge"
+TOKEN = "/device/v1/token"
+CHECK_IN = "/device/v1/check-in"
+
+RETRYABLE = frozenset({429, 502, 503, 504})
+# A Retry-After is honoured, up to an hour.
+MAX_RETRY_AFTER = 3600.0
+
+
+class Unreachable(Exception):
+    """A network, DNS, TLS or timeout error: the request may not have reached the server."""
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, retry_after: float | None = None) -> None:
+        super().__init__(f"{status} {code}")
+        self.status = status
+        self.code = code
+        self.retry_after = retry_after
+
+    @property
+    def retryable(self) -> bool:
+        return self.status in RETRYABLE
+
+    @property
+    def revoked(self) -> bool:
+        """The one response that wipes the device (sync-protocol.md §3.4)."""
+        return self.status == 403 and self.code == "device_revoked"
+
+
+def invalid_response(what: str) -> ApiError:
+    return ApiError(200, f"invalid_response: {what}")
+
+
+@dataclass(frozen=True)
+class Reply:
+    status: int
+    body: dict[str, Any]
+    date: datetime | None  # the response's Date header: the server's clock
+
+
+class DeviceApi:
+    def __init__(
+        self, base_url: str, user_agent: str, transport: httpx.AsyncBaseTransport | None = None
+    ) -> None:
+        self._client = httpx.AsyncClient(
+            base_url=base_url,
+            headers={"User-Agent": user_agent, "Accept": "application/json"},
+            # sync-protocol.md §2: connect 10 s, read 30 s for API calls
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            follow_redirects=False,
+            transport=transport,
+        )
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def post(
+        self, path: str, body: dict[str, Any] | None = None, *, token: str | None = None
+    ) -> Reply:
+        headers: dict[str, str] = {}
+        content = None
+        if body is not None:
+            # Uncompressed: the server decompresses nothing a device sends (sync-protocol.md §2).
+            content = json.dumps(body, separators=(",", ":")).encode()
+            headers["Content-Type"] = "application/json"
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            with busy(path):
+                response = await self._client.post(path, content=content, headers=headers)
+        except httpx.HTTPError as error:
+            raise Unreachable(f"{path}: {type(error).__name__}") from None
+        date = _http_date(response.headers.get("Date"))
+        if response.is_success:
+            return Reply(response.status_code, _json_object(response) or {}, date)
+        problem = _json_object(response) or {}
+        code = problem.get("code")
+        raise ApiError(
+            response.status_code,
+            code if isinstance(code, str) else "unknown",
+            _retry_after(response.headers.get("Retry-After"), date),
+        )
+
+
+def _json_object(response: httpx.Response) -> dict[str, Any] | None:
+    if not response.content:
+        return None
+    try:
+        value = response.json()
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _http_date(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _retry_after(value: str | None, date: datetime | None) -> float | None:
+    """Delay-seconds, or an HTTP date measured against the response's own Date (never the device
+    clock, which may be wrong)."""
+    if not value:
+        return None
+    value = value.strip()
+    if value.isascii() and value.isdigit():  # not `²`, which isdigit() accepts
+        seconds = float(value)
+    else:
+        at = _http_date(value)
+        if at is None or date is None:
+            return None
+        seconds = (at - date).total_seconds()
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER)

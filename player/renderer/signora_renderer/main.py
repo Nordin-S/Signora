@@ -31,8 +31,10 @@ from signora_common.ipc import (
     ShowBlack,
     ShowIdle,
     ShowPairing,
+    ShowPairingUnavailable,
     Status,
 )
+from signora_common.systemd import sd_notify
 from signora_renderer import health, screens
 from signora_renderer.agent_link import AgentLink
 from signora_renderer.mpv import (
@@ -95,7 +97,7 @@ class Controller:
         self._now = now
         self._inbox: asyncio.Queue[AgentMessage | _MpvClosed | _LinkEnded] = asyncio.Queue()
         # Nothing to play yet: black until the agent asks for pairing or idle (§7.5 step 2).
-        self._request: ShowPairing | ShowIdle | ShowBlack = ShowBlack()
+        self._request: ShowPairing | ShowPairingUnavailable | ShowIdle | ShowBlack = ShowBlack()
         self._rendered: dict[str, object] = {}  # screen name → key of the PNG on disk
         self._shown: tuple[str, object] | None = None  # (name, key) mpv was last told to load
         self._loaded: Path | None = None  # that PNG's path
@@ -162,7 +164,7 @@ class Controller:
 
     def _handle(self, message: AgentMessage) -> None:
         match message:
-            case ShowPairing() | ShowIdle() | ShowBlack():
+            case ShowPairing() | ShowPairingUnavailable() | ShowIdle() | ShowBlack():
                 self._request = message
             case Activate():
                 log.warning("ignored activate: this renderer does not play deployments yet")
@@ -211,11 +213,23 @@ class Controller:
                     (pairing, minutes),
                     lambda: screens.render_pairing(pairing, minutes, hostname, version),
                 )
+            case ShowPairingUnavailable() as unavailable:
+                minutes = screens.retry_minutes(unavailable.retry_at, self._now())
+                # A pairing screen too: its state is `pairing`, and it replaces pairing.png.
+                return _Screen(
+                    "pairing",
+                    (unavailable, minutes),
+                    lambda: screens.render_pairing_unavailable(
+                        unavailable, minutes, hostname, version
+                    ),
+                )
             case ShowIdle() as idle:
                 return _Screen(
                     "idle",
                     idle,
-                    lambda: screens.render_idle(idle.device_name, hostname, version, idle.rotation),
+                    lambda: screens.render_idle(
+                        idle.device_name, idle.network, hostname, version, idle.rotation
+                    ),
                 )
             case ShowBlack():
                 return _Screen("black", "black", screens.render_black)
@@ -281,20 +295,6 @@ class Controller:
 
 def _write_png(path: Path, render: Callable[[], screens.Rendered]) -> None:
     atomic_write(path, render().png())
-
-
-def sd_notify(state: str) -> None:
-    """Tells systemd `state` (READY=1, WATCHDOG=1) when it runs us as a Type=notify service."""
-    address = os.environ.get("NOTIFY_SOCKET")
-    if not address:
-        return
-    if address.startswith("@"):
-        address = "\0" + address[1:]
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC) as sock:
-            sock.sendto(state.encode(), address)
-    except OSError as error:
-        log.warning("sd_notify failed: %s", error)
 
 
 def main(argv: list[str] | None = None) -> None:

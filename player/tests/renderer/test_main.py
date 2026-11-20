@@ -11,10 +11,11 @@ from PIL import Image
 from signora_common.ipc import (
     Activate,
     Hello,
-    PairingNetwork,
+    Network,
     ShowBlack,
     ShowIdle,
     ShowPairing,
+    ShowPairingUnavailable,
     Status,
     encode,
 )
@@ -24,14 +25,15 @@ from signora_renderer.main import Controller, Fatal, main
 from signora_renderer.mpv import Mpv
 
 T0 = datetime(2026, 11, 20, 10, 0, 0, tzinfo=UTC)
+ETHERNET = Network(kind="ethernet", address="10.0.0.12", ssid=None)
 PAIRING = ShowPairing(
     display_code="7KQ3-M9XD",
     claim_url="https://app.example.com/devices/claim#code=7KQ3M9XD",
     expires_at=T0 + timedelta(minutes=15),
-    network=PairingNetwork(kind="ethernet", address="10.0.0.12", ssid=None),
+    network=Network(kind="ethernet", address="10.0.0.12", ssid=None),
     dashboard_hint="app.example.com",
 )
-IDLE = ShowIdle(device_name="Lobby TV", rotation=90)
+IDLE = ShowIdle(device_name="Lobby TV", rotation=90, network=ETHERNET)
 
 
 class Run:
@@ -141,6 +143,28 @@ def test_pairing_screen_is_rendered_once_and_updated_each_minute(
         # A new code replaces the screen at once.
         renewed = PAIRING.model_copy(update={"display_code": "8ABC-DEFG"})
         run.agent.send(encode(renewed))
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 3)
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_pairing_unavailable_screen_replaces_the_code(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.agent.received)
+        run.agent.send(encode(PAIRING))
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 1)
+        code = (run.screens / "pairing.png").read_bytes()
+
+        unavailable = ShowPairingUnavailable(retry_at=T0 + timedelta(minutes=5), network=ETHERNET)
+        run.agent.send(encode(unavailable))
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 2)
+        assert (run.screens / "pairing.png").read_bytes() != code
+        await eventually(lambda: run.statuses()[-1].state == "pairing")
+
+        # The retry countdown moves on with the minute.
+        run.now = T0 + timedelta(minutes=1, seconds=1)
         await eventually(lambda: loads(mpv_commands, run, "pairing") == 3)
 
     run_controller(run_dir, fake_mpv_args, fake_agent, body)

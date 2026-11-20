@@ -97,7 +97,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | TOK-2 | S | Using the device key's signature for something else | Domain-separated signed message `signora-device-token-v1\n…` | Covered |
 | TOK-3 | S | Forged or malleable signatures, or a degenerate public key | Strict Ed25519 verification (canonical encodings, low-order keys rejected) through a vetted library; public keys checked at pairing | **Gap G5** |
 | TOK-4 | I | Probing pairing state or key existence without the key | `409`/`410`/`403` only after the signature verifies; `401 unknown_key` reveals only that a fingerprint is unknown. `/pairing` answers `409 device_has_credential` for a bound key, which needs the public key: the API never returns public keys, so only the device and the database hold them | Covered |
-| TOK-5 | I | Token theft from logs, disk or the wire | TLS; logs redact tokens (blueprint §6); the agent keeps the token in memory only; the server stores only `sha256(token)` | **Gap G6** (memory only was unstated) |
+| TOK-5 | I | Token theft from logs, disk or the wire | TLS; logs redact tokens (blueprint §6); the agent keeps the token in memory only; the server stores only `sha256(token)` | Covered (G6) |
 | TOK-6 | E | A stolen token used after revocation | Revocation deletes the device's token rows in the same transaction: the next request fails (D4) | Covered |
 | TOK-7 | D | Challenge flooding | 900/min per IP for challenge + token together (sized by PAIR-7) plus WAF; challenges pruned every 15 min | Covered |
 | TOK-8 | R, D | A revoked key hammering `/token` floods the audit log (`device.token_denied`) | Audit at most once per credential per hour | **Gap G4** |
@@ -174,7 +174,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | G3 | PAIR-9, DEV-3 | `deviceInfo` and `inventory`: documented fields only, string length caps, 4 KB and 16 KB totals; device-supplied text is rendered as text only | api-spec.md §8.1, §8.2 | M1 |
 | G4 | PAIR-12, TOK-8 | `device.pairing_rejected` at most once per client IP per hour; `device.token_denied` at most once per credential per hour | api-spec.md §6 | M1 |
 | G5 | TOK-3 | Strict Ed25519 verification through a vetted library; public keys that are not valid, non-low-order points are rejected at pairing (`400`) | api-spec.md §8.1 | M1 |
-| G6 | TOK-5 | The agent keeps access tokens in memory only | sync-protocol.md §3.3 | M1 |
+| G6 | TOK-5 | The agent keeps access tokens in memory only | sync-protocol.md §3.3 | M1 (#46) |
 | G7 | DEV-4 | `/logs` requires an `upload_logs` command delivered to the calling device; one upload each, retries idempotent | api-spec.md §8.7; database-schema.md §2.3 | With commands (D17; not yet in a milestone) |
 | G8 | DEV-5 | Playback events must match an item of a deployment assigned to the device; others are rejected and counted | api-spec.md §8.6 | M4 |
 | G9 | MEDIA-1 | `ffprobe`/`ffmpeg` with `-protocol_whitelist file` and `-format_whitelist` (the allowed upload formats); only the JPEG, PNG and WebP libvips loaders, untrusted ones blocked; CPU and memory limits on the worker, a timeout on every run (`processing_timeout`, not retried) | infrastructure.md §4.1 | M2 |

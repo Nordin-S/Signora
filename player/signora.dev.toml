@@ -1,0 +1,5 @@
+# signora.toml for development (player-spec.md §2.4, infrastructure.md §11): the API from
+# `dotnet run` on this machine, over plain http.
+api_base_url = "http://localhost:5080"
+dashboard_hint = "localhost"
+allow_insecure_http = true

@@ -114,7 +114,7 @@ Directory modes: `/var/lib/signora` is `signora:signora 0750`, with `cache/`, `d
 │   └── device.json             {deviceId, organizationId, keyFingerprint, pairedAt}
 ├── state/
 │   ├── agent.db (+ -wal, -shm) SQLite, WAL
-│   └── agent-config.json       last config from the server (intervals, fallback)
+│   └── agent-config.json       last check-in's `config` (intervals, fallback) and `device` (name, rotation for the idle screen)
 ├── cache/
 │   ├── sha256/<hex>.<ext>      media, content-addressed (ext: jpg | png | mp4)
 │   └── tmp/<hex>.part          in-progress downloads
@@ -237,11 +237,12 @@ Single process, `asyncio`, Python 3.13.
 
 ```
 signora_agent/
-├── main.py           startup, task supervisor, sd_notify (READY/WATCHDOG/STATUS)
+├── main.py           startup, top-level state machine (§6.2), wipe, sd_notify (READY/WATCHDOG)
 ├── config.py         signora.toml + server config, persisted
 ├── identity.py       key generation/loading, fingerprint, signing
-├── api.py            httpx.AsyncClient wrapper: auth, retries, backoff, error mapping
-├── pairing.py        pairing loop (§3.2 of protocol)
+├── api.py            httpx.AsyncClient wrapper: User-Agent, timeouts, problem-details error mapping
+├── timing.py         clock, jitter and backoff (protocol §2)
+├── pairing.py        pairing loop (§3.2 of protocol), token exchange and refresh (§3.3)
 ├── checkin.py        check-in loop, health and inventory collection
 ├── sync.py           sync state machine, planning, activation
 ├── download.py       resumable, hashed downloads
@@ -254,7 +255,9 @@ signora_agent/
 └── db.py             SQLite schema + migrations (PRAGMA user_version)
 ```
 
-Dependencies (locked with `uv`): `httpx`, `cryptography`, `pydantic`, `psutil`. The stdlib covers `sqlite3`, `asyncio` and `tomllib`. sd_notify is a 10-line datagram-socket helper, not a dependency.
+Dependencies (locked with `uv`): `httpx`, `cryptography`, `pydantic`, `psutil`. The stdlib covers `sqlite3`, `asyncio` and `tomllib`. sd_notify is a 10-line datagram-socket helper (`signora_common.systemd`, shared with the renderer), not a dependency. M1 has `main`, `config`, `identity`, `api`, `timing`, `pairing`, `checkin`, `ipc` and `system`; the others arrive with their milestones.
+
+The agent takes `--config` (default `/boot/firmware/signora/signora.toml`), `--data-dir` and `--run-dir`. In `Authenticating` it first shows the idle screen with the name from `agent-config.json`, if it has one, so a paired device that starts offline still shows its name. Every check-in is clamped to the API's limits before sending (strings to 200 characters without control or format characters, list and inventory sizes; api-spec.md §8.2), because a check-in over a limit is rejected whole.
 
 ### 6.2 Top-level state machine
 
@@ -270,10 +273,13 @@ stateDiagram-v2
   Authenticating --> Pairing: 409 pairing_pending / 410 / 401 unknown_key
   Authenticating --> Wipe: 403 device_revoked
   Running --> Wipe: 403 device_revoked
+  Running --> Pairing: token refresh gets 409 / 410 / 401 unknown_key
   Wipe --> NeedKey
 ```
 
 Network failures never change the top-level state. In `Authenticating`, the agent works offline: it keeps the renderer playing `active` and retries with backoff.
+
+Entering `Pairing` forgets the last server config and device name (`state/agent-config.json`), so the idle screen never shows a previous claim's name (security.md PAIR-3). Once the token arrives, the spent code leaves the screen: black until the first check-in names the device. Pairing deadlines (code expiry, next retry) are kept on the monotonic clock; every screen refresh (at least every 5 s) turns them into wall-clock `expiresAt`/`retryAt` again, so an NTP correction while a code is shown does not end its countdown early. A refresh resends the screen only when that time moved by over 2 s. The 5 s poll and `Retry-After` delays are jittered ±10 % like every other interval.
 
 ### 6.3 Tasks in `Running`
 
@@ -286,7 +292,7 @@ Network failures never change the top-level state. In `Authenticating`, the agen
 | commands | check-in result | Persisted before execution |
 | updater | check-in result | Never runs while a sync is `Activating` |
 | ipc server | always | Accepts one renderer connection, replaces it on reconnect |
-| watchdog | 20 s | Sends `WATCHDOG=1` only if the event loop is responsive and no task has been wedged for over 120 s |
+| watchdog | 20 s | Sends `WATCHDOG=1` only if the event loop is responsive and no task has been wedged for over 120 s: every HTTP request and every blocking call run in a thread (sysfs, statvfs, subprocesses, the wipe) is tracked while it runs, and one running for over 120 s withholds the ping (`signora_agent.watchdog`) |
 
 ### 6.4 SQLite schema (`state/agent.db`)
 
@@ -425,7 +431,8 @@ Pillow renders PNGs at 1920×1080, the mode the image forces (§2.5; mpv scales 
 | Screen | Content |
 | --- | --- |
 | Pairing | Signora wordmark; the code in ~20 % screen-height monospace; a QR code of `claimUrl` (D24), at least 35 % of the short screen edge, error correction level M, quiet zone 4 modules, black on white, so it scans from about 2 m; "Scan with your phone, or go to *app.example.com* → Devices → Add device and enter this code"; expiry countdown ("Code expires in 14 minutes", rounded up, clamped to the 15-minute code lifetime and updated each minute; at 0 "Code expired. Getting a new one…" until the agent sends the next code); network line ("Ethernet 10.0.0.12" / "Wi-Fi *ssid*" / "No network: connect a cable"), hostname, player version |
-| Idle | Device name, the name it was claimed as (security.md PAIR-3), wrapped and shrunk to fit; "Waiting for content"; small footer: hostname and player version, plus the network line once `show_idle` carries it (#46) |
+| Idle | Device name, the name it was claimed as (security.md PAIR-3), wrapped and shrunk to fit; "Waiting for content"; small footer: network line, hostname and player version |
+| Pairing unavailable | No code to show (`show_pairing_unavailable`): "Pairing temporarily unavailable" and "Retrying in N minutes" (rounded up, capped at 60, updated each minute; at 0 "Retrying…"); footer: network line, hostname, player version. Landscape, written to `pairing.png`, `status.state` `pairing` |
 | Black | A black PNG, so mpv's video output stays up and never uncovers the console. Used briefly for wipe and on the first start with nothing valid |
 | Fallback | The organization fallback image (from cache), else black |
 
@@ -453,7 +460,8 @@ Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660,
 | R → A | `item_error` | `itemId`, `checksum`, `code` (`open_failed`/`decode_failed`/`suspect_file`), `detail` |
 | A → R | `activate` | `manifestHash` (renderer reads `active`) |
 | A → R | `show_pairing` | `displayCode`, `claimUrl`, `expiresAt`, `network`, `dashboardHint` |
-| A → R | `show_idle` | `deviceName`, `rotation` |
+| A → R | `show_pairing_unavailable` | `retryAt`, `network` |
+| A → R | `show_idle` | `deviceName`, `rotation`, `network` |
 | A → R | `show_black` | — |
 | A → R | `ack` | `eventIds` (persisted proof-of-play events; renderer drops them from its queue) |
 
@@ -463,7 +471,9 @@ Field rules:
 - `play_ended` carries the event's fields flat, named exactly as in api-spec.md §8.6 (so its ID field is `id`, the `eventId` of the matching `play_started`). The agent uploads it unchanged.
 - `item_error.detail` and `play_ended.errorCode` may be `null`. `show_idle.rotation` is 0, 90, 180 or 270.
 - `show_pairing.expiresAt` is on the **device's clock**. A Pi 4 has no RTC and may not be synced on first boot, so the agent translates the server's `expiresAt` with the `Date` header of the same `/pairing` response: `expiresAt = local_now + (server expiresAt − Date)`. The renderer compares it with its own clock and clamps the countdown to the 15-minute code lifetime.
-- `show_pairing.network` is `{kind, address, ssid}`: `kind` is `ethernet`, `wifi` or `none`, `address` the interface's IPv4 address (dotted decimal) or `null`, `ssid` the Wi-Fi network or `null`. The renderer turns it into the network line of §7.4. `displayCode` is `XXXX-XXXX` in the code alphabet (sync-protocol.md §3.2), `claimUrl` an `http` or `https` URL with a host and without user info (transport security is enforced on the agent's server connection, not here), and `dashboardHint` the dashboard hostname (`app.example.com`).
+- `show_pairing_unavailable` replaces the pairing screen when the agent has no valid code: `/pairing` answered `429` or failed, and the last code (if any) has expired (sync-protocol.md §3.2). `retryAt` is when the agent tries again, on the device's clock.
+- `show_idle.rotation` comes from the check-in's `device.rotation` and lays out only the idle screen.
+- `network` (on `show_pairing`, `show_pairing_unavailable` and `show_idle`) is `{kind, address, ssid}`: `kind` is `ethernet`, `wifi` or `none`, `address` the interface's IPv4 address (dotted decimal) or `null`, `ssid` the Wi-Fi network or `null`. The renderer turns it into the network line of §7.4. `displayCode` is `XXXX-XXXX` in the code alphabet (sync-protocol.md §3.2), `claimUrl` an `http` or `https` URL with a host and without user info (transport security is enforced on the agent's server connection, not here), and `dashboardHint` the dashboard hostname (`app.example.com`).
 - Text is one line without control characters and bounded: versions 100, `deviceName` 1–100 (as `device.name`), `ssid` 32, `errorCode` 64, `reason` and `detail` 500 characters.
 - `ack` names at most 1,000 event IDs, so it fits one line. The agent acknowledges a larger backlog in batches.
 - Agent and renderer ship in one release, so the decoders are strict: each side rejects unknown `type`s, unknown or repeated keys, snake_case keys, values that would need coercion (`"12"` or `true` for a number, `90.0` for `rotation`, a number for a time) and out-of-range values, and drops the message. A line holds exactly one message: a `\r` or a second `\n` makes it invalid.

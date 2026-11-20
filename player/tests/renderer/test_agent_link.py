@@ -12,13 +12,14 @@ from signora_common.ipc import (
     AgentMessage,
     Display,
     Hello,
-    PairingNetwork,
+    LineSplitter,
+    Network,
     ShowIdle,
     ShowPairing,
     Status,
     encode,
 )
-from signora_renderer.agent_link import MAX_WRITE_BUFFER, AgentLink, LineSplitter
+from signora_renderer.agent_link import MAX_WRITE_BUFFER, AgentLink
 
 HELLO = Hello(renderer_version="1.0.0", mpv_version="0.40.0", pid=812)
 STATUS = Status(
@@ -27,11 +28,12 @@ STATUS = Status(
     item_id=None,
     display=Display(connected=False, width=None, height=None, refresh_hz=None),
 )
+ETHERNET = Network(kind="ethernet", address="10.0.0.12", ssid=None)
 PAIRING = ShowPairing(
     display_code="7KQ3-M9XD",
     claim_url="https://app.example.com/devices/claim#code=7KQ3M9XD",
     expires_at=datetime(2026, 11, 20, 10, 15, tzinfo=UTC),
-    network=PairingNetwork(kind="none", address=None, ssid=None),
+    network=Network(kind="none", address=None, ssid=None),
     dashboard_hint="app.example.com",
 )
 
@@ -97,9 +99,11 @@ def test_greets_then_exchanges_messages(
         await eventually(lambda: len(agent.received) == 2)
         assert agent.received == [HELLO, STATUS]
 
-        agent.send(encode(PAIRING) + encode(ShowIdle(device_name="Lobby", rotation=90)))
+        agent.send(
+            encode(PAIRING) + encode(ShowIdle(device_name="Lobby", rotation=90, network=ETHERNET))
+        )
         await eventually(lambda: len(received) == 2)
-        assert received == [PAIRING, ShowIdle(device_name="Lobby", rotation=90)]
+        assert received == [PAIRING, ShowIdle(device_name="Lobby", rotation=90, network=ETHERNET)]
 
         link.send(STATUS)
         await eventually(lambda: len(agent.received) == 3)
@@ -178,7 +182,7 @@ def test_survives_deeply_nested_json_and_a_failing_handler(
             task = asyncio.create_task(link.run(handle, lambda: [HELLO]))
             await eventually(lambda: link.connected)
             agent.send(b"[" * 60000 + b"\n")  # RecursionError in the JSON parser
-            agent.send(encode(ShowIdle(device_name="Lobby", rotation=0)))
+            agent.send(encode(ShowIdle(device_name="Lobby", rotation=0, network=ETHERNET)))
             agent.send(encode(PAIRING))
             await eventually(lambda: received == [PAIRING])
             assert agent.connections == 1 and not task.done()
