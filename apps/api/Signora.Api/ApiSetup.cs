@@ -20,6 +20,9 @@ internal static class ApiSetup
     /// </summary>
     public const int HealthPort = 8081;
 
+    /// <summary>1 MB (api-spec.md §2).</summary>
+    public const long MaxRequestBodyBytes = 1024 * 1024;
+
     public static WebApplicationBuilder AddSignoraApi(this WebApplicationBuilder builder)
     {
         builder.AddOpenApiContract();
@@ -33,6 +36,10 @@ internal static class ApiSetup
         builder.Services.AddDeviceTokenAuth();
         builder.Services.AddDeviceRateLimits();
         builder.Services.AddDevices(builder.Configuration);
+        builder.Services.AddCheckIn(builder.Configuration);
+        // api-spec.md §2: 1 MB on JSON bodies (security.md DEV-7). An endpoint that takes more
+        // (/device/v1/logs) raises its own limit.
+        builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = MaxRequestBodyBytes);
         // api-spec.md §2: camelCase (the default) and snake_case enum values, as stored. Numbers
         // are JSON numbers only; the web default would also accept "5", and the contract would say so.
         builder.Services.ConfigureHttpJsonOptions(options =>
@@ -117,6 +124,9 @@ internal static class ApiSetup
             .MapDeviceEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();
+        app.MapDeviceApi()
+            .RequireDeviceToken()
+            .MapCheckInEndpoint();
         app.MapSpa(hosts);
 
         return app;

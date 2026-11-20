@@ -566,11 +566,18 @@ The pairing-state and revocation responses (`409`, `410`, `403`) are only return
     "inventoryIntervalSeconds": 900,
     "playbackUploadIntervalSeconds": 300,
     "fallback": { "checksum": "sha256:77aa...", "mimeType": "image/jpeg" }  // or null (black)
-  }
+  },
+  "device": { "name": "Entrance TV", "rotation": 90 }   // current settings, for the idle screen
 }
 ```
 
 The server marks returned commands `delivered`. Commands stay `delivered` until a `commandResults` entry arrives or they expire.
+
+- **Limits** (security.md DEV-3, DEV-7). Every device-supplied string, inside `inventory` and outside it, is at most 200 characters with no control or format characters; each `network[].ipv4` holds at most 8 entries; manifest hashes are `sha256:<64 lowercase hex>`. A broken limit is `400 validation_failed` with the field's JSON path in `errors`, and nothing is stored. Unknown fields are dropped. The agent keeps its reports within these limits (it truncates), because a rejected check-in leaves the screen looking offline.
+- **Stored state.** Each check-in overwrites the reported state in `device_state` (database-schema.md §2.3); `inventory: null` keeps the last inventory. `deviceTime`, `previous.deploymentId`, `sync.deploymentId`/`manifestHash`, `lastPlaybackError.itemId` and `health.droppedPlaybackEvents` are accepted but not stored.
+- **Until later milestones:** `desired` is `null` (no deployments, M3), `release` is `null` (M6), `commands` is empty and `commandResults` is ignored (commands, D17), and `config.fallback` is `null` (media, M2).
+- **`config`** intervals come from `Signora:Player` (`CheckInIntervalSeconds`, `InventoryIntervalSeconds`, `PlaybackUploadIntervalSeconds`; defaults as shown).
+- **`device`** carries the device's current `name` and `rotation` (0, 90, 180, 270), so the agent shows the claimed name on the idle screen and picks up a rename on the next check-in (sync-protocol.md §3.2). Rotation here only lays out the idle screen; playback follows the manifest's `display.rotation`.
 
 ### 8.3 Manifest
 

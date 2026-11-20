@@ -8,6 +8,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Signora.Api.Auth;
+using Signora.Api.Devices;
+using Signora.Api.Hosting;
 using Signora.Core.Auth;
 
 namespace Signora.Api.Tests;
@@ -28,7 +30,14 @@ internal sealed class TestAuth(IOptionsMonitor<TestAuth.TestAuthOptions> options
 
     /// <param name="defaultIdentity">Used for requests without the test headers; null: anonymous.</param>
     public static void Add(IServiceCollection services, (Guid User, Guid Organization)? defaultIdentity = null) =>
-        services.AddAuthentication(SchemeName).AddScheme<TestAuthOptions, TestAuth>(SchemeName, o => o.Default = defaultIdentity);
+        services.AddAuthentication(SchemeName).AddScheme<TestAuthOptions, TestAuth>(SchemeName, o =>
+        {
+            o.Default = defaultIdentity;
+            // As in production (AuthSetup): the device API authenticates device tokens only, so its
+            // requests get their tenant from the token.
+            o.ForwardDefaultSelector = context =>
+                context.Request.Path.StartsWithSegments(RouteGroups.DevicePrefix) ? DeviceTokenAuth.SchemeName : null;
+        });
 
     /// <summary>
     /// Real antiforgery tokens for <paramref name="userId"/>, as <c>GET /api/v1/me</c> hands them

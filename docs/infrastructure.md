@@ -296,6 +296,7 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | `Signora__Hosts__App` | `app.example.com` | api (RequireHost, cookie, CORS-free same origin) |
 | `Signora__Hosts__Device` | `device.example.com` | api |
 | `Signora__PublicAppUrl` | `https://app.example.com` | api (OIDC `redirect_uri` and post-logout redirect; required, https outside Development) |
+| `Signora__Player__CheckInIntervalSeconds` | `30` | api (check-in `config`; also `InventoryIntervalSeconds` `900`, `PlaybackUploadIntervalSeconds` `300`) |
 | `Bootstrap__OrganizationName` | `Example AB` | api (first start only) |
 | `Bootstrap__OwnerEmail` | `owner@example.com` | api (first start only) |
 | `Oidc__Authority` | `https://auth.example.com/application/o/signora/` | api |
