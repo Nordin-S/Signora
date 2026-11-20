@@ -57,6 +57,11 @@ function stubApi(handlers: Record<string, Handler>, me: Me = owner) {
   return fetchMock
 }
 
+/** What TanStack Query treats as the window regaining focus (it listens for visibilitychange). */
+function refocus() {
+  window.dispatchEvent(new Event('visibilitychange'))
+}
+
 const asRole = (role: Me['role']): Me => ({ ...owner, role })
 
 describe('device list', () => {
@@ -82,6 +87,30 @@ describe('device list', () => {
     expect(url.searchParams.getAll('status')).toEqual(['offline'])
     expect(url.searchParams.get('location')).toBe('Stockholm Office')
     expect(screen.getByLabelText('Status')).toHaveValue('offline')
+  })
+
+  it('shows a status list from the URL as several statuses', async () => {
+    stubApi({ 'GET /api/v1/devices': () => json({ items: [listItem()], nextCursor: null }) })
+    renderApp('/devices?status=online,degraded')
+
+    await screen.findAllByRole('link', { name: /Entrance TV/ })
+    const select = screen.getByLabelText('Status')
+    expect(select).toHaveValue('online,degraded')
+    expect(within(select).getByRole('option', { selected: true })).toHaveTextContent('Several statuses')
+  })
+
+  it('keeps the loaded list when a refresh fails', async () => {
+    let calls = 0
+    stubApi({
+      'GET /api/v1/devices': () => (++calls === 1 ? json({ items: [listItem()], nextCursor: null }) : new Response(null, { status: 503 })),
+    })
+    renderApp('/devices')
+    await screen.findAllByRole('link', { name: /Entrance TV/ })
+
+    refocus()
+
+    expect(await screen.findByText('Could not refresh. This may be out of date.')).toBeInTheDocument()
+    expect(screen.getAllByRole('link', { name: /Entrance TV/ })).toHaveLength(2)
   })
 
   it('changes the status filter', async () => {
@@ -138,6 +167,30 @@ describe('device detail', () => {
     expect(screen.getByText('Not seen yet')).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Health' })).not.toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Inventory' })).not.toBeInTheDocument()
+  })
+
+  it('says a device revoked before pairing was never paired', async () => {
+    stubApi({
+      [`GET /api/v1/devices/${id}`]: () =>
+        json(detail({ status: 'revoked', lastSeenAt: null, activatedAt: null, revokedAt: '2026-11-02T08:00:00.000Z' })),
+    })
+    renderApp(`/devices/${id}`)
+
+    expect(await screen.findByText(/has not been paired with a screen yet/)).toBeInTheDocument()
+  })
+
+  it('keeps the loaded device when a refresh fails', async () => {
+    let calls = 0
+    stubApi({
+      [`GET /api/v1/devices/${id}`]: () => (++calls === 1 ? json(detail()) : new Response(null, { status: 503 })),
+    })
+    renderApp(`/devices/${id}`)
+    await screen.findByRole('heading', { level: 1, name: 'Entrance TV' })
+
+    refocus()
+
+    expect(await screen.findByText('Could not refresh. This may be out of date.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: 'Entrance TV' })).toBeInTheDocument()
   })
 
   it('renders device-supplied text as text, never as markup (DEV-3)', async () => {
@@ -231,6 +284,34 @@ describe('create and edit', () => {
 
     expect(await screen.findByText('Required, at most 100 characters.')).toBeInTheDocument()
     expect(screen.getByLabelText('Name')).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  it('says so when a save fails with a 400 that names no field on the form', async () => {
+    stubApi({
+      'POST /api/v1/devices': () => json({ status: 400, code: 'antiforgery_failed', traceId: 't' }, 400),
+    })
+    renderApp('/devices/new')
+
+    await userEvent.type(await screen.findByLabelText('Name'), 'Lobby TV')
+    await userEvent.click(screen.getByRole('button', { name: 'Create device' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('The device could not be saved.')
+  })
+
+  it('keeps what is typed in the edit form when the window regains focus', async () => {
+    const fetchMock = stubApi({ [`GET /api/v1/devices/${id}`]: () => json(detail(), 200, { ETag: '"41"' }) })
+    renderApp(`/devices/${id}/edit`)
+    const input = await screen.findByLabelText('Name')
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Half typed')
+    const gets = () => fetchMock.mock.calls.filter(([r]) => r.url.includes(`/api/v1/devices/${id}`)).length
+    const before = gets()
+
+    refocus()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    expect(gets()).toBe(before)
+    expect(screen.getByLabelText('Name')).toHaveValue('Half typed')
   })
 
   it('saves an edit with If-Match and returns to the device', async () => {

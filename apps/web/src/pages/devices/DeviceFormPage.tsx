@@ -21,88 +21,131 @@ import { fitLabels, fits, formatRotation, rotations } from './format'
 
 /** `/devices/new`: create a pending device (Admin+, api-spec.md §4.2). */
 export function NewDevicePage() {
+  return (
+    <AdminOnly backTo="/devices" backLabel="Devices">
+      <NewDeviceForm />
+    </AdminOnly>
+  )
+}
+
+function NewDeviceForm() {
   const navigate = useNavigate()
   const create = useCreateDevice()
   return (
-    <AdminOnly backTo="/devices" backLabel="Devices">
-      <DeviceForm
-        title="New device"
-        description="A pending device. It becomes active once a screen is paired with it."
-        submitLabel="Create device"
-        initial={{ name: '', location: null, rotation: 0, defaultFit: null }}
-        backTo="/devices"
-        backLabel="Devices"
-        pending={create.isPending}
-        error={create.error}
-        onSubmit={(settings) =>
-          create.mutate(settings, { onSuccess: (device) => void navigate(`/devices/${device.id}`) })
-        }
-      />
-    </AdminOnly>
+    <DeviceForm
+      title="New device"
+      description="A pending device. It becomes active once a screen is paired with it."
+      submitLabel="Create device"
+      initial={{ name: '', location: null, rotation: 0, defaultFit: null }}
+      backTo="/devices"
+      backLabel="Devices"
+      pending={create.isPending}
+      error={create.error}
+      onSubmit={(settings) =>
+        create.mutateAsync(settings).then((device) => navigate(`/devices/${device.id}`), ignoreShownError)
+      }
+    />
   )
 }
 
 /** `/devices/:id/edit`: name, location, rotation and default fit (Admin+). */
 export function EditDevicePage() {
   const { id = '' } = useParams()
-  const query = useDevice(id)
-  const backTo = `/devices/${id}`
-
   return (
-    <AdminOnly backTo={backTo} backLabel="Device">
-      {query.isPending ? (
-        <p role="status" className="text-muted-foreground">
-          Loading device…
-        </p>
-      ) : query.isError ? (
-        <section aria-labelledby="page-title">
-          <BackLink to="/devices" label="Devices" />
-          <h1 id="page-title" className="mt-4 text-2xl font-semibold tracking-tight">
-            The device could not be loaded
-          </h1>
-        </section>
-      ) : (
-        // Remounted when a newer version is loaded, so the form starts from it.
-        <EditDeviceForm key={query.data.etag ?? ''} device={query.data.device} etag={query.data.etag} />
-      )}
+    <AdminOnly backTo={`/devices/${id}`} backLabel="Device">
+      <EditDeviceLoader id={id} />
     </AdminOnly>
   )
 }
 
-function EditDeviceForm({ device, etag }: { device: DeviceDetail; etag: string | null }) {
+function EditDeviceLoader({ id }: { id: string }) {
+  // No refetch on focus or reconnect while editing; a newer version only matters on save (412).
+  const query = useDevice(id, { live: false })
+  // The form remounts, from the latest data, only when the user asks for the latest version.
+  const [generation, setGeneration] = useState(0)
+
+  if (!query.data) {
+    return query.isError ? (
+      <section aria-labelledby="page-title">
+        <BackLink to="/devices" label="Devices" />
+        <h1 id="page-title" className="mt-4 text-2xl font-semibold tracking-tight">
+          The device could not be loaded
+        </h1>
+        <Button variant="outline" className="mt-4 min-h-11 px-4" onClick={() => void query.refetch()}>
+          Try again
+        </Button>
+      </section>
+    ) : (
+      <p role="status" className="text-muted-foreground">
+        Loading device…
+      </p>
+    )
+  }
+
+  return (
+    <EditDeviceForm
+      key={generation}
+      device={query.data.device}
+      etag={query.data.etag}
+      onReload={async () => {
+        await query.refetch()
+        setGeneration((g) => g + 1)
+      }}
+    />
+  )
+}
+
+function EditDeviceForm({
+  device,
+  etag,
+  onReload,
+}: {
+  device: DeviceDetail
+  etag: string | null
+  onReload: () => Promise<void>
+}) {
   const navigate = useNavigate()
   const update = useUpdateDevice(device.id)
-  const query = useDevice(device.id)
+  // The version the form was filled from, for If-Match: a save over a newer version gets 412.
+  const [baseEtag] = useState(etag)
+  const [initial] = useState<DeviceSettings>(() => ({
+    name: device.name,
+    location: device.location,
+    rotation: device.display.rotation,
+    defaultFit: device.display.defaultFit,
+  }))
   const backTo = `/devices/${device.id}`
   return (
     <DeviceForm
-      title={`Edit ${device.name}`}
+      title={`Edit ${initial.name}`}
       submitLabel="Save"
-      initial={{
-        name: device.name,
-        location: device.location,
-        rotation: device.display.rotation,
-        defaultFit: device.display.defaultFit,
-      }}
+      initial={initial}
       backTo={backTo}
-      backLabel={device.name}
+      backLabel={initial.name}
       pending={update.isPending}
       error={update.error}
-      onReload={() => {
-        update.reset()
-        void query.refetch()
-      }}
+      onReload={() => void onReload()}
       onSubmit={(settings) =>
-        update.mutate({ settings, etag }, { onSuccess: () => void navigate(backTo) })
+        update.mutateAsync({ settings, etag: baseEtag }).then(() => navigate(backTo), ignoreShownError)
       }
     />
   )
 }
 
+/** The mutation's `error` drives the form's messages; the rejected promise needs no handling. */
+function ignoreShownError() {}
+
 /** The create and edit pages are for administrators; others get a plain explanation. */
 function AdminOnly({ backTo, backLabel, children }: { backTo: string; backLabel: string; children: ReactNode }) {
   const { data: me } = useMe()
-  if (me && !hasRole(me.role, 'administrator')) {
+  if (!me) {
+    return (
+      <p role="status" className="text-muted-foreground">
+        Loading…
+      </p>
+    )
+  }
+  if (!hasRole(me.role, 'administrator')) {
     return (
       <section aria-labelledby="page-title">
         <BackLink to={backTo} label={backLabel} />
@@ -128,6 +171,9 @@ function BackLink({ to, label }: { to: string; label: string }) {
   )
 }
 
+/** The request fields this form shows, so their API messages appear next to them. */
+const formFields = ['name', 'location', 'rotation', 'defaultFit'] as const
+
 const fieldClass = 'h-11 text-base md:text-sm'
 const selectClass = 'w-full [&>select]:h-11 [&>select]:text-base md:[&>select]:text-sm'
 
@@ -151,7 +197,7 @@ function DeviceForm({
   backLabel: string
   pending: boolean
   error: Error | null
-  onSubmit: (settings: DeviceSettings) => void
+  onSubmit: (settings: DeviceSettings) => unknown
   onReload?: () => void
 }) {
   const [name, setName] = useState(initial.name)
@@ -161,6 +207,9 @@ function DeviceForm({
 
   const fieldErrors = error instanceof DeviceWriteError ? error.fieldErrors : {}
   const stale = error instanceof DeviceWriteError && error.status === 412
+  // A 400 without a message for a field shown here (antiforgery, a body the API could not read)
+  // still needs saying, or the save would fail silently.
+  const shownAtField = formFields.some((field) => fieldErrors[field])
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -246,7 +295,7 @@ function DeviceForm({
           </NativeSelect>
         </FormField>
 
-        {error && !(error instanceof DeviceWriteError && error.status === 400) && (
+        {error && !shownAtField && (
           <div role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm">
             {stale ? (
               <>

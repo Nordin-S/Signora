@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { hasRole, useMe } from '@/lib/session'
 
 import { type DeviceListItem, useDeviceList } from './deviceApi'
+import { StaleWarning } from './DeviceDetailPage'
 import { DeviceStatusBadge } from './DeviceStatusBadge'
 import { formatLastSeen, formatResolution, formatRotation, statuses, statusLabels } from './format'
 
@@ -66,11 +67,12 @@ export function DeviceListPage() {
       />
 
       <div className="mt-6">
-        {list.isPending ? (
+        {list.data && list.isError && <StaleWarning onRetry={() => void list.refetch()} />}
+        {!list.data && !list.isError ? (
           <p role="status" className="text-muted-foreground">
             Loading devices…
           </p>
-        ) : list.isError ? (
+        ) : !list.data ? (
           <div role="alert">
             <p>The devices could not be loaded.</p>
             <Button variant="outline" className="mt-3 min-h-11 px-4" onClick={() => void list.refetch()}>
@@ -136,6 +138,10 @@ function DeviceFilterBar({
           onChange={(e) => onChange('status', e.target.value)}
         >
           <NativeSelectOption value="">All but revoked</NativeSelectOption>
+          {/* A list from the URL, such as `online,degraded`, has no single option of its own. */}
+          {filters.status !== '' && !(statuses as string[]).includes(filters.status) && (
+            <NativeSelectOption value={filters.status}>Several statuses</NativeSelectOption>
+          )}
           {statuses.map((status) => (
             <NativeSelectOption key={status} value={status}>
               {statusLabels[status]}

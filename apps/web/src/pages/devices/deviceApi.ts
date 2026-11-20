@@ -62,10 +62,15 @@ export function useDeviceList(filters: DeviceFilters) {
   })
 }
 
-/** `GET /api/v1/devices/{id}`, with its `ETag` for the `If-Match` of an update. */
-export function useDevice(id: string) {
+/**
+ * `GET /api/v1/devices/{id}`, with its `ETag` for the `If-Match` of an update. `live: false`
+ * skips the refetch on window focus and reconnect (the edit form).
+ */
+export function useDevice(id: string, { live = true } = {}) {
   return useQuery({
     queryKey: detailKey(id),
+    refetchOnWindowFocus: live,
+    refetchOnReconnect: live,
     queryFn: async () => {
       const { data, response } = await api.GET('/api/v1/devices/{id}', { params: { path: { id } } })
       if (!data) throw new ApiError(response.status)

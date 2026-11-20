@@ -88,6 +88,8 @@ test('the detail shows what a device reported, its text as text (DEV-3)', async 
 test('an owner creates a pending device and edits it', async ({ page }) => {
   const tag = uniqueTag()
   await signIn(page, '/devices')
+  await expect(page.getByRole('heading', { level: 1, name: 'Devices' })).toBeVisible()
+  await expectNoHorizontalScroll(page)
 
   await page.getByRole('main').getByRole('link', { name: 'New device' }).click()
   await expect(page.getByRole('heading', { level: 1, name: 'New device' })).toBeVisible()
@@ -113,10 +115,12 @@ test('an owner creates a pending device and edits it', async ({ page }) => {
   const display = page.getByRole('region', { name: 'Display' })
   await expect(display.getByText('90°')).toBeVisible()
   await expect(display.getByText('Cover')).toBeVisible()
+  await expectNoHorizontalScroll(page)
 
   await page.getByRole('link', { name: 'Devices', exact: true }).first().click()
   await page.getByLabel('Search').fill(tag)
   await expect(deviceLinks(page, tag)).toHaveCount(1)
+  await expectNoHorizontalScroll(page)
 })
 
 test('a viewer sees devices without create or edit controls', async ({ page }) => {

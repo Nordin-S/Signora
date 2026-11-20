@@ -36,7 +36,7 @@ export function DeviceDetailPage() {
   const { id = '' } = useParams()
   const query = useDevice(id)
 
-  if (query.isPending) {
+  if (!query.data && !query.isError) {
     return (
       <p role="status" className="text-muted-foreground">
         Loading device…
@@ -44,7 +44,8 @@ export function DeviceDetailPage() {
     )
   }
 
-  if (query.isError) {
+  // A failed background refetch keeps what was loaded; only a first load that fails ends here.
+  if (!query.data) {
     const notFound = query.error instanceof ApiError && query.error.status === 404
     return (
       <section aria-labelledby="page-title">
@@ -80,6 +81,8 @@ export function DeviceDetailPage() {
         </div>
         <DeviceActions device={device} />
       </div>
+
+      {query.isError && <StaleWarning onRetry={() => void query.refetch()} />}
 
       {!seen && <NotSeenYet device={device} />}
 
@@ -136,11 +139,23 @@ function NotSeenYet({ device }: { device: DeviceDetail }) {
     <div role="note" className="mt-6 rounded-lg border border-dashed p-4">
       <p className="font-medium">Not seen yet</p>
       <p className="mt-1 text-sm text-muted-foreground">
-        {device.status === 'pending'
-          ? 'This device is not paired with a screen yet. '
+        {device.activatedAt === null
+          ? 'This device has not been paired with a screen yet. '
           : 'This device has not checked in since it was paired. '}
         Player, health and inventory appear after its first check-in.
       </p>
+    </div>
+  )
+}
+
+/** Shown over cached data when refreshing it failed. */
+export function StaleWarning({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div role="alert" className="my-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 p-3 text-sm dark:border-amber-800">
+      <p>Could not refresh. This may be out of date.</p>
+      <Button variant="outline" className="min-h-11 px-4" onClick={onRetry}>
+        Try again
+      </Button>
     </div>
   )
 }
