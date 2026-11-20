@@ -38,7 +38,7 @@ internal sealed class HttpAuditActorSource(IHttpContextAccessor accessor) : IAud
     /// <c>CF-Connecting-IP</c>, trusted because only cloudflared reaches the API (api-spec.md §2).
     /// Without it (local development), the connection's address.
     /// </summary>
-    private static IPAddress? ClientIp(HttpContext context) =>
+    internal static IPAddress? ClientIp(HttpContext context) =>
         IPAddress.TryParse(context.Request.Headers["CF-Connecting-IP"].ToString(), out var ip)
             ? ip
             : context.Connection.RemoteIpAddress;

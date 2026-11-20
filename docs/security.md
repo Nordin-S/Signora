@@ -99,7 +99,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | TOK-4 | I | Probing pairing state or key existence without the key | `409`/`410`/`403` only after the signature verifies; `401 unknown_key` reveals only that a fingerprint is unknown. `/pairing` answers `409 device_has_credential` for a bound key, which needs the public key: the API never returns public keys, so only the device and the database hold them | Covered |
 | TOK-5 | I | Token theft from logs, disk or the wire | TLS; logs redact tokens (blueprint §6); the agent keeps the token in memory only; the server stores only `sha256(token)` | **Gap G6** (memory only was unstated) |
 | TOK-6 | E | A stolen token used after revocation | Revocation deletes the device's token rows in the same transaction: the next request fails (D4) | Covered |
-| TOK-7 | D | Challenge flooding | 60/min per IP plus WAF; challenges pruned every 15 min | Covered |
+| TOK-7 | D | Challenge flooding | 900/min per IP for challenge + token together (sized by PAIR-7) plus WAF; challenges pruned every 15 min | Covered |
 | TOK-8 | R, D | A revoked key hammering `/token` floods the audit log (`device.token_denied`) | Audit at most once per credential per hour | **Gap G4** |
 
 ### 4.3 Device API after pairing (M1, M4)
