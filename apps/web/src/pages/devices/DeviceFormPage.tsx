@@ -135,8 +135,8 @@ function EditDeviceForm({
 /** The mutation's `error` drives the form's messages; the rejected promise needs no handling. */
 function ignoreShownError() {}
 
-/** The create and edit pages are for administrators; others get a plain explanation. */
-function AdminOnly({ backTo, backLabel, children }: { backTo: string; backLabel: string; children: ReactNode }) {
+/** The create, edit and claim pages are for administrators; others get a plain explanation. */
+export function AdminOnly({ backTo, backLabel, children }: { backTo: string; backLabel: string; children: ReactNode }) {
   const { data: me } = useMe()
   if (!me) {
     return (
@@ -152,14 +152,14 @@ function AdminOnly({ backTo, backLabel, children }: { backTo: string; backLabel:
         <h1 id="page-title" className="mt-4 text-2xl font-semibold tracking-tight">
           Administrators only
         </h1>
-        <p className="mt-2 text-muted-foreground">Only administrators and owners can create or change devices.</p>
+        <p className="mt-2 text-muted-foreground">Only administrators and owners can create, claim or change devices.</p>
       </section>
     )
   }
   return children
 }
 
-function BackLink({ to, label }: { to: string; label: string }) {
+export function BackLink({ to, label }: { to: string; label: string }) {
   return (
     <Link
       to={to}
@@ -325,7 +325,7 @@ function DeviceForm({
   )
 }
 
-function FormField({
+export function FormField({
   id,
   label,
   hint,

@@ -4,6 +4,7 @@ import { navItems } from '@/app/navigation'
 import { RequireSession } from '@/components/auth/RequireSession'
 import { AppShell } from '@/components/layout/AppShell'
 import { NoAccessPage, SignedOutPage } from '@/pages/AuthPages'
+import { ClaimDevicePage } from '@/pages/devices/ClaimDevicePage'
 import { DeviceDetailPage } from '@/pages/devices/DeviceDetailPage'
 import { EditDevicePage, NewDevicePage } from '@/pages/devices/DeviceFormPage'
 import { DeviceListPage } from '@/pages/devices/DeviceListPage'
@@ -30,6 +31,7 @@ export const routes: RouteObject[] = [
             ),
           { path: 'devices', element: <DeviceListPage /> },
           { path: 'devices/new', element: <NewDevicePage /> },
+          { path: 'devices/claim', element: <ClaimDevicePage /> },
           { path: 'devices/:id', element: <DeviceDetailPage /> },
           { path: 'devices/:id/edit', element: <EditDevicePage /> },
           { path: '*', element: <NotFoundPage /> },

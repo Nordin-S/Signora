@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react'
+import { Plus, QrCode } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
@@ -51,12 +51,20 @@ export function DeviceListPage() {
           <p className="mt-1 text-muted-foreground">Screens, their status and what they are playing.</p>
         </div>
         {canManage && (
-          <Button asChild className="min-h-11 px-4">
-            <Link to="/devices/new">
-              <Plus aria-hidden />
-              New device
-            </Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild className="min-h-11 px-4">
+              <Link to="/devices/claim">
+                <QrCode aria-hidden />
+                Claim device
+              </Link>
+            </Button>
+            <Button asChild variant="outline" className="min-h-11 px-4">
+              <Link to="/devices/new">
+                <Plus aria-hidden />
+                New device
+              </Link>
+            </Button>
+          </div>
         )}
       </div>
 

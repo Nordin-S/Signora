@@ -1,12 +1,22 @@
-import { ChevronLeft, Pencil } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { Ban, ChevronLeft, Pencil } from 'lucide-react'
+import { type ReactNode, useState } from 'react'
 import { Link, useParams } from 'react-router'
 
 import { ApiError, type Schemas } from '@/api/client'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { hasRole, useMe } from '@/lib/session'
 
-import { type DeviceDetail, useDevice } from './deviceApi'
+import { type DeviceDetail, useDevice, useRevokeDevice } from './deviceApi'
 import { DeviceStatusBadge } from './DeviceStatusBadge'
 import {
   fitLabels,
@@ -130,7 +140,55 @@ function DeviceActions({ device }: { device: DeviceDetail }) {
           Edit
         </Link>
       </Button>
+      {device.status !== 'revoked' && <RevokeButton device={device} />}
     </div>
+  )
+}
+
+/** Revoke after a confirmation (api-spec.md §4.2): the screen's credential stops working at once. */
+function RevokeButton({ device }: { device: DeviceDetail }) {
+  const revoke = useRevokeDevice(device.id)
+  const [open, setOpen] = useState(false)
+  return (
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) revoke.reset()
+      }}
+    >
+      <AlertDialogTrigger asChild>
+        <Button variant="destructive" className="min-h-11 px-4">
+          <Ban aria-hidden />
+          Revoke
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="wrap-anywhere">Revoke {device.name}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            The screen loses access at its next request, clears its content and shows a new pairing code. To use it
+            again, claim it into this device.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {revoke.isError && (
+          <p role="alert" className="text-sm text-destructive">
+            The device could not be revoked. Try again.
+          </p>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel className="min-h-11 px-4">Cancel</AlertDialogCancel>
+          <Button
+            variant="destructive"
+            className="min-h-11 px-4"
+            disabled={revoke.isPending}
+            onClick={() => revoke.mutateAsync().then(() => setOpen(false), () => {})}
+          >
+            {revoke.isPending ? 'Revoking…' : 'Revoke device'}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
 
