@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, RouterProvider } from 'react-router'
 
 import { routes } from '@/app/routes'
+import { captureClaimCode } from '@/lib/claimCode'
 import './index.css'
 
 // Retry network errors and 5xx once. A 4xx (401 in particular, which sends the user to
@@ -17,6 +18,8 @@ function retryOnceUnlessClientError(failureCount: number, error: unknown) {
 const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30_000, retry: retryOnceUnlessClientError } },
 })
+// Before the router reads the URL, so the pairing code never reaches it (blueprint D24).
+captureClaimCode()
 const router = createBrowserRouter(routes)
 
 createRoot(document.getElementById('root')!).render(

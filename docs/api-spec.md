@@ -45,7 +45,7 @@ The behaviour of device endpoints (when to call what, retries, state transitions
 - The redirect URIs are built from `Signora:PublicAppUrl` (infrastructure.md §7), not from the request, which arrives over plain HTTP from `cloudflared`. The API treats every request as HTTPS, which is true behind the tunnel and holds for `http://localhost` in development, because browsers count it as a secure context.
 - Cookie: `__Host-signora`, `Secure`, `HttpOnly`, `SameSite=Lax`, 12 h sliding expiry. The session holds only the user ID and organization ID. The role (and `is_platform_admin`) is re-read from `membership` on every request (cached for 60 s), so demotions apply quickly. A user who is disabled or no longer a member is signed out on their next request after the cache expires.
 - CSRF: ASP.NET Core antiforgery. `GET /api/v1/me` also sets the `XSRF-TOKEN` cookie (readable by JS, `Secure`, `SameSite=Strict`) next to the HttpOnly cookie token `__Host-signora-af`. Unsafe methods (anything but GET, HEAD, OPTIONS and TRACE) on `/api/v1` must send the `XSRF-TOKEN` value in `X-XSRF-TOKEN`. Without it they get `400 antiforgery_failed`. Tokens are bound to the user, not the role. `/me` responses are `Cache-Control: no-cache, no-store`.
-- An unauthenticated `/api/v1/*` request gets `401` (never a redirect). The SPA then navigates to `/auth/login?returnUrl=<current URL>`. Every `/api/v1` endpoint requires at least Viewer. A role below an endpoint's minimum gets `403 forbidden`.
+- An unauthenticated `/api/v1/*` request gets `401` (never a redirect). The SPA then navigates to `/auth/login?returnUrl=<current path and query>`. It never includes the fragment, which can carry a pairing code (D24). Every `/api/v1` endpoint requires at least Viewer. A role below an endpoint's minimum gets `403 forbidden`.
 
 ### 3.1 Roles
 
@@ -124,7 +124,7 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 // 409 device_has_credential  (deviceId already has an active credential)
 ```
 
-**Claim page (SPA route `/devices/claim`)**: reads `#code=` from the URL fragment, pre-fills the form, and removes the fragment with `history.replaceState`. If the user is not logged in, the SPA stores the code in `sessionStorage` before redirecting to `/auth/login?returnUrl=/devices/claim` and restores it afterwards. The code never travels in a query string, so it never reaches server, proxy or Cloudflare logs.
+**Claim page (SPA route `/devices/claim`)**: reads `#code=` from the URL fragment, pre-fills the form, and removes the fragment with `history.replaceState`. If the user is not logged in, the SPA stores the code in `sessionStorage` before redirecting to `/auth/login?returnUrl=/devices/claim` and restores it afterwards. The stored code is removed once the page has read it, after 15 minutes, or when the SPA shows any other route. The code never travels in a query string, so it never reaches server, proxy or Cloudflare logs.
 
 With `deviceId`, the device keeps its own settings and the create fields are ignored. Claiming creates the `device_credential` (status `active`) from the pairing's public key, sets `device.activated_at` (first time) and clears `revoked_at`. It also deletes the other open pairings for the same fingerprint. A pairing whose key belongs to a revoked credential is never claimed (security.md PAIR-8). Claim attempts are rate-limited per user (§7).
 

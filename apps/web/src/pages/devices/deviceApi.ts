@@ -117,6 +117,61 @@ export function useUpdateDevice(id: string) {
   })
 }
 
+/** Devices a screen can be claimed into: pending ones, and revoked ones to re-pair (api-spec.md §4.2). */
+export function useClaimableDevices() {
+  return useQuery({
+    queryKey: [...listKey, 'claimable'],
+    queryFn: async () => {
+      const { data, response } = await api.GET('/api/v1/devices', {
+        params: { query: { status: ['pending', 'revoked'], limit: 200 } },
+      })
+      if (!data) throw new ApiError(response.status)
+      // With a nextCursor, more exist than are listed; the page says so.
+      return data
+    },
+  })
+}
+
+/** What a claim sends besides the code: an existing device, or the settings of a new one. */
+export type ClaimTarget = { deviceId: string } | { name: string; location: string | null; rotation: number }
+
+/**
+ * `POST /api/v1/devices/claim` (Admin+, api-spec.md §4.2). The code goes as typed: the API ignores
+ * case, dashes and spaces. Every unusable code is one `404` (security.md PAIR-1).
+ */
+export function useClaimDevice() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ code, target }: { code: string; target: ClaimTarget }) => {
+      const body =
+        'deviceId' in target
+          ? { code, deviceId: target.deviceId, name: null, location: null, rotation: null }
+          : { code, deviceId: null, ...target }
+      const { data, error, response } = await api.POST('/api/v1/devices/claim', {
+        body: { ...body, resolutionOverride: null, defaultFit: null },
+      })
+      if (!data) throw new DeviceWriteError(response.status, fieldErrors(error))
+      return data
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['devices'] }),
+  })
+}
+
+/** `POST /api/v1/devices/{id}/revoke` (Admin+). Revoking a revoked device is a no-op `200`. */
+export function useRevokeDevice(id: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async () => {
+      const { data, response } = await api.POST('/api/v1/devices/{id}/revoke', { params: { path: { id } } })
+      if (!data) throw new ApiError(response.status)
+      return data
+    },
+    // Refetched rather than set from the response: the detail's ETag (for an edit's If-Match)
+    // comes only with a GET. The mutation settles once the refetch has.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['devices'] }),
+  })
+}
+
 function fieldErrors(error: unknown): Record<string, string[]> {
   if (error && typeof error === 'object' && 'errors' in error && error.errors && typeof error.errors === 'object') {
     return error.errors as Record<string, string[]>

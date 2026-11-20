@@ -6,15 +6,14 @@ import { browser } from '@/lib/session'
 import { owner, renderApp, stubMe } from '@/test/render'
 
 describe('RequireSession', () => {
-  it('sends a signed-out visitor to the login, returning to the same URL', async () => {
+  it('sends a signed-out visitor to the login, returning to the same path and query but never the fragment', async () => {
     stubMe(null, 401)
     const navigate = vi.spyOn(browser, 'navigate').mockImplementation(() => {})
 
-    renderApp('/devices?status=offline#list')
+    // The fragment can carry a pairing code (D24); returnUrl is a query string, which gets logged.
+    renderApp('/devices?status=offline#code=7KQ3M9XD')
 
-    await vi.waitFor(() =>
-      expect(navigate).toHaveBeenCalledWith('/auth/login?returnUrl=%2Fdevices%3Fstatus%3Doffline%23list'),
-    )
+    await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/auth/login?returnUrl=%2Fdevices%3Fstatus%3Doffline'))
     expect(screen.getByRole('status')).toHaveTextContent('Redirecting to sign-in…')
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument()
   })
