@@ -364,10 +364,13 @@ signora_renderer/
 ├── playlist.py     manifest → mpv playlist entries with per-file options
 ├── screens.py      Pillow-rendered pairing / idle / message screens
 ├── agent_link.py   Unix-socket client to the agent, outbound event queue (≤ 10,000, in memory)
-└── health.py       stall detection, watchdog decisions
+├── health.py       stall detection, watchdog decisions
+└── profiles/       mpv profile per board (§7.2), shipped as package data
 ```
 
 Dependencies: `pydantic` (shared manifest model from `signora_common`), `Pillow`, and `segno` (pure-Python QR encoder) for the pairing screen.
+
+Command line: `signora-renderer [--windowed] [--data-dir /var/lib/signora] [--run-dir /run/signora]`. `--data-dir` holds `screens/` (and, from M4, the deployments it reads); `--run-dir` holds `agent.sock` and `mpv.sock`. `--windowed` is for development on a workstation: mpv opens a desktop window instead of driving `HDMI-A-1` (infrastructure.md §11). Unix socket paths are limited to 107 bytes, so keep a dev `--run-dir` short.
 
 ### 7.2 mpv invocation
 
@@ -381,7 +384,7 @@ mpv --idle=yes --no-terminal --really-quiet --input-ipc-server=/run/signora/mpv.
     --config=no --load-scripts=no --ytdl=no
 ```
 
-The video output and decoder options live in a per-board profile file, `profiles/<board>.conf`, inside the release, so they can change without code changes. The Pi 4 profile comes from the hardware spike (#13, mpv 0.40.0 on Raspberry Pi OS trixie): zero-copy H.264 decode, with the decoded frame scanned out on the **primary** plane and mpv's drawing surface on the overlay plane above it:
+The video output and decoder options live in a per-board profile file, `signora_renderer/profiles/<board>.conf` (one option per line, `#` comment lines), shipped in the release as package data, so they can change without code changes. The board comes from `/proc/device-tree/model` (`Raspberry Pi 4…` → `pi4`, `Raspberry Pi 5…` → `pi5`); a board without a profile is a startup error. `--windowed` leaves out the profile, `--drm-connector` and `--fullscreen`, so mpv picks the desktop's video output. The Pi 4 profile comes from the hardware spike (#13, mpv 0.40.0 on Raspberry Pi OS trixie): zero-copy H.264 decode, with the decoded frame scanned out on the **primary** plane and mpv's drawing surface on the overlay plane above it:
 
 ```
 --vo=gpu --gpu-context=drm --hwdec=v4l2m2m --gpu-hwdec-interop=drmprime-overlay
@@ -417,13 +420,13 @@ mpv accepts any per-file option string in `loadfile` and reports a bad option on
 
 ### 7.4 Screens
 
-Pillow renders PNGs at the output size, laid out in logical orientation (portrait when rotation is 90 or 270) and then rotated by `display.rotation` (D26), into `screens/`. They play as images with `image-display-duration=inf`. Each PNG is re-rendered only when its content changes.
+Pillow renders PNGs at 1920×1080, the mode the image forces (§2.5; mpv scales them to any other mode), laid out in logical orientation (portrait when rotation is 90 or 270) and then turned **clockwise** by the rotation (D26), into `screens/` (`pairing.png`, `idle.png`, `black.png`, written with `atomic_write`). Clockwise is the convention for `device.rotation` everywhere, as in mpv's `video-rotate` and ffmpeg's `transpose=clock`: at 90 the logical top edge is drawn along the panel's right edge, for a screen mounted turned 90° counter-clockwise. The idle screen takes `show_idle.rotation`. The pairing screen is always landscape, because a device has no rotation before it is claimed. Screens play as images (`loadfile … replace`) with `image-display-duration=inf`. Each PNG is re-rendered only when its content changes (for the pairing screen: a new message, or the countdown's minute), and reloaded only when another screen was shown. Text uses DejaVu Sans and DejaVu Sans Mono Bold (`fonts-dejavu-core`); without them (a workstation) Pillow's built-in font stands in.
 
 | Screen | Content |
 | --- | --- |
-| Pairing | Signora wordmark; the code in ~20 % screen-height monospace; a QR code of `claimUrl` (D24), at least 35 % of the short screen edge, error correction level M, quiet zone 4 modules, black on white, so it scans from about 2 m; "Scan with your phone, or go to *app.example.com* → Devices → Add device and enter this code"; expiry countdown (updated each minute); network line ("Ethernet 10.0.0.12" / "Wi-Fi *ssid*" / "No network: connect a cable"), hostname, player version |
-| Idle | Device name, "Waiting for content", small network and version footer |
-| Black | Used briefly for wipe and on the first start with nothing valid |
+| Pairing | Signora wordmark; the code in ~20 % screen-height monospace; a QR code of `claimUrl` (D24), at least 35 % of the short screen edge, error correction level M, quiet zone 4 modules, black on white, so it scans from about 2 m; "Scan with your phone, or go to *app.example.com* → Devices → Add device and enter this code"; expiry countdown ("Code expires in 14 minutes", rounded up and updated each minute; at 0 "Code expired. Getting a new one…" until the agent sends the next code); network line ("Ethernet 10.0.0.12" / "Wi-Fi *ssid*" / "No network: connect a cable"), hostname, player version |
+| Idle | Device name, the name it was claimed as (security.md PAIR-3), wrapped and shrunk to fit; "Waiting for content"; small footer: hostname and player version, plus the network line once `show_idle` carries it (#46) |
+| Black | A black PNG, so mpv's video output stays up and never uncovers the console. Used briefly for wipe and on the first start with nothing valid |
 | Fallback | The organization fallback image (from cache), else black |
 
 The screens never show a terminal, a stack trace or a dialog.
@@ -433,7 +436,7 @@ The screens never show a terminal, a stack trace or a dialog.
 1. Start mpv and connect IPC (retry for 3 s).
 2. If `active` is valid (§8.2 of protocol), play it. Else if `previous` is valid, play it. Else show black until the agent says otherwise.
 3. Connect to the agent socket in the background. Agent absence never blocks playback.
-4. Health loop every 1 s: an IPC round-trip (`get_property playback-time` or `playlist-pos`). It sends `WATCHDOG=1` only if IPC answered within 1 s **and** either an image is on screen or video playback time advanced within the last 10 s. If mpv exits, the controller respawns it immediately (in under 1 s) and resumes at item 0. If the controller itself wedges, systemd kills it after 5 s and restarts it 1 s later, well inside the 10 s recovery target.
+4. Health loop every 1 s: an IPC round-trip (`get_property` of `path`, `vo-configured` and the display mode). It sends `WATCHDOG=1` only if IPC answered within 1 s **and** either an image is on screen (for a screen: `path` is the PNG the controller loaded and `vo-configured` is true) or video playback time advanced within the last 10 s. The `status` display comes from mpv's `display-width`, `display-height` and `display-fps`; until the video output reports them, `connected` is false. If mpv exits, the controller respawns it immediately (in under 1 s) and resumes at item 0. If the controller itself wedges, systemd kills it after 5 s and restarts it 1 s later, well inside the 10 s recovery target.
 
 ## 8. Agent ↔ renderer IPC
 
@@ -474,8 +477,8 @@ signora-player-<version>-linux-aarch64.tar.zst
 ├── bin/signora-agent            #!/bin/sh exec "$(dirname "$0")/../python/bin/python3" -I -m signora_agent "$@"
 ├── bin/signora-renderer
 ├── python/                      python-build-standalone CPython 3.13 (aarch64, install_only)
-├── site-packages/               locked deps + signora_agent, signora_renderer, signora_common
-└── profiles/{pi4,pi5}.conf      mpv profile per board
+└── site-packages/               locked deps + signora_agent, signora_renderer, signora_common
+                                 (mpv profiles in signora_renderer/profiles/{pi4,pi5}.conf)
 ```
 
 - Build: CI on arm64. `uv` installs a python-build-standalone interpreter and `uv pip install --target site-packages` from `uv.lock`. The result is packed with `tar --zstd` and hashed.

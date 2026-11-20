@@ -1,0 +1,205 @@
+import asyncio
+import os
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+
+from signora_common.ipc import (
+    Activate,
+    Hello,
+    PairingNetwork,
+    ShowBlack,
+    ShowIdle,
+    ShowPairing,
+    Status,
+    encode,
+)
+from signora_renderer.agent_link import AgentLink
+from signora_renderer.main import Controller
+from signora_renderer.mpv import Mpv
+
+T0 = datetime(2026, 11, 20, 10, 0, 0, tzinfo=UTC)
+PAIRING = ShowPairing(
+    display_code="7KQ3-M9XD",
+    claim_url="https://app.example.com/devices/claim#code=7KQ3M9XD",
+    expires_at=T0 + timedelta(minutes=15),
+    network=PairingNetwork(kind="ethernet", address="10.0.0.12", ssid=None),
+    dashboard_hint="app.example.com",
+)
+IDLE = ShowIdle(device_name="Lobby TV", rotation=90)
+
+
+class Run:
+    """A controller on the fake mpv, connected to a fake agent, with a settable clock."""
+
+    def __init__(self, run_dir: Path, controller: Controller, agent: Any, notes: list[str]):
+        self.run_dir = run_dir
+        self.screens = run_dir / "screens"
+        self.mpv_socket = run_dir / "mpv.sock"
+        self.controller = controller
+        self.agent = agent
+        self.notes = notes
+        self.now = T0
+
+    def statuses(self) -> list[Status]:
+        return [m for m in self.agent.received if isinstance(m, Status)]
+
+    def mpv(self) -> Mpv:
+        mpv = self.controller._mpv
+        assert mpv is not None
+        return mpv
+
+
+def run_controller(
+    run_dir: Path,
+    fake_mpv_args: Callable[[Path], list[str]],
+    fake_agent: Any,
+    body: Callable[[Run], Awaitable[None]],
+) -> None:
+    async def scenario() -> None:
+        socket = run_dir / "mpv.sock"
+        notes: list[str] = []
+        clock: list[Run] = []
+        controller = Controller(
+            screens_dir=run_dir / "screens",
+            start_mpv=lambda: Mpv.start(fake_mpv_args(socket), socket),
+            link=AgentLink(run_dir / "agent.sock"),
+            notify=notes.append,
+            hostname="signora-3fa9c1",
+            version="1.0.0",
+            now=lambda: clock[0].now,
+        )
+        async with fake_agent(run_dir / "agent.sock") as agent:
+            run = Run(run_dir, controller, agent, notes)
+            clock.append(run)
+            task = asyncio.create_task(controller.run())
+            try:
+                await body(run)
+            finally:
+                mpv = controller._mpv
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                assert mpv is not None and mpv.process.returncode is not None  # mpv stopped
+
+    asyncio.run(scenario())
+
+
+def loads(mpv_commands: Callable[[Path], list[list[object]]], run: Run, name: str) -> int:
+    path = str(run.screens / f"{name}.png")
+    return sum(1 for c in mpv_commands(run.mpv_socket) if c == ["loadfile", path, "replace"])
+
+
+def test_starts_on_black_and_reports_to_systemd_and_the_agent(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: "WATCHDOG=1" in run.notes)
+        assert run.notes[0] == "READY=1"
+        assert loads(mpv_commands, run, "black") == 1
+        await eventually(lambda: any(s.display.connected for s in run.statuses()))
+        hello = run.agent.received[0]
+        assert hello == Hello(renderer_version="1.0.0", mpv_version="0.40.0", pid=os.getpid())
+        assert {s.state for s in run.statuses()} == {"black"}
+        assert run.statuses()[-1].display.width == 1920
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_pairing_screen_is_rendered_once_and_updated_each_minute(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.agent.connections == 1 and run.agent.received)
+        run.agent.send(encode(PAIRING))
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 1)
+        await eventually(lambda: run.statuses()[-1].state == "pairing")
+        first = (run.screens / "pairing.png").read_bytes()
+
+        # The same request, and ticks within the same minute, change nothing on screen.
+        run.agent.send(encode(PAIRING))
+        run.now = T0 + timedelta(seconds=30)
+        await asyncio.sleep(1.3)
+        assert loads(mpv_commands, run, "pairing") == 1
+
+        # The countdown moves to the next minute: rendered again and reloaded.
+        run.now = T0 + timedelta(minutes=1, seconds=1)
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 2)
+        assert (run.screens / "pairing.png").read_bytes() != first
+
+        # A new code replaces the screen at once.
+        renewed = PAIRING.model_copy(update={"display_code": "8ABC-DEFG"})
+        run.agent.send(encode(renewed))
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 3)
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_idle_screen_is_drawn_rotated(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.agent.received)
+        run.agent.send(encode(IDLE))
+        await eventually(lambda: loads(mpv_commands, run, "idle") == 1)
+        assert Image.open(run.screens / "idle.png").size == (1920, 1080)
+        await eventually(lambda: run.statuses()[-1].state == "idle")
+
+        # Back to black (wipe), then idle again: the PNG is reused, only reloaded.
+        run.agent.send(encode(ShowBlack()))
+        await eventually(lambda: loads(mpv_commands, run, "black") == 2)
+        written = (run.screens / "idle.png").stat().st_mtime_ns
+        run.agent.send(encode(IDLE))
+        await eventually(lambda: loads(mpv_commands, run, "idle") == 2)
+        assert (run.screens / "idle.png").stat().st_mtime_ns == written
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_respawns_mpv_at_once_and_restores_the_screen(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.agent.received)
+        run.agent.send(encode(IDLE))
+        await eventually(lambda: loads(mpv_commands, run, "idle") == 1)
+        first = run.mpv()
+
+        first.process.kill()
+        loop = asyncio.get_running_loop()
+        killed = loop.time()
+        await eventually(lambda: loads(mpv_commands, run, "idle") == 2, timeout=1.0)
+        assert loop.time() - killed < 1.0
+        assert run.mpv() is not first
+        watchdogs = run.notes.count("WATCHDOG=1")
+        await eventually(lambda: run.notes.count("WATCHDOG=1") > watchdogs)
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_no_watchdog_while_the_screen_is_not_up(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: "WATCHDOG=1" in run.notes)
+        # Something else replaced the screen in mpv: health no longer holds.
+        await run.mpv().command("loadfile", "/elsewhere.png", "replace")
+        run.notes.clear()
+        await asyncio.sleep(1.3)
+        assert "WATCHDOG=1" not in run.notes
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_activate_is_ignored_before_playlists(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.agent.received)
+        run.agent.send(encode(Activate(manifest_hash="sha256:" + "ab" * 32)))
+        run.agent.send(encode(IDLE))
+        await eventually(lambda: loads(mpv_commands, run, "idle") == 1)
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)

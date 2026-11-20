@@ -1,0 +1,218 @@
+import io
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from itertools import combinations
+from pathlib import Path
+
+import pytest
+import segno
+from PIL import Image
+
+from signora_common.ipc import PairingNetwork, ShowPairing
+from signora_renderer import screens
+
+T0 = datetime(2026, 11, 20, 10, 0, 0, tzinfo=UTC)
+PAIRING = ShowPairing(
+    display_code="7KQ3-M9XD",
+    claim_url="https://app.example.com/devices/claim#code=7KQ3M9XD",
+    expires_at=T0 + timedelta(minutes=15),
+    network=PairingNetwork(kind="ethernet", address="10.0.0.12", ssid=None),
+    dashboard_hint="app.example.com",
+)
+LONG_HOST = ".".join(["a" * 63] * 4)[:253]
+
+
+@pytest.fixture(params=["dejavu", "builtin"])
+def fonts(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Layout must hold with the image's DejaVu fonts (when installed) and Pillow's fallback."""
+    if request.param == "builtin":
+        monkeypatch.setattr(screens, "FONT_DIR", Path("/nonexistent"))
+    elif not (screens.FONT_DIR / screens.SANS).exists():
+        pytest.skip("DejaVu fonts not installed")
+    screens._font.cache_clear()
+    yield
+    screens._font.cache_clear()
+
+
+def assert_laid_out(rendered: screens.Rendered) -> None:
+    width, height = rendered.logical_size
+    for name, (left, top, right, bottom) in rendered.boxes.items():
+        assert 0 <= left < right <= width and 0 <= top < bottom <= height, name
+    for (a, box_a), (b, box_b) in combinations(rendered.boxes.items(), 2):
+        overlap = box_a[0] < box_b[2] and box_b[0] < box_a[2] and box_a[1] < box_b[3]
+        assert not (overlap and box_b[1] < box_a[3]), f"{a} overlaps {b}"
+
+
+def has_ink(image: Image.Image, box: tuple[int, int, int, int]) -> bool:
+    """Whether anything but the background is drawn inside `box`."""
+    region = image.crop(box).convert("RGB")
+    return any(colour != screens.BACKGROUND for _, colour in region.getcolors(1 << 20) or [])
+
+
+@pytest.mark.usefixtures("fonts")
+def test_pairing_screen_lays_out_every_element_without_overlap() -> None:
+    rendered = screens.render_pairing(PAIRING, 15, "signora-3fa9c1", "1.0.0")
+
+    assert rendered.image.size == (1920, 1080)
+    assert set(rendered.boxes) == {
+        "wordmark",
+        "label",
+        "code",
+        "instructions",
+        "countdown",
+        "qr",
+        "footer",
+    }
+    assert_laid_out(rendered)
+
+
+@pytest.mark.usefixtures("fonts")
+def test_pairing_code_is_about_a_fifth_of_the_screen_height() -> None:
+    rendered = screens.render_pairing(PAIRING, 15, "signora-3fa9c1", "1.0.0")
+
+    _left, top, right, bottom = rendered.boxes["code"]
+    assert bottom - top >= 0.12 * 1080  # cap height of a ~20 % font
+    assert right <= rendered.boxes["qr"][0]
+
+
+def test_qr_code_encodes_the_claim_url_scannably() -> None:
+    rendered = screens.render_pairing(PAIRING, 15, "signora-3fa9c1", "1.0.0")
+    left, top, right, bottom = rendered.boxes["qr"]
+    tile = rendered.image.crop((left, top, right, bottom)).convert("L")
+
+    expected = segno.make(PAIRING.claim_url, error="m", boost_error=False, micro=False)
+    matrix = list(expected.matrix_iter(border=4))
+    modules = len(matrix)
+    side = right - left
+    assert side == bottom - top
+    assert side % modules == 0  # whole pixels per module
+    assert side >= 0.35 * 1080  # at least 35 % of the short edge (§7.4)
+    assert expected.error == "M"
+    scale = side // modules
+    for y, row in enumerate(matrix):
+        for x, dark in enumerate(row):
+            pixel = tile.getpixel((x * scale + scale // 2, y * scale + scale // 2))
+            assert pixel == (0 if dark else 255), (x, y)
+    # The quiet zone (first 4 modules) is white.
+    assert not any(any(row) for row in matrix[:4])
+
+
+def test_qr_code_stays_at_least_35_percent_for_a_long_url() -> None:
+    long = PAIRING.model_copy(
+        update={"claim_url": "https://app.example.com/devices/claim#code=" + "X" * 600}
+    )
+
+    rendered = screens.render_pairing(long, 15, "signora-3fa9c1", "1.0.0")
+
+    left, _top, right, _ = rendered.boxes["qr"]
+    assert right - left >= 0.35 * 1080
+    assert_laid_out(rendered)
+
+
+@pytest.mark.usefixtures("fonts")
+def test_long_dashboard_hint_wraps_inside_the_text_column() -> None:
+    long = PAIRING.model_copy(update={"dashboard_hint": LONG_HOST})
+
+    rendered = screens.render_pairing(long, 15, "signora-3fa9c1", "1.0.0")
+
+    assert rendered.boxes["instructions"][2] <= rendered.boxes["qr"][0]
+    assert_laid_out(rendered)
+
+
+@pytest.mark.usefixtures("fonts")
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_idle_screen_is_laid_out_for_each_rotation(rotation: int) -> None:
+    rendered = screens.render_idle("Lobby TV", "signora-3fa9c1", "1.0.0", rotation)
+
+    assert rendered.image.size == (1920, 1080)
+    portrait = rotation in (90, 270)
+    assert rendered.logical_size == ((1080, 1920) if portrait else (1920, 1080))
+    assert set(rendered.boxes) == {"wordmark", "name", "waiting", "footer"}
+    assert_laid_out(rendered)
+
+
+@pytest.mark.parametrize(
+    ("rotation", "undo"),
+    [
+        (90, Image.Transpose.ROTATE_90),
+        (180, Image.Transpose.ROTATE_180),
+        (270, Image.Transpose.ROTATE_270),
+    ],
+)
+def test_idle_screen_is_turned_clockwise(rotation: int, undo: Image.Transpose) -> None:
+    rendered = screens.render_idle("Lobby TV", "signora-3fa9c1", "1.0.0", rotation)
+
+    # Turning the output counter-clockwise by the rotation gives back the logical layout.
+    upright = rendered.image.transpose(undo)
+    assert upright.size == rendered.logical_size
+    assert has_ink(upright, rendered.boxes["wordmark"])
+    width, height = rendered.logical_size
+    left, top, right, bottom = rendered.boxes["wordmark"]
+    mirrored = (width - right, height - bottom, width - left, height - top)
+    assert not has_ink(upright, mirrored)
+
+
+@pytest.mark.usefixtures("fonts")
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_longest_device_name_fits(rotation: int) -> None:
+    rendered = screens.render_idle("W" * 100, "signora-3fa9c1", "1.0.0", rotation)
+
+    assert_laid_out(rendered)
+
+
+def test_black_screen() -> None:
+    rendered = screens.render_black()
+
+    assert rendered.image.size == (1920, 1080)
+    assert rendered.image.getcolors() == [(1920 * 1080, (0, 0, 0))]
+
+
+def test_png_round_trips() -> None:
+    png = screens.render_idle("Lobby TV", "signora-3fa9c1", "1.0.0", 90).png()
+
+    assert Image.open(io.BytesIO(png)).size == (1920, 1080)
+
+
+@pytest.mark.parametrize(
+    ("left", "minutes"),
+    [
+        (timedelta(minutes=15), 15),
+        (timedelta(minutes=14, seconds=1), 15),
+        (timedelta(minutes=14), 14),
+        (timedelta(seconds=1), 1),
+        (timedelta(0), 0),
+        (timedelta(minutes=-3), 0),
+    ],
+)
+def test_minutes_left_round_up(left: timedelta, minutes: int) -> None:
+    assert screens.minutes_left(T0 + left, T0) == minutes
+
+
+def test_countdown_text() -> None:
+    assert screens.countdown(15) == "Code expires in 15 minutes"
+    assert screens.countdown(1) == "Code expires in 1 minute"
+    assert screens.countdown(0) == "Code expired. Getting a new one…"
+
+
+@pytest.mark.parametrize(
+    ("network", "line"),
+    [
+        (PairingNetwork(kind="ethernet", address="10.0.0.12", ssid=None), "Ethernet 10.0.0.12"),
+        (PairingNetwork(kind="ethernet", address=None, ssid=None), "Ethernet, no address"),
+        (PairingNetwork(kind="wifi", address="10.0.0.7", ssid="Office"), "Wi-Fi Office"),
+        (PairingNetwork(kind="wifi", address=None, ssid=None), "Wi-Fi"),
+        (PairingNetwork(kind="none", address=None, ssid=None), "No network: connect a cable"),
+    ],
+)
+def test_network_line(network: PairingNetwork, line: str) -> None:
+    assert screens.network_line(network) == line
+
+
+def test_wrap_breaks_a_word_wider_than_the_line() -> None:
+    font = screens._font(screens.SANS, 40)
+
+    lines = screens.wrap("go to " + LONG_HOST, font, 600)
+
+    assert len(lines) > 2
+    assert all(font.getlength(line) <= 600 for line in lines)
+    assert "".join(lines).replace(" ", "") == ("goto" + LONG_HOST)

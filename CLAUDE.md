@@ -101,6 +101,7 @@ uv run ruff check         # lint; `uv run ruff check --fix` to fix
 uv run ruff format --check   # formatting; `uv run ruff format` to fix
 uv run pytest             # tests under player/tests
 uv add --package signora-agent <pkg>   # add a dependency to one member, then commit uv.lock
+uv run signora-renderer --windowed --data-dir ./.player-data --run-dir ./.player-data/run   # renderer in a desktop window (needs mpv); Ctrl+C stops it and its mpv
 ```
 
 `player/` is a uv workspace: `common/` (`signora_common`), `agent/` (`signora_agent`) and `renderer/` (`signora_renderer`) each have a `pyproject.toml` with the dependencies player-spec.md §6.1 and §7.1 list, and share one `uv.lock`. `.python-version` and `requires-python = "==3.13.*"` pin the interpreter. Whole files the agent writes go through `signora_common.fs.atomic_write()` (player-spec.md §4); resumable downloads (`cache/tmp/*.part`, verified, then renamed), SQLite (WAL) and symlink switches (`symlink(tmp) → rename`) are handled separately. Agent ↔ renderer messages go through `signora_common.ipc`. `player/spike/` is the hardware spike, kept as it ran and excluded from ruff. The CI `Player` job runs the four commands above with the same uv version.
