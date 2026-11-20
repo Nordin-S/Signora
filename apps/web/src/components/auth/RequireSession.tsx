@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router'
 
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { clearClaimCode, isClaimPath } from '@/lib/claimCode'
 import { browser, loginUrl, useMe } from '@/lib/session'
 
 /**
@@ -14,9 +15,16 @@ export function RequireSession() {
   const location = useLocation()
   const signedOut = error instanceof ApiError && error.status === 401
 
+  // Never the fragment: it can carry a pairing code (blueprint D24), and returnUrl is a query
+  // string that reaches the API's and Cloudflare's logs (security.md PAIR-10).
   useEffect(() => {
-    if (signedOut) browser.navigate(loginUrl(location.pathname + location.search + location.hash))
-  }, [signedOut, location.pathname, location.search, location.hash])
+    if (signedOut) browser.navigate(loginUrl(location.pathname + location.search))
+  }, [signedOut, location.pathname, location.search])
+
+  // A code captured from a QR link is for the claim page only; leaving for elsewhere drops it.
+  useEffect(() => {
+    if (!isClaimPath(location.pathname)) clearClaimCode()
+  }, [location.pathname])
 
   if (data) return <Outlet />
 

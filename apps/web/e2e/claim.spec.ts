@@ -47,7 +47,8 @@ test('a signed-out administrator claims a screen from its QR link (D24, PAIR-10)
   await signInAtIdp(page)
 
   await expect(page.getByRole('heading', { level: 1, name: 'Claim device' })).toBeVisible()
-  await expect(page.getByLabel('Pairing code')).toHaveValue(pairing.code)
+  // Shown as the screen shows it, XXXX-XXXX.
+  await expect(page.getByLabel('Pairing code')).toHaveValue(pairing.displayCode)
   // The fragment is gone from the address bar, and the code from storage, once the form has it.
   expect(new URL(page.url()).hash).toBe('')
   expect(await page.evaluate(() => sessionStorage.getItem('signora.claimCode'))).toBeNull()
@@ -61,6 +62,20 @@ test('a signed-out administrator claims a screen from its QR link (D24, PAIR-10)
   await expect(page.getByRole('region', { name: 'Status' }).getByText('Not paired yet')).toHaveCount(0)
   await expectNoHorizontalScroll(page)
   // Not in any URL: not the login redirect, its returnUrl, the IdP or an API call.
+  expect(requested.filter((url) => url.toUpperCase().includes(pairing.code))).toEqual([])
+})
+
+test('a QR link with a trailing slash keeps the code out of every URL too (PAIR-10)', async ({ page, request }) => {
+  const pairing = await openPairing(request)
+  const requested = recordRequests(page)
+
+  await page.goto(`${appUrl}/devices/claim/#code=${pairing.code}`)
+  await signInAtIdp(page)
+
+  await expect(page.getByRole('heading', { level: 1, name: 'Claim device' })).toBeVisible()
+  await expect(page.getByLabel('Pairing code')).toHaveValue(pairing.displayCode)
+  expect(new URL(page.url()).hash).toBe('')
+  await expectNoHorizontalScroll(page)
   expect(requested.filter((url) => url.toUpperCase().includes(pairing.code))).toEqual([])
 })
 

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { createBrowserRouter, RouterProvider } from 'react-router'
 
 import { routes } from '@/app/routes'
-import { captureClaimCode } from '@/pages/devices/claimCode'
+import { captureClaimCode } from '@/lib/claimCode'
 import './index.css'
 
 // Retry network errors and 5xx once. A 4xx (401 in particular, which sends the user to

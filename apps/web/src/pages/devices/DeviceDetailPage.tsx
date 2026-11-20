@@ -82,7 +82,7 @@ export function DeviceDetailPage() {
       <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <h1 id="page-title" className="text-2xl font-semibold tracking-tight wrap-anywhere">
+            <h1 id="page-title" tabIndex={-1} className="text-2xl font-semibold tracking-tight wrap-anywhere outline-none">
               {device.name}
             </h1>
             <DeviceStatusBadge status={device.status} />
@@ -140,55 +140,77 @@ function DeviceActions({ device }: { device: DeviceDetail }) {
           Edit
         </Link>
       </Button>
-      {device.status !== 'revoked' && <RevokeButton device={device} />}
+      <RevokeButton device={device} />
     </div>
   )
 }
 
-/** Revoke after a confirmation (api-spec.md §4.2): the screen's credential stops working at once. */
+/**
+ * Revoke after a confirmation (api-spec.md §4.2): the screen's credential stops working at once.
+ * Stays mounted after the revoke, to announce it and to put focus on the page heading, since the
+ * button that opened the dialog is gone by then.
+ */
 function RevokeButton({ device }: { device: DeviceDetail }) {
   const revoke = useRevokeDevice(device.id)
   const [open, setOpen] = useState(false)
+  const revoked = device.status === 'revoked'
   return (
-    <AlertDialog
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next) revoke.reset()
-      }}
-    >
-      <AlertDialogTrigger asChild>
-        <Button variant="destructive" className="min-h-11 px-4">
-          <Ban aria-hidden />
-          Revoke
-        </Button>
-      </AlertDialogTrigger>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle className="wrap-anywhere">Revoke {device.name}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            The screen loses access at its next request, clears its content and shows a new pairing code. To use it
-            again, claim it into this device.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {revoke.isError && (
-          <p role="alert" className="text-sm text-destructive">
-            The device could not be revoked. Try again.
-          </p>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel className="min-h-11 px-4">Cancel</AlertDialogCancel>
-          <Button
-            variant="destructive"
-            className="min-h-11 px-4"
-            disabled={revoke.isPending}
-            onClick={() => revoke.mutateAsync().then(() => setOpen(false), () => {})}
+    <>
+      <span role="status" className="sr-only">
+        {revoke.isSuccess ? `${device.name} is revoked.` : ''}
+      </span>
+      {/* Kept while open, so it closes normally after the refetch shows the device revoked. */}
+      {(!revoked || open) && (
+        <AlertDialog
+          open={open}
+          onOpenChange={(next) => {
+            setOpen(next)
+            if (!next) revoke.reset()
+          }}
+        >
+          {!revoked && (
+            <AlertDialogTrigger asChild>
+              <Button variant="destructive" className="min-h-11 px-4">
+                <Ban aria-hidden />
+                Revoke
+              </Button>
+            </AlertDialogTrigger>
+          )}
+          <AlertDialogContent
+            onCloseAutoFocus={(event) => {
+              if (!revoke.isSuccess) return
+              event.preventDefault()
+              document.getElementById('page-title')?.focus()
+            }}
           >
-            {revoke.isPending ? 'Revoking…' : 'Revoke device'}
-          </Button>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+            <AlertDialogHeader>
+              <AlertDialogTitle className="wrap-anywhere">Revoke {device.name}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                {device.activatedAt !== null
+                  ? 'The screen loses access at its next request, clears its content and shows a new pairing code. To use it again, claim it into this device.'
+                  : 'No screen was ever paired with this device. Revoking retires it; a screen can still be claimed into it later.'}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {revoke.isError && (
+              <p role="alert" className="text-sm text-destructive">
+                The device could not be revoked. Try again.
+              </p>
+            )}
+            <AlertDialogFooter>
+              <AlertDialogCancel className="min-h-11 px-4">Cancel</AlertDialogCancel>
+              <Button
+                variant="destructive"
+                className="min-h-11 px-4"
+                disabled={revoke.isPending || revoke.isSuccess}
+                onClick={() => revoke.mutateAsync().then(() => setOpen(false), () => {})}
+              >
+                {revoke.isPending ? 'Revoking…' : 'Revoke device'}
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+    </>
   )
 }
 

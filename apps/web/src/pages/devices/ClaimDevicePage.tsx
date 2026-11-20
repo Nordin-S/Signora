@@ -4,8 +4,8 @@ import { Link, useNavigate } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import { captureClaimCode, clearClaimCode, formatClaimCode, storedClaimCode } from '@/lib/claimCode'
 
-import { clearClaimCode, storedClaimCode } from './claimCode'
 import { type ClaimTarget, DeviceWriteError, useClaimableDevices, useClaimDevice } from './deviceApi'
 import { AdminOnly, BackLink, FormField } from './DeviceFormPage'
 import { formatRotation, rotations, statusLabels } from './format'
@@ -17,7 +17,11 @@ import { formatRotation, rotations, statusLabels } from './format'
  */
 export function ClaimDevicePage() {
   // Read once and removed: from here on the code lives only in the form (security.md PAIR-10).
-  const [initialCode] = useState(storedClaimCode)
+  const [initialCode] = useState(() => {
+    // Again here for a same-tab navigation to a QR link, which does not reload main.tsx.
+    captureClaimCode()
+    return formatClaimCode(storedClaimCode())
+  })
   useEffect(() => {
     clearClaimCode()
   }, [])
@@ -30,7 +34,11 @@ export function ClaimDevicePage() {
 
 type Mode = 'new' | 'existing'
 
-const formFields = ['code', 'name', 'location', 'rotation', 'deviceId'] as const
+/** The request fields each mode shows, so their API messages appear next to them. */
+const formFields: Record<Mode, string[]> = {
+  new: ['code', 'name', 'location', 'rotation'],
+  existing: ['code', 'deviceId'],
+}
 
 const fieldClass = 'h-11 text-base md:text-sm'
 const selectClass = 'w-full [&>select]:h-11 [&>select]:text-base md:[&>select]:text-sm'
@@ -48,8 +56,10 @@ function ClaimForm({ initialCode }: { initialCode: string }) {
 
   const error = claim.error
   const fieldErrors = error instanceof DeviceWriteError ? error.fieldErrors : {}
-  const shownAtField = formFields.some((field) => fieldErrors[field])
-  const devices = claimable.data ?? []
+  // An error on a field this mode hides still needs saying, in the alert below.
+  const shownAtField = formFields[mode].some((field) => fieldErrors[field])
+  const devices = claimable.data?.items ?? []
+  const incomplete = !!claimable.data?.nextCursor
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -84,16 +94,16 @@ function ClaimForm({ initialCode }: { initialCode: string }) {
           <Input
             id="claim-code"
             required
-            maxLength={32}
+            maxLength={20}
             autoComplete="off"
             autoCapitalize="characters"
             autoCorrect="off"
             spellCheck={false}
-            className={`${fieldClass} font-mono tracking-wider uppercase`}
+            className={`${fieldClass} font-mono tracking-wider`}
             value={code}
             aria-invalid={fieldErrors.code ? true : undefined}
             aria-describedby={fieldErrors.code ? 'claim-code-error' : 'claim-code-hint'}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => setCode(formatClaimCode(e.target.value))}
           />
         </FormField>
 
@@ -145,7 +155,8 @@ function ClaimForm({ initialCode }: { initialCode: string }) {
                 id="claim-rotation"
                 className={selectClass}
                 value={String(rotation)}
-                aria-describedby="claim-rotation-hint"
+                aria-invalid={fieldErrors.rotation ? true : undefined}
+                aria-describedby={fieldErrors.rotation ? 'claim-rotation-error' : 'claim-rotation-hint'}
                 onChange={(e) => setRotation(Number(e.target.value))}
               >
                 {rotations.map((r) => (
@@ -173,7 +184,11 @@ function ClaimForm({ initialCode }: { initialCode: string }) {
           <FormField
             id="claim-device"
             label="Device"
-            hint="It keeps its name and settings."
+            hint={
+              incomplete
+                ? 'It keeps its name and settings. Only the first 200 pending or revoked devices, by name, are listed.'
+                : 'It keeps its name and settings.'
+            }
             errors={fieldErrors.deviceId}
           >
             <NativeSelect
@@ -181,7 +196,8 @@ function ClaimForm({ initialCode }: { initialCode: string }) {
               required
               className={selectClass}
               value={deviceId}
-              aria-describedby="claim-device-hint"
+              aria-invalid={fieldErrors.deviceId ? true : undefined}
+              aria-describedby={fieldErrors.deviceId ? 'claim-device-error' : 'claim-device-hint'}
               onChange={(e) => setDeviceId(e.target.value)}
             >
               <NativeSelectOption value="">Choose a device</NativeSelectOption>
@@ -256,7 +272,7 @@ function claimErrorMessage(error: Error) {
     case 412:
       return 'The device changed while you were claiming it. Try again.'
     case 429:
-      return 'Too many claim attempts. Wait a minute and try again.'
+      return 'Too many claim attempts. Wait a while and try again.'
     default:
       return 'The device could not be claimed. Try again.'
   }

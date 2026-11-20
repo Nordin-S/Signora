@@ -126,7 +126,8 @@ export function useClaimableDevices() {
         params: { query: { status: ['pending', 'revoked'], limit: 200 } },
       })
       if (!data) throw new ApiError(response.status)
-      return data.items
+      // With a nextCursor, more exist than are listed; the page says so.
+      return data
     },
   })
 }
@@ -163,13 +164,11 @@ export function useRevokeDevice(id: string) {
     mutationFn: async () => {
       const { data, response } = await api.POST('/api/v1/devices/{id}/revoke', { params: { path: { id } } })
       if (!data) throw new ApiError(response.status)
-      return { device: data, etag: response.headers.get('ETag') }
+      return data
     },
-    onSuccess: (result) => {
-      queryClient.setQueryData(detailKey(id), result)
-      // The detail too: its ETag changed, and the revoke response may not carry the new one.
-      return queryClient.invalidateQueries({ queryKey: ['devices'] })
-    },
+    // Refetched rather than set from the response: the detail's ETag (for an edit's If-Match)
+    // comes only with a GET. The mutation settles once the refetch has.
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['devices'] }),
   })
 }
 
