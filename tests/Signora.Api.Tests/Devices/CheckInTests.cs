@@ -339,6 +339,27 @@ public sealed class CheckInTests(PostgresFixture postgres)
         Assert.Equal("1.0.0", state.PlayerVersion);
     }
 
+    [Theory]
+    [InlineData("""{"cpuPercent": null, "memoryPercent": null, "cpuTempC": null, "throttledFlags": null, "diskFreeBytes": null, "diskTotalBytes": null, "droppedPlaybackEvents": null, "display": null}""")]
+    [InlineData("""{"cpuPercent": 3.5, "cpuTempC": null, "throttledFlags": null, "display": {"connected": false, "width": null, "height": null, "refreshHz": null}}""")]
+    [InlineData("null")]
+    public async Task Health_fields_the_device_cannot_read_may_be_null(string health)
+    {
+        // Off a Pi there is no vcgencmd: no temperature, no throttled flags.
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var body = Body();
+        body["health"] = JsonDocument.Parse(health).RootElement;
+
+        using var response = await world.CheckInAsync(token, body);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db = world.Db();
+        var state = await db.DeviceStates.SingleAsync(s => s.DeviceId == device.Id, Ct);
+        Assert.Null(state.CpuTempC);
+        Assert.Null(state.ThrottledFlags);
+    }
+
     [Fact]
     public async Task The_inventory_limit_counts_UTF8_bytes_not_escaped_JSON()
     {
