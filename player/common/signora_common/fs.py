@@ -1,6 +1,7 @@
 """Power-loss-safe file writes (player-spec.md §4)."""
 
 import os
+import shutil
 from pathlib import Path
 
 
@@ -9,13 +10,15 @@ def atomic_write(path: str | os.PathLike[str], data: bytes, mode: int = 0o644) -
     bytes, never a mix: write a temporary file → fsync → rename over `path` → fsync the directory.
 
     `mode` is applied exactly, independent of the umask. The temporary file is `.<name>.tmp` next
-    to `path`, so a leftover from a power cut is overwritten by the next write instead of piling
-    up. Callers must not write the same path concurrently.
+    to `path`. Whatever a power cut left there (a partial file, or anything else under that name)
+    is removed first and the temporary is created fresh, so a leftover link never redirects the
+    write. Callers must not write the same path concurrently.
     """
     target = Path(path)
     tmp = target.with_name(f".{target.name}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    _remove(tmp)
     try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
         try:
             os.fchmod(fd, mode)
             view = memoryview(data)
@@ -26,7 +29,7 @@ def atomic_write(path: str | os.PathLike[str], data: bytes, mode: int = 0o644) -
             os.close(fd)
         os.replace(tmp, target)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        _remove(tmp)
         raise
     fsync_dir(target.parent)
 
@@ -38,3 +41,10 @@ def fsync_dir(directory: str | os.PathLike[str]) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def _remove(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)  # also removes a symlink itself, never its target
+    except IsADirectoryError:
+        shutil.rmtree(path)

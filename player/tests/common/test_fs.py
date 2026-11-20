@@ -47,15 +47,41 @@ def test_overwrites_a_leftover_temporary_from_a_power_cut(tmp_path: Path) -> Non
     assert sorted(p.name for p in tmp_path.iterdir()) == ["manifest.json"]
 
 
-def test_does_not_follow_a_symlink_at_the_temporary_path(tmp_path: Path) -> None:
+def test_replaces_a_leftover_symlink_without_touching_its_target(tmp_path: Path) -> None:
     elsewhere = tmp_path / "elsewhere"
     elsewhere.write_bytes(b"untouched")
     (tmp_path / ".target.tmp").symlink_to(elsewhere)
 
-    with pytest.raises(OSError):
-        atomic_write(tmp_path / "target", b"data")
+    atomic_write(tmp_path / "target", b"data")
 
+    assert (tmp_path / "target").read_bytes() == b"data"
+    assert not (tmp_path / "target").is_symlink()
     assert elsewhere.read_bytes() == b"untouched"
+    assert not (tmp_path / ".target.tmp").exists()
+
+
+def test_replaces_a_leftover_hard_link_without_touching_the_other_name(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_bytes(b"untouched")
+    elsewhere.chmod(0o640)
+    (tmp_path / ".target.tmp").hardlink_to(elsewhere)
+
+    atomic_write(tmp_path / "target", b"data", mode=0o600)
+
+    assert (tmp_path / "target").read_bytes() == b"data"
+    assert elsewhere.read_bytes() == b"untouched"
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o640
+    assert elsewhere.stat().st_nlink == 1
+
+
+def test_replaces_a_leftover_directory(tmp_path: Path) -> None:
+    (tmp_path / ".target.tmp").mkdir()
+    (tmp_path / ".target.tmp" / "junk").write_bytes(b"x")
+
+    atomic_write(tmp_path / "target", b"data")
+
+    assert (tmp_path / "target").read_bytes() == b"data"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["target"]
 
 
 def test_fsyncs_file_then_renames_then_fsyncs_directory(
