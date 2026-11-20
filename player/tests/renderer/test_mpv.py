@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from signora_renderer import mpv as mpv_module
 from signora_renderer.mpv import Mpv, MpvError, arguments, board, profile_options
 
 Args = Callable[[Path], list[str]]
@@ -32,6 +33,18 @@ def test_pi4_profile_is_the_spike_result() -> None:
         "--drm-draw-plane=overlay",
         "--drm-drmprime-video-plane=primary",
     ]
+
+
+def test_profile_skips_blank_and_indented_comment_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "profiles").mkdir()
+    (tmp_path / "profiles" / "test.conf").write_text(
+        "# heading\n\n  --vo=gpu  \n   # indented comment\n--hwdec=v4l2m2m\n"
+    )
+    monkeypatch.setattr(mpv_module.resources, "files", lambda _: tmp_path)
+
+    assert profile_options("test") == ["--vo=gpu", "--hwdec=v4l2m2m"]
 
 
 def test_missing_profile_is_an_error() -> None:

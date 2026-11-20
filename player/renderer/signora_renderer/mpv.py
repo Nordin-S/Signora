@@ -42,7 +42,8 @@ def profile_options(name: str) -> list[str]:
         text = path.read_text()
     except FileNotFoundError:
         raise MpvError(f"no mpv profile {name}.conf") from None
-    return [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    lines = (line.strip() for line in text.splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
 
 
 def arguments(socket: Path, profile: list[str] | None) -> list[str]:

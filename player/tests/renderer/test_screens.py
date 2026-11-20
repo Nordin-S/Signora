@@ -182,6 +182,7 @@ def test_png_round_trips() -> None:
         (timedelta(seconds=1), 1),
         (timedelta(0), 0),
         (timedelta(minutes=-3), 0),
+        (timedelta(days=180), 15),  # a clock far behind: never more than a code's lifetime
     ],
 )
 def test_minutes_left_round_up(left: timedelta, minutes: int) -> None:
@@ -216,3 +217,32 @@ def test_wrap_breaks_a_word_wider_than_the_line() -> None:
     assert len(lines) > 2
     assert all(font.getlength(line) <= 600 for line in lines)
     assert "".join(lines).replace(" ", "") == ("goto" + LONG_HOST)
+
+
+def test_a_long_word_shrinks_before_it_is_broken() -> None:
+    name = "Receptionsskarmen123"  # one word, too wide at the largest size
+
+    font, lines = screens._fit_lines(
+        name, screens.SANS_BOLD, 920, largest=119, smallest=54, max_lines=3
+    )
+
+    assert lines == [name]
+    assert font.size < 119
+
+
+def test_a_word_broken_across_lines_is_cut_short_without_inventing_spaces() -> None:
+    _, lines = screens._fit_lines(
+        "W" * 100, screens.SANS_BOLD, 920, largest=119, smallest=54, max_lines=3
+    )
+
+    assert len(lines) == 3
+    assert lines[-1].endswith("…")
+    assert not any(" " in line for line in lines)
+
+
+def test_cut_short_keeps_the_names_own_spaces() -> None:
+    _, lines = screens._fit_lines(
+        "Lobby " * 40, screens.SANS_BOLD, 920, largest=119, smallest=54, max_lines=3
+    )
+
+    assert lines[-1].startswith("Lobby Lobby") and lines[-1].endswith("…")

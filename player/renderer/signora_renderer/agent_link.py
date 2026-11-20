@@ -24,6 +24,9 @@ from signora_common.ipc import (
 log = logging.getLogger(__name__)
 
 RECONNECT_DELAY = 1.0
+# An agent that stops reading must not grow the renderer's memory: past this many unsent
+# bytes the connection is dropped and made again.
+MAX_WRITE_BUFFER = 1024 * 1024
 
 
 class LineSplitter:
@@ -63,8 +66,17 @@ class AgentLink:
 
     def send(self, message: RendererMessage) -> None:
         """Queues one message; dropped while the agent is not connected."""
-        if self._writer is not None and not self._writer.is_closing():
-            self._writer.write(encode(message))
+        writer = self._writer
+        if writer is None or writer.is_closing():
+            return
+        if writer.transport.get_write_buffer_size() > MAX_WRITE_BUFFER:
+            log.warning("the agent is not reading; dropping the connection")
+            self._writer = None
+            # abort, not close: close would wait for the unread buffer to drain. The reader then
+            # sees the end, and run() connects again.
+            writer.transport.abort()
+            return
+        writer.write(encode(message))
 
     async def run(
         self,
@@ -75,7 +87,7 @@ class AgentLink:
         while True:
             try:
                 reader, writer = await asyncio.open_unix_connection(self._socket)
-            except OSError as error:
+            except Exception as error:
                 if not reported:
                     log.info("agent not reachable yet (%s); retrying", error.strerror or error)
                     reported = True
@@ -88,8 +100,8 @@ class AgentLink:
                 for message in greeting():
                     self.send(message)
                 await self._read(reader, on_message)
-            except OSError as error:
-                log.warning("agent connection failed: %s", error)
+            except Exception as error:  # whatever happens, connect again
+                log.warning("agent connection failed: %s", type(error).__name__)
             finally:
                 self._writer = None
                 writer.close()
@@ -104,11 +116,11 @@ class AgentLink:
             dropped = lines.dropped
             for line in lines.feed(data):
                 try:
-                    message = decode_agent_message(line)
+                    on_message(decode_agent_message(line))
                 except ValueError as error:
                     log.warning("dropped an invalid message from the agent: %s", _describe(error))
-                    continue
-                on_message(message)
+                except Exception as error:  # e.g. RecursionError from deeply nested JSON
+                    log.warning("dropped a message from the agent: %s", type(error).__name__)
             if lines.dropped > dropped:
                 log.warning("dropped a message from the agent over %d bytes", MAX_LINE_BYTES)
 

@@ -48,6 +48,14 @@ log = logging.getLogger("signora_renderer")
 
 _UNKNOWN_DISPLAY = Display(connected=False, width=None, height=None, refresh_hz=None)
 
+# Respawn attempts back off up to this delay; the watchdog is withheld meanwhile, so systemd
+# restarts the whole renderer if mpv does not come back within WatchdogSec.
+RESPAWN_MAX_DELAY = 2.0
+
+
+class Fatal(Exception):
+    """The renderer cannot go on; systemd restarts it."""
+
 
 @dataclass(frozen=True)
 class _Screen:
@@ -59,6 +67,11 @@ class _Screen:
 @dataclass(frozen=True)
 class _MpvClosed:
     mpv: Mpv
+
+
+@dataclass(frozen=True)
+class _LinkEnded:
+    error: BaseException | None
 
 
 class Controller:
@@ -80,11 +93,13 @@ class Controller:
         self._hostname = hostname
         self._version = version
         self._now = now
-        self._inbox: asyncio.Queue[AgentMessage | _MpvClosed] = asyncio.Queue()
+        self._inbox: asyncio.Queue[AgentMessage | _MpvClosed | _LinkEnded] = asyncio.Queue()
         # Nothing to play yet: black until the agent asks for pairing or idle (§7.5 step 2).
         self._request: ShowPairing | ShowIdle | ShowBlack = ShowBlack()
-        self._rendered: dict[str, object] = {}
-        self._loaded: Path | None = None
+        self._rendered: dict[str, object] = {}  # screen name → key of the PNG on disk
+        self._shown: tuple[str, object] | None = None  # (name, key) mpv was last told to load
+        self._loaded: Path | None = None  # that PNG's path
+        self._stale_since: float | None = None  # when the screen on show stopped matching
         self._mpv: Mpv | None = None
         self._mpv_version = ""
         self._watcher: asyncio.Task[None] | None = None
@@ -111,6 +126,7 @@ class Controller:
             await self._spawn()
             self._notify("READY=1")
             link = asyncio.create_task(self._link.run(self.receive, self.greeting))
+            link.add_done_callback(self._link_done)
             next_tick = loop.time()
             while True:
                 if loop.time() >= next_tick:
@@ -121,17 +137,28 @@ class Controller:
                     item = await asyncio.wait_for(self._inbox.get(), next_tick - loop.time())
                 except TimeoutError:
                     continue
-                if isinstance(item, _MpvClosed):
-                    if item.mpv is self._mpv:
+                match item:
+                    case _MpvClosed(mpv) if mpv is self._mpv:
                         await self._respawn()
-                else:
-                    self._handle(item)
-                    await self._show()
+                    case _MpvClosed():
+                        pass  # an mpv already replaced
+                    case _LinkEnded(error):
+                        raise Fatal(f"the agent link stopped: {error!r}")
+                    case _:
+                        self._handle(item)
+                        await self._show()
         finally:
             if link is not None:
+                link.remove_done_callback(self._link_done)
                 link.cancel()
             if self._mpv is not None:
                 await self._mpv.stop()
+
+    def _link_done(self, task: asyncio.Task[NoReturn]) -> None:
+        # The link reconnects forever and catches every error, so ending is a bug.
+        error = None if task.cancelled() else task.exception()
+        log.critical("the agent link stopped", exc_info=error)
+        self._inbox.put_nowait(_LinkEnded(error))
 
     def _handle(self, message: AgentMessage) -> None:
         match message:
@@ -144,9 +171,13 @@ class Controller:
 
     async def _spawn(self) -> None:
         mpv = await self._start_mpv()
+        try:
+            version = await mpv.get_property("mpv-version")
+        except BaseException:
+            await mpv.stop()
+            raise
         self._mpv = mpv
-        self._loaded = None
-        version = await mpv.get_property("mpv-version")
+        self._shown = self._loaded = None
         self._mpv_version = str(version or "unknown").removeprefix("mpv ").removeprefix("v")[:100]
         self._watcher = asyncio.create_task(self._watch(mpv))
         await self._show()
@@ -156,10 +187,19 @@ class Controller:
         self._inbox.put_nowait(_MpvClosed(mpv))
 
     async def _respawn(self) -> None:
+        """Starts mpv again at once, and keeps trying with a short backoff while it fails."""
         assert self._mpv is not None
         log.warning("mpv is gone (exit status %s); starting it again", self._mpv.process.returncode)
         await self._mpv.stop()
-        await self._spawn()
+        delay = 0.1
+        while True:
+            try:
+                await self._spawn()
+                return
+            except Exception as error:
+                log.error("could not start mpv (%s); retrying in %.1f s", error, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RESPAWN_MAX_DELAY)
 
     def _screen(self) -> _Screen:
         hostname, version = self._hostname, self._version
@@ -181,8 +221,8 @@ class Controller:
                 return _Screen("black", "black", screens.render_black)
 
     async def _show(self) -> None:
-        """Renders the requested screen if its content changed, and loads it if it is not the
-        one on screen. A failure is retried on the next tick."""
+        """Renders the requested screen if its content changed, and loads it if it was
+        re-rendered or another screen is shown. A failure is retried on the next tick."""
         assert self._mpv is not None
         screen = self._screen()
         path = self._screens / f"{screen.name}.png"
@@ -191,12 +231,22 @@ class Controller:
                 self._rendered.pop(screen.name, None)
                 await asyncio.to_thread(_write_png, path, screen.render)
                 self._rendered[screen.name] = screen.key
-                self._loaded = None
-            if self._loaded != path:
+            if self._shown != (screen.name, screen.key):
                 await self._mpv.command("loadfile", str(path), "replace")
-                self._loaded = path
-        except (OSError, MpvError, TimeoutError) as error:
+                self._shown, self._loaded = (screen.name, screen.key), path
+        except (OSError, MpvError) as error:  # TimeoutError is an OSError
             log.warning("could not show the %s screen: %s", screen.name, error)
+
+    def _up_to_date(self, now: float) -> bool:
+        """Whether the screen on show is the one requested, allowing STALE_GRACE for a change
+        to land. Past that, the watchdog is withheld and systemd restarts the renderer."""
+        screen = self._screen()
+        if self._shown == (screen.name, screen.key):
+            self._stale_since = None
+            return True
+        if self._stale_since is None:
+            self._stale_since = now
+        return now - self._stale_since < health.STALE_GRACE
 
     async def _tick(self) -> None:
         assert self._mpv is not None
@@ -209,18 +259,20 @@ class Controller:
         except (MpvError, TimeoutError):
             return  # no answer: no watchdog ping, and nothing new to report
         playing, vo_configured, width, height, fps = values
-        if health.watchdog_ok(
+        now = asyncio.get_running_loop().time()
+        up_to_date = self._up_to_date(now)
+        if up_to_date and health.watchdog_ok(
             answered=True, playing=playing, vo_configured=vo_configured, loaded=self._loaded
         ):
             self._notify("WATCHDOG=1")
-        state = self._screen().name
+        # What is on screen, not what was asked for.
+        state = self._shown[0] if self._shown is not None else "black"
         status = Status(
             state=state,  # type: ignore[arg-type]  # a screen name is a state
             manifest_hash=None,
             item_id=None,
             display=health.display(width, height, fps),
         )
-        now = asyncio.get_running_loop().time()
         if status != self._status or now - self._status_sent_at >= health.STATUS_INTERVAL:
             self._status = status
             self._status_sent_at = now
@@ -258,7 +310,8 @@ def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
         asyncio.run(_run(args.windowed, args.data_dir, args.run_dir))
-    except MpvError as error:
+    except (MpvError, OSError, Fatal) as error:
+        # A missing or unstartable mpv, an unknown board, an unwritable screens/ directory.
         log.error("%s", error)
         sys.exit(1)
     except (KeyboardInterrupt, asyncio.CancelledError):

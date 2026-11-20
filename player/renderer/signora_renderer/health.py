@@ -6,6 +6,9 @@ from signora_common.ipc import Display
 
 INTERVAL = 1.0  # health loop period; mpv must answer within it
 STATUS_INTERVAL = 10.0  # `status` goes out on every change and at least this often
+# How long the screen on show may lag the one requested (a render or load failing) before the
+# watchdog is withheld, so systemd restarts the renderer.
+STALE_GRACE = 5.0
 
 
 def watchdog_ok(

@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from PIL import Image
 
 from signora_common.ipc import (
@@ -17,8 +18,9 @@ from signora_common.ipc import (
     Status,
     encode,
 )
+from signora_renderer import health
 from signora_renderer.agent_link import AgentLink
-from signora_renderer.main import Controller
+from signora_renderer.main import Controller, Fatal, main
 from signora_renderer.mpv import Mpv
 
 T0 = datetime(2026, 11, 20, 10, 0, 0, tzinfo=UTC)
@@ -58,14 +60,21 @@ def run_controller(
     fake_mpv_args: Callable[[Path], list[str]],
     fake_agent: Any,
     body: Callable[[Run], Awaitable[None]],
+    start_mpv: Callable[[Callable[[], Awaitable[Mpv]]], Callable[[], Awaitable[Mpv]]] | None = None,
 ) -> None:
+    """`start_mpv`, when given, wraps the function that starts the fake mpv."""
+
     async def scenario() -> None:
         socket = run_dir / "mpv.sock"
         notes: list[str] = []
         clock: list[Run] = []
+
+        def start() -> Awaitable[Mpv]:
+            return Mpv.start(fake_mpv_args(socket), socket)
+
         controller = Controller(
             screens_dir=run_dir / "screens",
-            start_mpv=lambda: Mpv.start(fake_mpv_args(socket), socket),
+            start_mpv=start_mpv(start) if start_mpv else start,
             link=AgentLink(run_dir / "agent.sock"),
             notify=notes.append,
             hostname="signora-3fa9c1",
@@ -203,3 +212,91 @@ def test_activate_is_ignored_before_playlists(
         await eventually(lambda: loads(mpv_commands, run, "idle") == 1)
 
     run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_screen_that_cannot_be_shown_is_not_reported_and_stops_the_watchdog(
+    run_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(health, "STALE_GRACE", 1.0)
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: "WATCHDOG=1" in run.notes)
+        (run.screens / "idle.png").mkdir()  # the PNG cannot be written (like ENOSPC)
+        run.agent.send(encode(IDLE))
+        await asyncio.sleep(2.5)  # past the 1 s grace
+        # Black is still on screen and says so; past the grace, systemd gets no ping.
+        assert loads(mpv_commands, run, "idle") == 0
+        assert {s.state for s in run.statuses()} == {"black"}
+        notes = len(run.notes)
+        await asyncio.sleep(1.2)
+        assert "WATCHDOG=1" not in run.notes[notes:]
+
+        # Once it can be shown, it is, and the watchdog resumes.
+        (run.screens / "idle.png").rmdir()
+        await eventually(lambda: loads(mpv_commands, run, "idle") == 1)
+        await eventually(lambda: run.statuses()[-1].state == "idle")
+        await eventually(lambda: "WATCHDOG=1" in run.notes[notes:])
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_respawn_retries_while_mpv_fails_to_start(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    calls: list[int] = []
+
+    def flaky(start: Callable[[], Awaitable[Mpv]]) -> Callable[[], Awaitable[Mpv]]:
+        async def attempt() -> Mpv:
+            calls.append(1)
+            if len(calls) in (2, 3):  # the first respawns fail
+                raise FileNotFoundError(2, "No such file or directory", "mpv")
+            return await start()
+
+        return attempt
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: loads(mpv_commands, run, "black") == 1)
+        run.mpv().process.kill()
+        await eventually(lambda: loads(mpv_commands, run, "black") == 2)
+        assert len(calls) == 4
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body, start_mpv=flaky)
+
+
+def test_a_link_that_stops_stops_the_renderer(run_dir: Path, fake_mpv_args: Any) -> None:
+    class BrokenLink(AgentLink):
+        async def run(self, on_message: Any, greeting: Any) -> Any:  # type: ignore[override]
+            raise RuntimeError("bug")
+
+    async def scenario() -> None:
+        socket = run_dir / "mpv.sock"
+        controller = Controller(
+            screens_dir=run_dir / "screens",
+            start_mpv=lambda: Mpv.start(fake_mpv_args(socket), socket),
+            link=BrokenLink(run_dir / "agent.sock"),
+            notify=lambda _: None,
+            hostname="signora-3fa9c1",
+            version="1.0.0",
+        )
+        with pytest.raises(Fatal, match="agent link"):
+            await asyncio.wait_for(controller.run(), 3)
+        assert controller._mpv is not None and controller._mpv.process.returncode is not None
+
+    asyncio.run(scenario())
+
+
+def test_missing_mpv_is_one_clear_error(
+    run_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("PATH", str(run_dir))  # no mpv there
+
+    with pytest.raises(SystemExit) as exit:
+        main(["--windowed", "--data-dir", str(run_dir), "--run-dir", str(run_dir / "run")])
+
+    assert exit.value.code == 1
+    assert "mpv" in caplog.text and "Traceback" not in caplog.text

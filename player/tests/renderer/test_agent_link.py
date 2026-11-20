@@ -18,7 +18,7 @@ from signora_common.ipc import (
     Status,
     encode,
 )
-from signora_renderer.agent_link import AgentLink, LineSplitter
+from signora_renderer.agent_link import MAX_WRITE_BUFFER, AgentLink, LineSplitter
 
 HELLO = Hello(renderer_version="1.0.0", mpv_version="0.40.0", pid=812)
 STATUS = Status(
@@ -153,5 +153,66 @@ def test_waits_for_an_agent_that_starts_later(
         async with fake_agent(run_dir / "agent.sock") as agent:
             await eventually(lambda: agent.received == [HELLO])
         task.cancel()
+
+    asyncio.run(scenario())
+
+
+def test_survives_deeply_nested_json_and_a_failing_handler(
+    run_dir: Path,
+    fake_agent: Any,
+    eventually: Callable[..., Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+
+    async def scenario() -> None:
+        received: list[AgentMessage] = []
+
+        def handle(message: AgentMessage) -> None:
+            if isinstance(message, ShowIdle):
+                raise RuntimeError("handler bug")
+            received.append(message)
+
+        link = AgentLink(run_dir / "agent.sock")
+        async with fake_agent(run_dir / "agent.sock") as agent:
+            task = asyncio.create_task(link.run(handle, lambda: [HELLO]))
+            await eventually(lambda: link.connected)
+            agent.send(b"[" * 60000 + b"\n")  # RecursionError in the JSON parser
+            agent.send(encode(ShowIdle(device_name="Lobby", rotation=0)))
+            agent.send(encode(PAIRING))
+            await eventually(lambda: received == [PAIRING])
+            assert agent.connections == 1 and not task.done()
+            task.cancel()
+
+    asyncio.run(scenario())
+    assert "RecursionError" in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_an_agent_that_stops_reading_is_dropped_and_reconnected(
+    run_dir: Path, eventually: Callable[..., Any]
+) -> None:
+    async def scenario() -> None:
+        connections: list[asyncio.StreamWriter] = []
+
+        async def never_read(_: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            connections.append(writer)
+
+        server = await asyncio.start_unix_server(never_read, run_dir / "agent.sock")
+        link = AgentLink(run_dir / "agent.sock")
+        task = asyncio.create_task(link.run(lambda _: None, lambda: []))
+        try:
+            await eventually(lambda: link.connected)
+            sent = 0
+            while link.connected:
+                link.send(STATUS)
+                sent += len(encode(STATUS))
+                assert sent < 4 * MAX_WRITE_BUFFER, "the buffer was never capped"
+            await eventually(lambda: len(connections) == 2 and link.connected)
+        finally:
+            task.cancel()
+            for writer in connections:
+                writer.close()
+            server.close()
 
     asyncio.run(scenario())

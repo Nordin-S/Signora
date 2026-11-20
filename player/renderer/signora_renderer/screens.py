@@ -37,6 +37,9 @@ QR_MIN_SHARE = 0.35
 QR_TARGET_SHARE = 0.45
 QR_BORDER = 4
 
+# A pairing code is valid for 15 minutes (sync-protocol.md §3.2).
+CODE_LIFETIME_MINUTES = 15
+
 # Clockwise rotation (like mpv's video-rotate) → Pillow's counter-clockwise transpose.
 _TRANSPOSE = {
     90: Image.Transpose.ROTATE_270,
@@ -147,8 +150,13 @@ def render_idle(device_name: str, hostname: str, version: str, rotation: int) ->
 
 
 def minutes_left(expires_at: datetime, now: datetime) -> int:
-    """Whole minutes until the code expires, rounded up, so the countdown reaches 0 at expiry."""
-    return max(0, math.ceil((expires_at - now).total_seconds() / 60))
+    """Whole minutes until the code expires, rounded up, so the countdown reaches 0 at expiry.
+
+    The agent puts `expiresAt` on the device's clock (player-spec.md §8); clamping to a code's
+    lifetime still keeps a clock that jumps from showing an absurd countdown.
+    """
+    minutes = math.ceil((expires_at - now).total_seconds() / 60)
+    return min(max(0, minutes), CODE_LIFETIME_MINUTES)
 
 
 def countdown(minutes: int) -> str:
@@ -219,20 +227,31 @@ def _footer(canvas: "_Canvas", margin: int, parts: list[str]) -> int:
 def _fit_lines(
     text: str, name: str, width: int, *, largest: int, smallest: int, max_lines: int
 ) -> tuple[ImageFont.FreeTypeFont, list[str]]:
-    """The largest size at which `text` wraps into at most two lines; below `smallest`, up to
-    `max_lines` lines with the last one cut short."""
+    """The largest size at which `text` wraps into at most two lines without breaking a word;
+    below `smallest`, up to `max_lines` lines (words broken if need be) with the last one cut
+    short."""
     size = largest
     while size > smallest:
         font = _font(name, size)
         lines = wrap(text, font, width)
-        if len(lines) <= 2:
+        if len(lines) <= 2 and all(font.getlength(word) <= width for word in text.split(" ")):
             return font, lines
         size = math.floor(size * 0.9)
     font = _font(name, smallest)
     lines = wrap(text, font, width)
     if len(lines) > max_lines:
-        lines = [*lines[: max_lines - 1], _ellipsize(" ".join(lines[max_lines - 1 :]), font, width)]
+        rest = _remainder(text, lines[: max_lines - 1])
+        lines = [*lines[: max_lines - 1], _ellipsize(rest, font, width)]
     return font, lines
+
+
+def _remainder(text: str, lines: list[str]) -> str:
+    """`text` after the leading `lines` of its wrap, with its own spacing (a word broken across
+    lines has no space in it)."""
+    rest = text.lstrip(" ")
+    for line in lines:
+        rest = rest.removeprefix(line).lstrip(" ")
+    return rest
 
 
 def _fit_font(name: str, text: str, width: int, size: int) -> ImageFont.FreeTypeFont:
