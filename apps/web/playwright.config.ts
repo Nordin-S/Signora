@@ -1,6 +1,8 @@
+import { fileURLToPath } from 'node:url'
+
 import { defineConfig, devices } from '@playwright/test'
 
-import { apiUrl, appUrl, connectionString, owner } from './e2e/environment.ts'
+import { appUrl, connectionString, owner } from './e2e/environment.ts'
 
 /**
  * Every test runs in both projects (product-spec §15.7, blueprint D23): `phone` is a 360 px
@@ -26,28 +28,23 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
     },
   ],
-  webServer: [
-    {
-      command: 'dotnet run --project ../api/Signora.Api --no-launch-profile --no-restore',
-      url: `${apiUrl}/healthz`,
-      timeout: 180_000,
-      reuseExistingServer: !process.env.CI,
-      env: {
-        ASPNETCORE_ENVIRONMENT: 'Development',
-        Urls: apiUrl,
-        ConnectionStrings__Signora: connectionString('signora_app'),
-        Signora__PublicAppUrl: appUrl,
-        Bootstrap__OrganizationName: owner.organization,
-        Bootstrap__OwnerEmail: owner.email,
-      },
+  webServer: {
+    // The production build (from e2e/prepare.ts), served by the API like in the image (blueprint
+    // D2), with its headers.
+    command: 'dotnet run --project ../api/Signora.Api --no-launch-profile --no-restore',
+    url: `${appUrl}/healthz`,
+    timeout: 180_000,
+    reuseExistingServer: !process.env.CI,
+    env: {
+      ASPNETCORE_ENVIRONMENT: 'Development',
+      ASPNETCORE_WEBROOT: fileURLToPath(new URL('./dist', import.meta.url)),
+      Urls: appUrl,
+      ConnectionStrings__Signora: connectionString('signora_app'),
+      Signora__PublicAppUrl: appUrl,
+      // The dev bucket (docker-compose.dev.yml), so the CSP allows what its CORS allows.
+      Storage__ServiceUrl: 'http://localhost:9000',
+      Bootstrap__OrganizationName: owner.organization,
+      Bootstrap__OwnerEmail: owner.email,
     },
-    {
-      // The production build, served with the same /api and /auth proxy as `npm run dev`.
-      command: 'npx vite build && npx vite preview --port 4173 --strictPort',
-      url: appUrl,
-      timeout: 120_000,
-      reuseExistingServer: !process.env.CI,
-      env: { SIGNORA_API_URL: apiUrl },
-    },
-  ],
+  },
 })

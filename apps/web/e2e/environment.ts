@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url'
 
 /**
  * The end-to-end environment (docs/infrastructure.md §11): the dev dependencies from
- * docker-compose.dev.yml, an API on its own port and database, and the SPA build behind
- * `vite preview`. Ports differ from `npm run dev` and `dotnet run`, so both can run alongside.
+ * docker-compose.dev.yml, and an API on its own port and database that serves the SPA build, as
+ * in production (blueprint D2), so the tests run under its security headers and CSP. The port
+ * differs from `npm run dev` and `dotnet run`, so both can run alongside.
  */
 export const repositoryRoot = fileURLToPath(new URL('../../..', import.meta.url))
 
@@ -16,8 +17,8 @@ export const repositoryRoot = fileURLToPath(new URL('../../..', import.meta.url)
  */
 export const devStackRoot = mainCheckout() ?? repositoryRoot
 
-export const apiUrl = 'http://localhost:5180'
-export const appUrl = 'http://localhost:4173'
+/** The API, serving both the SPA and `/api`, `/auth`. */
+export const appUrl = 'http://localhost:5180'
 
 /** Recreated on every run by prepare.ts, so the bootstrap owner starts unbound. */
 export const database = 'signora_e2e'

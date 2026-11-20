@@ -48,6 +48,7 @@ internal static class ApiSetup
         // Resolve now so a missing host name fails at startup, not on the first request.
         var hosts = app.Services.GetRequiredService<ApiHosts>();
 
+        app.UseSecurityHeaders();
         app.UseExceptionHandler(new ExceptionHandlerOptions
         {
             // Malformed bodies and oversized requests keep their 400/413; everything else is a 500.
@@ -105,6 +106,7 @@ internal static class ApiSetup
         app.MapAppApi()
             .MapMeEndpoints()
             .MapOrganizationEndpoints();
+        app.MapSpa(hosts);
 
         return app;
     }

@@ -1,6 +1,27 @@
-import { expect, type Page } from '@playwright/test'
+import { test as base, expect, type Page } from '@playwright/test'
 
-import { owner } from './environment.ts'
+import { appUrl, owner } from './environment.ts'
+
+/**
+ * Every test fails on a Content-Security-Policy violation in the SPA (threat WEB-3): the API
+ * serves the build with the policy, and Chromium reports what it blocks on the console.
+ */
+export const test = base.extend<{ cspViolations: void }>({
+  cspViolations: [
+    async ({ page }, use) => {
+      const violations: string[] = []
+      page.on('console', (message) => {
+        // Where it was logged, not where the page is now: the SPA may already be off to the IdP.
+        if (message.text().includes('Content Security Policy') && message.location().url.startsWith(appUrl)) {
+          violations.push(message.text())
+        }
+      })
+      await use()
+      expect(violations, 'CSP violations').toEqual([])
+    },
+    { auto: true },
+  ],
+})
 
 /**
  * Completes the mock IdP's login form (docker-compose.dev.yml `oidc`): any subject, and the ID

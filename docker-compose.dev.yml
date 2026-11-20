@@ -49,7 +49,7 @@ services:
       retries: 30
 
   # Bucket CORS, so the browser can PUT to presigned URLs from the Vite dev server and from the e2e
-  # `vite preview` (docs/infrastructure.md §6). Idempotent. A one-shot, so it sits in a profile:
+  # API, which serves the SPA build (docs/infrastructure.md §6). Idempotent. A one-shot, so it sits in a profile:
   # `up --wait` fails when a container exits while it is still waiting, even with code 0
   # (docker/compose#10728). Run it with `docker compose run --rm -T s3-init`.
   s3-init:
@@ -69,7 +69,7 @@ services:
       - --bucket
       - *s3-bucket
       - --cors-configuration
-      - '{"CORSRules":[{"AllowedOrigins":["${WEB_ORIGIN:-http://localhost:5173}","http://localhost:4173"],"AllowedMethods":["PUT"],"AllowedHeaders":["content-type"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3600}]}'
+      - '{"CORSRules":[{"AllowedOrigins":["${WEB_ORIGIN:-http://localhost:5173}","http://localhost:5180"],"AllowedMethods":["PUT"],"AllowedHeaders":["content-type"],"ExposeHeaders":["ETag"],"MaxAgeSeconds":3600}]}'
     restart: "no"
     depends_on:
       s3: { condition: service_healthy }

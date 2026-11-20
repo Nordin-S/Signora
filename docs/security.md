@@ -152,7 +152,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | --- | --- | --- | --- | --- |
 | WEB-1 | S | Session theft or fixation | `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Lax`, new session on login (api-spec.md §3) | Covered |
 | WEB-2 | T | CSRF on claim, revoke or deploy | Antiforgery header on every unsafe `/api/v1` method | Covered |
-| WEB-3 | T, I | XSS (which would also read the pairing code in `sessionStorage`) or clickjacking of claim and revoke buttons | React escaping, and security headers: a strict CSP, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy` | **Gap G13** |
+| WEB-3 | T, I | XSS (which would also read the pairing code in `sessionStorage`) or clickjacking of claim and revoke buttons | React escaping, and security headers: a strict CSP, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy` | Covered (G13) |
 | WEB-4 | E | Privilege retained after demotion | Role re-read every request, cached 60 s | Covered |
 | WEB-5 | E | Cross-tenant access through the management API | Global query filters in one place plus the cross-tenant suite (database-schema.md §3) | Covered |
 | WEB-6 | S | Open redirect through `returnUrl` | Local paths only (api-spec.md §3) | Covered |
