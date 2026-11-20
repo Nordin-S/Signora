@@ -208,7 +208,7 @@ stateDiagram-v2
 
 1. **Plan.** `missing = distinct(item checksums ∪ fallback) − files present in cache with matching size`. Cached files are trusted by size. Their full hash was verified on download, and the renderer reports decode errors that trigger re-verification (§13).
 2. **Space.** `needed = Σ size(missing)`. Run eviction (player-spec.md §6.5) until `free − needed ≥ 15 % of partition`. If that is impossible without touching protected files, fail with `insufficient_storage` (message carries needed and available bytes) and keep playing.
-3. **URLs.** `POST /media-urls` in batches of 100. Request URLs lazily: one batch at a time, refreshing when a URL is within 2 min of `expiresAt` or a GET returns `403`.
+3. **URLs.** `POST /media-urls` in batches of 100. Request URLs lazily: one batch at a time, refreshing when a URL is within 2 min of `expiresAt` or a GET returns `400` or `403` (R2 refuses an expired URL with `403`, Garage with `400`).
 4. **Download.** Up to 2 files in parallel, smallest first, so that small manifests activate fast. Each downloads into `cache/tmp/<hex>.part`:
    - If a `.part` exists, re-hash it, then `GET` with `Range: bytes=<partSize>-`. On `206`, append. On `200` (range ignored), truncate and restart. On `416`, verify what is there.
    - Hash while streaming. At the end, require `size == sizeBytes` and `sha256 == checksum`, then `fsync(file)`, `rename` to `cache/sha256/<hex>.<ext>`, `fsync(dir)`, and insert a `cache_entry` row.
@@ -319,7 +319,7 @@ There is one global current release (decision D14). A downgrade is just a differ
 | Token rejected (`401`) | status | Refresh once. If refresh fails non-terminally, back off. | — |
 | Device revoked (`403 device_revoked`) | `/token` | Wipe and re-pair (§3.4) | Server: `revoked` |
 | Manifest hash mismatch / invalid | verify | Discard, keep playing, backoff | `sync failed manifest_invalid` |
-| Presigned URL expired mid-download | `403` from storage | Fetch a new URL, resume | — |
+| Presigned URL expired mid-download | `400` or `403` from storage | Fetch a new URL, resume | — |
 | Download stalls | 60 s no bytes | Abort the request, resume with backoff | progress stops; `download_failed` after 10 attempts |
 | Checksum mismatch | verify | Retry once, then fail | `checksum_mismatch` |
 | Not enough space | planning | Evict LRU. If still short, fail and keep playing. | `insufficient_storage` |

@@ -3,6 +3,7 @@
     <InternalsVisibleTo Include="Signora.Core.Tests" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" />
     <PackageReference Include="EFCore.NamingConventions" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <!-- Lifts EF Core to the patch the Design package uses (Npgsql only requires 10.0.4). -->

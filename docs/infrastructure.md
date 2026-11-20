@@ -269,7 +269,7 @@ These duplicate the app's own checks (api-spec.md §7) as an outer layer. The ap
 | Location | Jurisdiction or location hint chosen at creation (e.g. EU jurisdiction for EU customers). It cannot be changed later. |
 | Endpoint | `https://<account-id>.r2.cloudflarestorage.com` (S3 API). Presigned URLs work only on this endpoint. |
 | Credentials | One R2 API token, **Object Read & Write**, scoped to this bucket only |
-| SDK settings | `AWSSDK.S3`: `ServiceURL` = endpoint, `AuthenticationRegion = "auto"`, `ForcePathStyle = true`. If the SDK version adds default integrity checksums that R2 rejects, set `RequestChecksumCalculation`/`ResponseChecksumValidation` to `WHEN_REQUIRED`. |
+| SDK settings | `AWSSDK.S3` 4.x in `Signora.Core.Storage.ObjectStorage`: `ServiceURL` = endpoint, `AuthenticationRegion = "auto"`, `ForcePathStyle = true`, and `RequestChecksumCalculation`/`ResponseChecksumValidation` = `WHEN_REQUIRED` (SDK 4.x adds CRC checksums to every request by default). Server-side uploads set `DisablePayloadSigning` over HTTPS, because R2 does not support the streaming SigV4 payload signature; over plain HTTP (dev Garage) the SDK signs the payload in chunks. |
 
 Key layout:
 

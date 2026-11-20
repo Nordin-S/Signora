@@ -1,0 +1,156 @@
+using System.Globalization;
+using System.Net;
+using System.Web;
+using Amazon.Runtime;
+using Amazon.S3;
+using Amazon.S3.Model;
+using Amazon.S3.Util;
+using Amazon.Util;
+
+namespace Signora.Core.Storage;
+
+/// <summary>
+/// The one object storage client the API and the worker share: the S3 API against Cloudflare R2
+/// in production and Garage in development and self-hosting (infrastructure.md §6, §6.1; D25).
+/// Object keys follow the layout in infrastructure.md §6. Presigned URLs are credentials
+/// (security.md MEDIA-2): nothing here logs them, and <see cref="PresignedUrl"/> redacts itself.
+/// </summary>
+public sealed class ObjectStorage : IDisposable
+{
+    private readonly AmazonS3Client _client;
+    private readonly string _bucket;
+    private readonly Protocol _protocol;
+
+    internal ObjectStorage(StorageSettings settings)
+    {
+        var config = new AmazonS3Config
+        {
+            ServiceURL = settings.ServiceUrl.AbsoluteUri,
+            // R2 and Garage (s3_region = "auto") both sign with region "auto".
+            AuthenticationRegion = "auto",
+            ForcePathStyle = settings.ForcePathStyle,
+            // AWSSDK.S3 4.x adds CRC checksums to every request and validates them on responses
+            // by default; R2 and Garage do not take all of them. Only where the operation requires one.
+            RequestChecksumCalculation = RequestChecksumCalculation.WHEN_REQUIRED,
+            ResponseChecksumValidation = ResponseChecksumValidation.WHEN_REQUIRED,
+        };
+        _client = new AmazonS3Client(new BasicAWSCredentials(settings.AccessKeyId, settings.SecretAccessKey), config);
+        _bucket = settings.Bucket;
+        _protocol = settings.ServiceUrl.Scheme == Uri.UriSchemeHttp ? Protocol.HTTP : Protocol.HTTPS;
+    }
+
+    /// <summary>
+    /// A presigned PUT for a browser upload (api-spec.md §4.3). <paramref name="contentType"/> is
+    /// signed, so the client must send exactly that <c>Content-Type</c>.
+    /// </summary>
+    public Task<PresignedUrl> PresignPutAsync(string key, string contentType, TimeSpan lifetime) =>
+        PresignAsync(new GetPreSignedUrlRequest { Key = key, Verb = HttpVerb.PUT, ContentType = contentType }, lifetime);
+
+    /// <summary>A presigned GET for a device or a dashboard preview (blueprint principle 2).</summary>
+    public Task<PresignedUrl> PresignGetAsync(string key, TimeSpan lifetime) =>
+        PresignAsync(new GetPreSignedUrlRequest { Key = key, Verb = HttpVerb.GET }, lifetime);
+
+    /// <summary>
+    /// The object's size in bytes (HEAD), or null when it does not exist. A HEAD 404 has no body,
+    /// so a missing bucket looks the same: that case is checked and throws, rather than passing
+    /// for a missing object.
+    /// </summary>
+    public async Task<long?> GetSizeAsync(string key, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await _client.GetObjectMetadataAsync(
+                new GetObjectMetadataRequest { BucketName = _bucket, Key = key }, cancellationToken);
+            return response.ContentLength;
+        }
+        catch (AmazonS3Exception e) when (e.StatusCode == HttpStatusCode.NotFound)
+        {
+            if (!await AmazonS3Util.DoesS3BucketExistV2Async(_client, _bucket))
+            {
+                throw new InvalidOperationException($"Bucket {_bucket} does not exist.", e);
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>Streams a local file to <paramref name="key"/>, replacing any object there.</summary>
+    public async Task UploadAsync(string key, string filePath, string contentType, CancellationToken cancellationToken)
+    {
+        await _client.PutObjectAsync(
+            new PutObjectRequest
+            {
+                BucketName = _bucket,
+                Key = key,
+                FilePath = filePath,
+                ContentType = contentType,
+                // R2 does not support the streaming SigV4 payload signature, so over HTTPS the body
+                // is sent unsigned and TLS protects it. The SDK refuses that over plain HTTP (the dev
+                // Garage), where it signs the payload in chunks, which Garage supports.
+                DisablePayloadSigning = _protocol == Protocol.HTTPS,
+            },
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Downloads <paramref name="key"/> to a local file, replacing it. The bytes go to a temporary
+    /// sibling first, renamed over <paramref name="filePath"/> only once complete, so a failed
+    /// download never leaves a partial file under the final name.
+    /// </summary>
+    public async Task DownloadAsync(string key, string filePath, CancellationToken cancellationToken)
+    {
+        var partial = $"{filePath}.{Guid.CreateVersion7():N}.part";
+        try
+        {
+            using (var response = await _client.GetObjectAsync(
+                new GetObjectRequest { BucketName = _bucket, Key = key }, cancellationToken))
+            {
+                await response.WriteResponseStreamToFileAsync(partial, append: false, cancellationToken);
+            }
+
+            File.Move(partial, filePath, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(partial);
+        }
+    }
+
+    /// <summary>Deletes <paramref name="key"/>. Deleting a missing object succeeds.</summary>
+    public async Task DeleteAsync(string key, CancellationToken cancellationToken)
+    {
+        await _client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _bucket, Key = key }, cancellationToken);
+    }
+
+    public void Dispose() => _client.Dispose();
+
+    /// <remarks>
+    /// The SDK signs with its own (skew-corrected) clock, so the lifetime is counted from that
+    /// clock, and <see cref="PresignedUrl.ExpiresAt"/> is read back from what was signed:
+    /// <c>X-Amz-Date</c> plus <c>X-Amz-Expires</c>.
+    /// </remarks>
+    private async Task<PresignedUrl> PresignAsync(GetPreSignedUrlRequest request, TimeSpan lifetime)
+    {
+        request.BucketName = _bucket;
+        request.Protocol = _protocol;
+        // X-Amz-Date has whole seconds, and the SDK rounds the difference: start from a whole second.
+        var now = AWSSDKUtils.CorrectedUtcNow;
+        request.Expires = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)) + lifetime;
+        var url = new Uri(await _client.GetPreSignedURLAsync(request));
+        return new PresignedUrl(url, SignedExpiry(url));
+    }
+
+    internal static DateTimeOffset SignedExpiry(Uri url)
+    {
+        var query = HttpUtility.ParseQueryString(url.Query);
+        var signedAt = DateTimeOffset.ParseExact(
+            query["X-Amz-Date"] ?? throw new InvalidOperationException("The presigned URL has no X-Amz-Date."),
+            "yyyyMMdd'T'HHmmss'Z'",
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
+        var seconds = long.Parse(
+            query["X-Amz-Expires"] ?? throw new InvalidOperationException("The presigned URL has no X-Amz-Expires."),
+            CultureInfo.InvariantCulture);
+        return signedAt.AddSeconds(seconds);
+    }
+}
