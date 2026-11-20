@@ -266,7 +266,8 @@ INVALID: dict[str, tuple[Callable[[bytes], object], bytes]] = {
     "display code without dash": (A, changed(PAIRING, displayCode="7KQ3M9XD")),
     "display code with I": (A, changed(PAIRING, displayCode="7KQ3-M9XI")),
     "display code too long": (A, changed(PAIRING, displayCode="7KQ3-M9XD0")),
-    "claim URL over http": (A, changed(PAIRING, claimUrl="http://app.example.com/devices/claim")),
+    "claim URL over ftp": (A, changed(PAIRING, claimUrl="ftp://app.example.com/devices/claim")),
+    "claim URL over http with user info": (A, changed(PAIRING, claimUrl="http://u@10.0.0.5/x")),
     "claim URL without host": (A, changed(PAIRING, claimUrl="https:///devices/claim")),
     "claim URL with user info": (A, changed(PAIRING, claimUrl="https://u:p@app.example.com/x")),
     "claim URL with space": (A, changed(PAIRING, claimUrl="https://app.example.com/a b")),
@@ -304,6 +305,10 @@ VALID_VARIANTS: dict[str, tuple[Callable[[bytes], object], bytes]] = {
     "Wi-Fi network": (A, _network("wifi", address="192.168.1.20", ssid="Café")),
     "no network": (A, _network("none")),
     "single-label hint": (A, changed(PAIRING, dashboardHint="localhost")),
+    "claim URL over http on the LAN": (
+        A,
+        changed(PAIRING, claimUrl="http://10.0.0.5:5173/devices/claim#code=7KQ3M9XD"),
+    ),
 }
 
 

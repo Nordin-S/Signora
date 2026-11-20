@@ -93,10 +93,17 @@ def _ipv4(value: str) -> str:
     return value
 
 
-def _https_url(value: str) -> str:
+def _web_url(value: str) -> str:
     parts = urlsplit(value)
-    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
-        raise ValueError("must be an https URL with a host and no user info")
+    # http too: the dev stack runs over plain http, and transport security is enforced where the
+    # agent talks to the server (allow_insecure_http), not here.
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username
+        or parts.password
+    ):
+        raise ValueError("must be an http(s) URL with a host and no user info")
     return value
 
 
@@ -116,8 +123,8 @@ DisplayCode = Annotated[
     str, StringConstraints(pattern=r"^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$")
 ]
 Ipv4 = Annotated[str, StringConstraints(max_length=15), AfterValidator(_ipv4)]
-HttpsUrl = Annotated[
-    str, StringConstraints(max_length=2048, pattern=r"^[\x21-\x7e]+$"), AfterValidator(_https_url)
+WebUrl = Annotated[
+    str, StringConstraints(max_length=2048, pattern=r"^[\x21-\x7e]+$"), AfterValidator(_web_url)
 ]
 Hostname = Annotated[
     str, StringConstraints(max_length=253, pattern=rf"^{_HOST_LABEL}(?:\.{_HOST_LABEL})*$")
@@ -257,7 +264,7 @@ class Activate(_Message):
 class ShowPairing(_Message):
     type: Literal["show_pairing"] = "show_pairing"
     display_code: DisplayCode
-    claim_url: HttpsUrl
+    claim_url: WebUrl
     expires_at: Timestamp
     network: PairingNetwork
     dashboard_hint: Hostname  # dashboard host for the "go to … → Devices → Add device" line
