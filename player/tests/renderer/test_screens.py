@@ -141,7 +141,9 @@ def test_idle_screen_is_laid_out_for_each_rotation(rotation: int) -> None:
     ],
 )
 def test_idle_screen_is_turned_clockwise(rotation: int, undo: Image.Transpose) -> None:
-    rendered = screens.render_idle("Lobby TV", NET, "signora-3fa9c1", "1.0.0", rotation)
+    # A short footer, so it stays clear of the corner opposite the wordmark.
+    short = Network(kind="wifi", address=None, ssid=None)
+    rendered = screens.render_idle("Lobby TV", short, "h", "1.0.0", rotation)
 
     # Turning the output counter-clockwise by the rotation gives back the logical layout.
     upright = rendered.image.transpose(undo)
