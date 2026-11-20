@@ -80,8 +80,10 @@ public sealed class ObjectStorageTests(GarageFixture garage) : IClassFixture<Gar
         var signedAt = DateTimeOffset.ParseExact(
             query["X-Amz-Date"]!, "yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
         Assert.Equal(signedAt.AddSeconds(seconds), download.ExpiresAt);
-        // The SDK clock is the machine clock here (no skew seen from Garage).
-        Assert.InRange(download.ExpiresAt, before.AddMinutes(15).AddSeconds(-1), DateTimeOffset.UtcNow.AddMinutes(15).AddSeconds(1));
+        // The SDK clock is the machine clock here (no skew seen from Garage). Signing starts from a
+        // whole second and may lose one more to rounding, so the lower bound is truncated, minus 1 s.
+        var wholeSecond = before.AddTicks(-(before.Ticks % TimeSpan.TicksPerSecond));
+        Assert.InRange(download.ExpiresAt, wholeSecond.AddMinutes(15).AddSeconds(-1), DateTimeOffset.UtcNow.AddMinutes(15).AddSeconds(1));
     }
 
     [Fact]
