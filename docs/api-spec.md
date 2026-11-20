@@ -350,7 +350,8 @@ Devices pick up the change at their next check-in (≤ 30 s).
   "itemCount": 4, "totalBytes": 48000000,
   "summary": { "total": 12, "preparing": 0, "preparingFailed": 0, "active": 9, "pending": 1, "downloading": 1, "failed": 1, "superseded": 0 },
   // preparing / preparingFailed: devices whose device_pending_assignment points here, listed in devices with
-  // "status": "preparing" or "preparing_failed" (error rendition_failed) and no manifestHash (D26)
+  // "status": "preparing" or "preparing_failed" (error rendition_failed) and no manifestHash (D26). A device appears once:
+  // one whose open row is this deployment and that waits on a display change for it is listed as preparing
   "devices": [
     { "device": { "id": "...", "name": "Entrance TV", "status": "online" },
       "manifestHash": "sha256:9f2c...",
@@ -361,7 +362,7 @@ Devices pick up the change at their next check-in (≤ 30 s).
 }
 
 // POST /api/v1/deployments/{id}/redeploy
-{ "deviceIds": ["0193..."] }                   // null = devices this deployment was originally assigned to
+{ "deviceIds": ["0193..."] }                   // null = deployment.target_device_ids (incl. devices that waited for renditions)
 // 201 → Deployment status. 409 media_purged if a rendition no longer exists.
 ```
 

@@ -323,7 +323,7 @@ CREATE TABLE rotated_rendition (
   width              integer NULL,              -- of the file: a landscape video's 90° rendition is 1080×1920
   height             integer NULL,
   failure_code       text NULL,
-  attempts           integer NOT NULL DEFAULT 0,
+  attempts           integer NOT NULL DEFAULT 0, -- claims since last queued; 3 claims without a result → failed (worker_crashed)
   created_at         timestamptz NOT NULL DEFAULT now(),
   completed_at       timestamptz NULL,
   UNIQUE (organization_id, base_checksum, rotation),
@@ -414,6 +414,7 @@ CREATE TABLE deployment (
   version          integer NOT NULL,             -- 1, 2, 3 ... per campaign
   playlist_id      uuid NOT NULL,                -- as published; no FK, the playlist may be deleted later
   snapshot         jsonb NOT NULL,               -- resolved items + fallback, for UI and audit (§2.6.1)
+  target_device_ids uuid[] NOT NULL,             -- devices the publish targeted, incl. those that waited (D26); redeploy default
   item_count       integer NOT NULL,
   total_bytes      bigint NOT NULL,              -- sum of distinct rendition sizes
   created_at       timestamptz NOT NULL DEFAULT now(),
@@ -476,9 +477,9 @@ CREATE INDEX device_pending_assignment_deployment_idx ON device_pending_assignme
 - `deployment.snapshot` (jsonb) holds everything that is the same for all target devices: the ordered items with resolved advertisement fields, rendition references, and the fallback. It is written once and never updated.
 - `deployment_manifest.manifest_json` is the snapshot combined with one device's display resolution (rotation, resolution, inherited fit and background), serialized deterministically. Format: sync-protocol.md §6.
 - Manifest rows are immutable. A display change on a device inserts (or reuses) a manifest row for the same deployment and repoints that device's open `device_deployment` row. This is the one permitted in-place update besides status and progress (decision D7).
-- **Rotated renditions** (D26). The snapshot holds rotation-0 rendition checksums. Resolving a manifest for rotation 90, 180 or 270 maps each of them, and the fallback's, to its `ready` `rotated_rendition` row. If any is missing, the assignment does not touch `device_deployment`: it upserts `device_pending_assignment` for the device and queues each missing `rotated_rendition`, in the same transaction. Queueing is `INSERT … ON CONFLICT (organization_id, base_checksum, rotation) DO UPDATE SET status = 'queued', attempts = attempts + 1 WHERE status = 'failed'`, so an existing row is kept and a failed one is retried by any new cause.
+- **Rotated renditions** (D26). The snapshot holds rotation-0 rendition checksums. Resolving a manifest for rotation 90, 180 or 270 maps each of them, and the fallback's, to its `ready` `rotated_rendition` row. If any is missing, the assignment does not touch `device_deployment`: it upserts `device_pending_assignment` for the device and queues each missing `rotated_rendition`, in the same transaction. Queueing is `INSERT … ON CONFLICT (organization_id, base_checksum, rotation) DO UPDATE SET status = 'queued', attempts = 0, failure_code = NULL, claimed_at = NULL, completed_at = NULL WHERE rotated_rendition.status = 'failed'`, so an existing row is kept and a failed one is retried by any new cause.
 - An assignment is a deploy or redeploy (for its deployment), or a display change. A display change re-resolves the deployment of the device's pending row if it has one, otherwise that of its open row, so a waiting deploy is never dropped. Either way the device's pending row is replaced, so the latest assignment wins, and one that is ready at once assigns at once.
-- The resolver (infrastructure.md §4.2) assigns a pending row when its last rendition is ready, exactly as a deploy would, and deletes it; if a rendition failed, the row becomes `failed` (`rendition_failed`). It locks the device's pending row (`SELECT … FOR UPDATE`), runs under `SERIALIZABLE` like the deploy transaction, deletes only the row it read (same `deployment_id` and `assigned_at`), and skips (deleting the row) devices that are revoked or not activated. Revocation deletes the pending row (§2.2).
+- The resolver (infrastructure.md §4.2) assigns a pending row when its last rendition is ready and deletes it. If the pending deployment is the one in the device's open row, that row is repointed (a display change, D7); otherwise the open row is superseded and a new `pending` row inserted (a deploy); if a rendition failed, the row becomes `failed` (`rendition_failed`). It locks the device's pending row (`SELECT … FOR UPDATE`), runs under `SERIALIZABLE` like the deploy transaction, deletes only the row it read (same `deployment_id` and `assigned_at`), and skips (deleting the row) devices that are revoked or not activated. Revocation deletes the pending row (§2.2).
 
 ### 2.7 Proof of play
 
@@ -594,7 +595,7 @@ Implementation in `Signora.Core` (`Tenancy/`):
 
 ### 4.3 Purging media objects
 
-A soft-deleted asset's objects (original, renditions, thumbnail) are deleted from storage only when no **open** `device_deployment`, no `device_pending_assignment`'s deployment snapshot and no device's reported active or previous manifest references the rendition checksum or a rotated rendition made from it. After that the asset row is hard-deleted (renditions cascade). A rendition object, and the `rotated_rendition` rows and objects made from it, are deleted only when no remaining asset has a rendition with the same checksum (identical uploads share them). Historic deployments can then no longer be redeployed; the redeploy endpoint checks for missing renditions and returns `409 media_purged`.
+A soft-deleted asset's objects (original, renditions, thumbnail) are deleted from storage only when no **open** `device_deployment`, no `device_pending_assignment`'s deployment snapshot and no device's reported active or previous manifest references the rendition checksum or a rotated rendition made from it. After that the asset row is hard-deleted (renditions cascade). A rendition object, and the `rotated_rendition` rows and objects made from it, are deleted only when no remaining asset has a rendition with the same checksum (identical uploads share them). The same job deletes `rotated_rendition` rows (and objects) whose base checksum no longer belongs to any asset's rendition and is referenced by no open, pending or reported manifest, which cleans up after reprocessing. It skips `processing` rows until the next run; a worker that finishes a row that is gone deletes the object it uploaded. Historic deployments can then no longer be redeployed; the redeploy endpoint checks for missing renditions and returns `409 media_purged`.
 
 ## 5. Derived device status
 
