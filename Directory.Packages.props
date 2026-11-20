@@ -3,6 +3,8 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
+    <!-- S3 API client for R2 and Garage (infrastructure.md §6, D25). -->
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.2" />
     <!-- Ed25519 for device keys (api-spec.md §8.1): fully managed, strict RFC 8032 verification and
          full public-key validation (canonical, on the curve, prime order). -->
     <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
