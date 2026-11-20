@@ -20,6 +20,12 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     /// <summary>The query filter name. Bypassing it is allowed only in <c>Signora.Core/CrossTenant/</c>.</summary>
     public const string TenantFilter = "tenant";
 
+    /// <summary>
+    /// Hides soft-deleted media assets (database-schema.md §4.2). Separate from <see cref="TenantFilter"/>,
+    /// so the purge job (in <c>Signora.Core/CrossTenant/</c>) can bypass this one alone.
+    /// </summary>
+    public const string SoftDeleteFilter = "soft_delete";
+
     public TenantContext Tenant { get; } = tenant;
 
     /// <summary>

@@ -188,7 +188,7 @@ The list endpoint returns the same object without `inventory`, `display.detected
 | GET | `/api/v1/media` | Viewer | `?q&kind&status&limit&cursor` |
 | GET | `/api/v1/media/{id}` | Viewer | Asset detail incl. renditions and `usedBy` counts |
 | PATCH | `/api/v1/media/{id}` | Editor | `{ name }` |
-| DELETE | `/api/v1/media/{id}` | Editor | Soft delete. `409 in_use` if referenced. |
+| DELETE | `/api/v1/media/{id}` | Editor | Soft delete. `409 in_use` if an advertisement references it or it is the organization's fallback (database-schema.md §4.2). |
 | POST | `/api/v1/media/{id}/reprocess` | Editor | Re-run the pipeline (failed assets, or after a profile change) |
 | GET | `/api/v1/media/{id}/thumbnail` | Viewer | 302 to a presigned GET (15 min, `Cache-Control: private, max-age=600`) |
 | GET | `/api/v1/media/{id}/preview` | Viewer | 302 to the rendition's presigned GET (for `<img>`/`<video>`) |

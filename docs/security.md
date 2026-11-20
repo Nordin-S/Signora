@@ -154,7 +154,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | WEB-2 | T | CSRF on claim, revoke or deploy | Antiforgery header on every unsafe `/api/v1` method | Covered |
 | WEB-3 | T, I | XSS (which would also read the pairing code in `sessionStorage`) or clickjacking of claim and revoke buttons | React escaping, and security headers: a strict CSP, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy` | Covered (G13) |
 | WEB-4 | E | Privilege retained after demotion | Role re-read every request, cached 60 s | Covered |
-| WEB-5 | E | Cross-tenant access through the management API | Global query filters in one place plus the cross-tenant suite (database-schema.md §3) | Covered |
+| WEB-5 | E | Cross-tenant access through the management API | Global query filters in one place plus the cross-tenant suite; foreign-key IDs from a request are resolved through a tenant-filtered query before they are written (database-schema.md §3) | Covered |
 | WEB-6 | S | Open redirect through `returnUrl` | Local paths only (api-spec.md §3) | Covered |
 | WEB-7 | S | An unverified IdP email binds to a pre-created user | Only `email_verified` binds (infrastructure.md §7) | Covered |
 | OPS-1 | T, S | The **tunnel token** leaks: its holder can run a connector, receive device traffic and serve manifests and media URLs of its choice | Token in a Docker secret file, not in `.env` or the environment; check the tunnel's connectors and rotate the token after a suspected leak | **Gap G14** |

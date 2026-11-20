@@ -11,7 +11,8 @@ PostgreSQL 18. This DDL is the **target** that EF Core migrations must produce. 
 - Every tenant-owned table has `organization_id uuid NOT NULL`. Tables without it are listed in §3.
 - Optimistic concurrency uses PostgreSQL's `xmin` system column, mapped in EF Core as a `uint` row version. The management API exposes it as the ETag.
 - Soft deletion (`deleted_at`) is used only where history must survive (`media_asset`). Everything else is hard-deleted, guarded by "in use" checks.
-- Naming: snake_case tables in the singular, `<table>_<cols>_idx` / `_key` for indexes. EFCore.NamingConventions handles the mapping. Primary keys are `<table>_pkey`, foreign keys `<table>_<col>_fkey`, checks `<table>_<col>_check`, all named explicitly so they match the PostgreSQL defaults.
+- Naming: snake_case tables in the singular, `<table>_<cols>_idx` / `_key` for indexes. EFCore.NamingConventions handles the mapping. Primary keys are `<table>_pkey`, foreign keys `<table>_<col>_fkey`, checks `<table>_<col>_check`, all named explicitly so they match the PostgreSQL defaults. A check over several columns is named `<table>_<purpose>_check` (`device_resolution_override_check`, `rotated_rendition_ready_check`).
+- `UNIQUE (…)` in the DDL below is created as a unique index named `<table>_<cols>_key`, not as a table constraint (EF Core's mapping). Upserts therefore name the columns, `ON CONFLICT (cols)`, never `ON CONSTRAINT`. The exception is `playlist_item_position_key`, which must be a deferrable constraint.
 - Every index is declared explicitly. EF Core's automatic index per foreign key is turned off, because a foreign key alone does not justify an index.
 
 ### Database roles
@@ -335,6 +336,8 @@ CREATE INDEX rotated_rendition_checksum_idx ON rotated_rendition (checksum_sha25
 
 `rotated_rendition` is also the work queue: a row is inserted as `queued` in the same transaction as whatever needs it (infrastructure.md §4.2), so no request is lost between a commit and a job enqueue. MIME type and duration are those of the base rendition. The thumbnail is never rotated.
 
+`organization` and `media_asset` reference each other (`fallback_asset_id`, `organization_id`), so a fallback is set in a separate save after its asset exists.
+
 Rendition object keys are content-addressed within an organization, so re-processing identical output is idempotent. Reprocessing an asset (for example with a new ffmpeg profile) replaces the rendition row. Deployments that already captured the old checksum keep working, because purging the old object follows the rule in §4.3.
 
 ### 2.5 Advertisements and playlists
@@ -569,7 +572,8 @@ Implementation in `Signora.Core` (`Tenancy/`):
 2. `SignoraDbContext.OnModelCreating` applies the named filter `tenant` (`e.OrganizationId == Tenant.OrganizationId`) to every entity implementing `ITenantOwned`. `audit_log` gets its own `tenant` filter (above), with an explicit "tenant is set" check, because under EF Core's C# null semantics `NULL == NULL` is true. Model tests fail if an `ITenantOwned` entity has no filter, or if a table outside the list above lacks `organization_id`.
 3. `TenantInterceptor` (a `SaveChangesInterceptor`) sets `OrganizationId` on added `ITenantOwned` entities that have none. It throws if an added, modified or deleted entity belongs to another organization, or if a modification moves a row to another organization. This covers entities that reach the context without a query (`Add`, `Attach`, `Update`). For `audit_log`, a new row with an organization must belong to the tenant, while NULL platform rows (denied logins, platform events) are always allowed. `AuditTrail` takes the organization from `TenantContext`. Bulk `ExecuteUpdate`/`ExecuteDelete` bypass interceptors: the filter still scopes their rows, but they must never set `organization_id`.
 4. `IgnoreQueryFilters()` is allowed only in `Signora.Core/CrossTenant/` (pairing lookup, token validation, maintenance jobs). The folder is not `System/`, because a `Signora.Core.System` namespace would shadow `System` inside `Signora.Core`. A test scans `apps/` and `packages/` for any other use.
-5. The cross-tenant suite (`tests/Signora.Api.Tests/CrossTenant/`) seeds two organizations and calls every management endpoint as a member of org A, using org B's IDs. Every call must return `404`. An endpoint without IDs, such as `GET /api/v1/organization`, asserts instead that it returns A and never B. Each new endpoint gets a case in `CrossTenantEndpoints`. A test fails if an `/api/v1` endpoint is mapped without one.
+5. **Foreign keys stay inside the tenant.** Foreign keys reference `id` alone, not `(organization_id, id)`, so the database would accept a row pointing at another tenant's row. Every foreign-key value taken from a request (an advertisement's `media_asset_id`, a playlist item's `advertisement_id`, the organization's `fallback_asset_id`, …) is therefore resolved through a tenant-filtered query before it is written; an ID of another tenant then gets the same answer as an ID that does not exist. Each endpoint that accepts one tests it with the other organization's ID. No composite foreign keys.
+6. The cross-tenant suite (`tests/Signora.Api.Tests/CrossTenant/`) seeds two organizations and calls every management endpoint as a member of org A, using org B's IDs. Every call must return `404`. An endpoint without IDs, such as `GET /api/v1/organization`, asserts instead that it returns A and never B. Each new endpoint gets a case in `CrossTenantEndpoints`. A test fails if an `/api/v1` endpoint is mapped without one.
 
 ## 4. Lifecycle, retention and maintenance jobs
 
@@ -587,7 +591,7 @@ Implementation in `Signora.Core` (`Tenancy/`):
 
 ### 4.2 Deletion guards (API, `409 in_use`)
 
-- Media asset: blocked while any advertisement references it. Deleting sets `deleted_at` and hides it everywhere.
+- Media asset: blocked while any advertisement references it, and while it is the organization's fallback (`organization.fallback_asset_id`; that foreign key stays `NO ACTION`, so the purge in §4.3 never meets a deleted fallback). Deleting sets `deleted_at` and hides it everywhere: `MediaAsset` has a second named query filter, `soft_delete` (`deleted_at IS NULL`), next to `tenant`. Only the purge job (§4.3, in `Signora.Core/CrossTenant/`) bypasses it, with `IgnoreQueryFilters(["soft_delete"])`, which keeps the tenant filter.
 - Advertisement: blocked while any playlist item references it.
 - Playlist: blocked while any campaign references it.
 - Campaign: blocked while any open `device_deployment` or `device_pending_assignment` points at one of its deployments.

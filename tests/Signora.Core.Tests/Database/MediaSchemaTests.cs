@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Signora.Core.Advertisements;
+using Signora.Core.Data;
 using Signora.Core.Media;
 using Signora.Testing;
 
@@ -174,17 +175,41 @@ public sealed class MediaSchemaTests(PostgresFixture postgres)
             Status = RotationStatus.Failed,
             FailureCode = "base_missing",
             Attempts = 1,
+            ClaimedAt = DateTimeOffset.UtcNow,
+            CompletedAt = DateTimeOffset.UtcNow,
         };
-        var queued = new RotatedRendition { BaseChecksum = baseChecksum, Rotation = 180 };
+        var claimedAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var processing = new RotatedRendition
+        {
+            BaseChecksum = baseChecksum,
+            Rotation = 180,
+            Status = RotationStatus.Processing,
+            Attempts = 2,
+            ClaimedAt = claimedAt,
+        };
+        var checksum = Seed.Checksum();
+        var ready = new RotatedRendition
+        {
+            BaseChecksum = baseChecksum,
+            Rotation = 270,
+            Status = RotationStatus.Ready,
+            Attempts = 1,
+            StorageKey = $"renditions/{organizationId}/{checksum}.jpg",
+            ChecksumSha256 = checksum,
+            SizeBytes = 4321,
+            Width = 1080,
+            Height = 1920,
+            CompletedAt = DateTimeOffset.UtcNow,
+        };
         await using (var db = postgres.CreateContext(organizationId))
         {
-            db.RotatedRenditions.AddRange(failed, queued);
+            db.RotatedRenditions.AddRange(failed, processing, ready);
             await db.SaveChangesAsync(Ct);
         }
 
         await using (var db = postgres.CreateContext(organizationId))
         {
-            foreach (var rotation in new short[] { 90, 180 })
+            foreach (var rotation in new short[] { 90, 180, 270 })
             {
                 await db.Database.ExecuteSqlAsync(
                     $"""
@@ -199,11 +224,50 @@ public sealed class MediaSchemaTests(PostgresFixture postgres)
         }
 
         await using var check = postgres.CreateContext(organizationId);
-        var rows = await check.RotatedRenditions.Where(r => r.BaseChecksum == baseChecksum).OrderBy(r => r.Rotation).ToListAsync(Ct);
-        Assert.Equal([failed.Id, queued.Id], rows.Select(r => r.Id));
-        Assert.All(rows, r => Assert.Equal(RotationStatus.Queued, r.Status));
-        Assert.Null(rows[0].FailureCode);
+        var rows = await check.RotatedRenditions.AsNoTracking()
+            .Where(r => r.BaseChecksum == baseChecksum).OrderBy(r => r.Rotation).ToListAsync(Ct);
+        Assert.Equal([failed.Id, processing.Id, ready.Id], rows.Select(r => r.Id));
+
+        // The failed row is queued again from scratch.
+        Assert.Equal(RotationStatus.Queued, rows[0].Status);
         Assert.Equal(0, rows[0].Attempts);
+        Assert.Null(rows[0].FailureCode);
+        Assert.Null(rows[0].ClaimedAt);
+        Assert.Null(rows[0].CompletedAt);
+
+        // A claimed or finished row is left alone.
+        Assert.Equal(RotationStatus.Processing, rows[1].Status);
+        Assert.Equal(2, rows[1].Attempts);
+        Assert.Equal(claimedAt.UtcTicks / 10, rows[1].ClaimedAt!.Value.UtcTicks / 10);
+        Assert.Equal(RotationStatus.Ready, rows[2].Status);
+        Assert.Equal(1, rows[2].Attempts);
+        Assert.Equal(checksum, rows[2].ChecksumSha256);
+        Assert.NotNull(rows[2].CompletedAt);
+    }
+
+    /// <summary>§4.2: a deleted asset is hidden everywhere; only the soft-delete filter can be bypassed.</summary>
+    [Fact]
+    public async Task Soft_deleted_assets_are_hidden_but_stay_tenant_filtered()
+    {
+        var tenant = await postgres.TenantAsync();
+        var other = await postgres.TenantAsync();
+        var (asset, _) = await postgres.ImageAssetAsync(tenant.Organization.Id);
+        var (foreign, _) = await postgres.ImageAssetAsync(other.Organization.Id);
+        foreach (var (organizationId, id) in new[] { (tenant.Organization.Id, asset.Id), (other.Organization.Id, foreign.Id) })
+        {
+            await using var db = postgres.CreateContext(organizationId);
+            await db.MediaAssets.Where(a => a.Id == id)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.DeletedAt, DateTimeOffset.UtcNow), Ct);
+        }
+
+        await using var check = postgres.CreateContext(tenant.Organization.Id);
+        var ids = new[] { asset.Id, foreign.Id };
+
+        Assert.False(await check.MediaAssets.AnyAsync(a => ids.Contains(a.Id), Ct));
+        Assert.Equal(
+            [asset.Id],
+            await check.MediaAssets.IgnoreQueryFilters([SignoraDbContext.SoftDeleteFilter])
+                .Where(a => ids.Contains(a.Id)).Select(a => a.Id).ToListAsync(Ct));
     }
 
     private static async Task AssertViolatesAsync(DbContext db, string sqlState, string constraint)

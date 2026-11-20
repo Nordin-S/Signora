@@ -23,7 +23,8 @@ public enum MediaAssetStatus
 
 /// <summary>
 /// An uploaded original (database-schema.md §2.4). Devices never receive it, only its renditions.
-/// Soft-deleted, because deployments may still reference its renditions (§4.3).
+/// Soft-deleted, because deployments may still reference its renditions (§4.3); the
+/// <see cref="SignoraDbContext.SoftDeleteFilter"/> filter hides deleted assets.
 /// </summary>
 public sealed class MediaAsset : Entity, IHasCreatedAt, ITenantOwned
 {
@@ -98,6 +99,7 @@ internal sealed class MediaAssetConfiguration : IEntityTypeConfiguration<MediaAs
             .HasDatabaseName("media_asset_org_created_idx");
         // Lookups by the original's checksum (CLAUDE.md: media checksums are indexed).
         e.HasIndex(a => new { a.OrganizationId, a.ChecksumSha256 }).HasDatabaseName("media_asset_checksum_idx");
+        e.HasQueryFilter(SignoraDbContext.SoftDeleteFilter, a => a.DeletedAt == null);
         e.Property(a => a.Version).IsRowVersion();
     }
 }
