@@ -32,10 +32,14 @@ public static class DeviceAuthChallengeQueries
         this DbSet<DeviceAuthChallenge> challenges,
         Guid challengeId,
         DateTimeOffset now,
-        CancellationToken ct) =>
-        await challenges
+        CancellationToken ct)
+    {
+        // Npgsql writes timestamptz only with a zero offset.
+        now = now.ToUniversalTime();
+        return await challenges
             .Where(c => c.Id == challengeId && c.ConsumedAt == null && c.ExpiresAt > now)
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.ConsumedAt, now), ct) == 1;
+    }
 }
 
 internal sealed class DeviceAuthChallengeConfiguration : IEntityTypeConfiguration<DeviceAuthChallenge>

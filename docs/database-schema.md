@@ -106,7 +106,7 @@ CREATE TABLE device (
 CREATE INDEX device_org_name_idx     ON device (organization_id, name);
 CREATE INDEX device_org_location_idx ON device (organization_id, location);
 
--- Pairing requests from unclaimed devices. NOT tenant-owned until claimed.
+-- Pairing requests from unclaimed devices. Platform table; organization_id only records the claim (§3).
 CREATE TABLE device_pairing (
   id               uuid PRIMARY KEY DEFAULT uuidv7(),
   code             text NOT NULL CHECK (code ~ '^[0-9A-HJKMNP-TV-Z]{8}$'),  -- Crockford base32

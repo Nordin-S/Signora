@@ -4,32 +4,40 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Signora.Core.CrossTenant;
 using Signora.Core.Data;
 using Signora.Core.Devices;
+using Signora.Core.Organizations;
 using Signora.Testing;
 
 namespace Signora.Core.Tests.CrossTenant;
 
 /// <summary>
 /// The recurring jobs of database-schema.md §4.1. They run like the worker runs them: without a
-/// tenant, across every organization. Tests share the database, so each checks only its own rows.
+/// tenant, across every organization. They delete other tests' rows too, so each test gets a
+/// database of its own.
 /// </summary>
-public sealed class MaintenanceJobTests(PostgresFixture postgres)
+public sealed class MaintenanceJobTests(PostgresFixture postgres) : IAsyncLifetime
 {
+    private string _database = "";
+
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public async ValueTask InitializeAsync() => _database = await postgres.CreateDatabaseAsync();
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     [Fact]
     public async Task PruneAuthArtifacts_deletes_expired_tokens_in_every_organization()
     {
         var now = DateTimeOffset.UtcNow;
-        var a = await postgres.TenantAsync();
-        var b = await postgres.TenantAsync();
-        var expiredA = await TokenAsync(a.Organization.Id, now.AddMinutes(-1));
-        var expiredB = await TokenAsync(b.Organization.Id, now.AddMinutes(-1));
-        var live = await TokenAsync(a.Organization.Id, now.AddMinutes(10));
+        var a = await OrganizationAsync();
+        var b = await OrganizationAsync();
+        var expiredA = await TokenAsync(a, now.AddMinutes(-1));
+        var expiredB = await TokenAsync(b, now.AddMinutes(-1));
+        var live = await TokenAsync(a, now.AddMinutes(10));
 
         await RunAsync(db => new PruneAuthArtifacts(db, TimeProvider.System, NullLogger<PruneAuthArtifacts>.Instance).RunAsync(Ct));
 
-        await using var asA = postgres.CreateContext(a.Organization.Id);
-        await using var asB = postgres.CreateContext(b.Organization.Id);
+        await using var asA = Db(a);
+        await using var asB = Db(b);
         Assert.False(await asA.DeviceAccessTokens.AnyAsync(t => t.TokenHash == expiredA, Ct));
         Assert.False(await asB.DeviceAccessTokens.AnyAsync(t => t.TokenHash == expiredB, Ct));
         Assert.True(await asA.DeviceAccessTokens.AnyAsync(t => t.TokenHash == live, Ct));
@@ -42,63 +50,84 @@ public sealed class MaintenanceJobTests(PostgresFixture postgres)
         var consumed = await ChallengeAsync(now.AddSeconds(60));
         var expired = await ChallengeAsync(now.AddSeconds(-1));
         var open = await ChallengeAsync(now.AddSeconds(60));
-        await using (var db = postgres.CreateContext())
+        await using (var db = Db())
         {
             Assert.True(await db.DeviceAuthChallenges.TryConsumeAsync(consumed, now, Ct));
         }
 
         await RunAsync(db => new PruneAuthArtifacts(db, TimeProvider.System, NullLogger<PruneAuthArtifacts>.Instance).RunAsync(Ct));
 
-        await using var check = postgres.CreateContext();
-        var left = await check.DeviceAuthChallenges.Where(c => c.Id == consumed || c.Id == expired || c.Id == open).Select(c => c.Id).ToListAsync(Ct);
-        Assert.Equal([open], left);
+        await using var check = Db();
+        Assert.Equal([open], await check.DeviceAuthChallenges.Select(c => c.Id).ToListAsync(Ct));
     }
 
     [Fact]
     public async Task PruneAuthArtifacts_deletes_pairings_unclaimed_for_24_hours()
     {
         var now = DateTimeOffset.UtcNow;
-        var tenant = await postgres.TenantAsync();
-        var (device, _) = await postgres.PairedDeviceAsync(tenant.Organization.Id);
+        var organization = await OrganizationAsync();
+        var (device, _) = await PairedDeviceAsync(organization);
         var stale = await PairingAsync(now.AddHours(-25));
         var recent = await PairingAsync(now.AddHours(-23));
-        var claimed = await PairingAsync(now.AddHours(-25), claim: (tenant.Organization.Id, device.Id));
+        var claimed = await PairingAsync(now.AddHours(-25), claim: (organization, device.Id));
 
         await RunAsync(db => new PruneAuthArtifacts(db, TimeProvider.System, NullLogger<PruneAuthArtifacts>.Instance).RunAsync(Ct));
 
-        await using var check = postgres.CreateContext();
-        var left = await check.DevicePairings.Where(p => p.Id == stale || p.Id == recent || p.Id == claimed).Select(p => p.Id).ToListAsync(Ct);
+        await using var check = Db();
+        var left = await check.DevicePairings.Select(p => p.Id).ToListAsync(Ct);
         Assert.Equal(new[] { recent, claimed }.Order(), left.Order());
+        Assert.DoesNotContain(stale, left);
     }
 
     [Fact]
     public async Task PruneHeartbeats_deletes_samples_older_than_30_days_in_every_organization()
     {
         var now = DateTimeOffset.UtcNow;
-        var a = await postgres.TenantAsync();
-        var b = await postgres.TenantAsync();
-        var oldA = await HeartbeatAsync(a.Organization.Id, now.AddDays(-31));
-        var oldB = await HeartbeatAsync(b.Organization.Id, now.AddDays(-31));
-        var recent = await HeartbeatAsync(a.Organization.Id, now.AddDays(-29));
+        var a = await OrganizationAsync();
+        var b = await OrganizationAsync();
+        var oldA = await HeartbeatAsync(a, now.AddDays(-31));
+        var oldB = await HeartbeatAsync(b, now.AddDays(-31));
+        var recent = await HeartbeatAsync(a, now.AddDays(-29));
 
         await RunAsync(db => new PruneHeartbeats(db, TimeProvider.System, NullLogger<PruneHeartbeats>.Instance).RunAsync(Ct));
 
-        await using var asA = postgres.CreateContext(a.Organization.Id);
-        await using var asB = postgres.CreateContext(b.Organization.Id);
+        await using var asA = Db(a);
+        await using var asB = Db(b);
         Assert.Equal([recent], await asA.DeviceHeartbeats.Where(h => h.Id == oldA || h.Id == recent).Select(h => h.Id).ToListAsync(Ct));
         Assert.False(await asB.DeviceHeartbeats.AnyAsync(h => h.Id == oldB, Ct));
     }
 
+    private SignoraDbContext Db(Guid? organizationId = null, TimeProvider? time = null) =>
+        PostgresFixture.CreateContext(_database, organizationId, time);
+
     /// <summary>As the worker runs a job: its own context, no tenant.</summary>
     private async Task RunAsync(Func<SignoraDbContext, Task> job)
     {
-        await using var db = postgres.CreateContext();
+        await using var db = Db();
         await job(db);
+    }
+
+    private async Task<Guid> OrganizationAsync()
+    {
+        var organization = new Organization { Name = "Tenant " + Guid.CreateVersion7().ToString("N")[^8..] };
+        await using var db = Db();
+        db.Organizations.Add(organization);
+        await db.SaveChangesAsync(Ct);
+        return organization.Id;
+    }
+
+    private async Task<(Device Device, DeviceCredential Credential)> PairedDeviceAsync(Guid organizationId)
+    {
+        var (device, credential) = Seed.PairedDevice();
+        await using var db = Db(organizationId);
+        db.AddRange(device, credential);
+        await db.SaveChangesAsync(Ct);
+        return (device, credential);
     }
 
     private async Task<byte[]> TokenAsync(Guid organizationId, DateTimeOffset expiresAt)
     {
-        var (device, credential) = await postgres.PairedDeviceAsync(organizationId);
+        var (device, credential) = await PairedDeviceAsync(organizationId);
         var token = new DeviceAccessToken
         {
             TokenHash = RandomNumberGenerator.GetBytes(32),
@@ -106,7 +135,7 @@ public sealed class MaintenanceJobTests(PostgresFixture postgres)
             CredentialId = credential.Id,
             ExpiresAt = expiresAt,
         };
-        await using var db = postgres.CreateContext(organizationId);
+        await using var db = Db(organizationId);
         db.DeviceAccessTokens.Add(token);
         await db.SaveChangesAsync(Ct);
         return token.TokenHash;
@@ -115,7 +144,7 @@ public sealed class MaintenanceJobTests(PostgresFixture postgres)
     private async Task<Guid> ChallengeAsync(DateTimeOffset expiresAt)
     {
         var challenge = new DeviceAuthChallenge { Nonce = RandomNumberGenerator.GetBytes(32), ExpiresAt = expiresAt };
-        await using var db = postgres.CreateContext();
+        await using var db = Db();
         db.DeviceAuthChallenges.Add(challenge);
         await db.SaveChangesAsync(Ct);
         return challenge.Id;
@@ -134,7 +163,7 @@ public sealed class MaintenanceJobTests(PostgresFixture postgres)
             OrganizationId = claim?.OrganizationId,
             DeviceId = claim?.DeviceId,
         };
-        await using var db = postgres.CreateContext(time: new FixedTime(createdAt));
+        await using var db = Db(time: new FixedTime(createdAt));
         db.DevicePairings.Add(pairing);
         await db.SaveChangesAsync(Ct);
         return pairing.Id;
@@ -142,9 +171,9 @@ public sealed class MaintenanceJobTests(PostgresFixture postgres)
 
     private async Task<Guid> HeartbeatAsync(Guid organizationId, DateTimeOffset recordedAt)
     {
-        var (device, _) = await postgres.PairedDeviceAsync(organizationId);
+        var (device, _) = await PairedDeviceAsync(organizationId);
         var heartbeat = new DeviceHeartbeat { DeviceId = device.Id, RecordedAt = recordedAt, PlayerStatus = PlayerStatus.Idle };
-        await using var db = postgres.CreateContext(organizationId);
+        await using var db = Db(organizationId);
         db.DeviceHeartbeats.Add(heartbeat);
         await db.SaveChangesAsync(Ct);
         return heartbeat.Id;

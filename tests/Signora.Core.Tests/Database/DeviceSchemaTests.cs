@@ -16,7 +16,8 @@ public sealed class DeviceSchemaTests(PostgresFixture postgres)
     public async Task A_challenge_is_consumed_once()
     {
         var challenge = await ChallengeAsync(expiresIn: TimeSpan.FromSeconds(60));
-        var now = DateTimeOffset.UtcNow;
+        // A local time with an offset, which Npgsql would refuse unconverted.
+        var now = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(2));
 
         await using var db = postgres.CreateContext();
 

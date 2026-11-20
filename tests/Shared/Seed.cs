@@ -46,7 +46,18 @@ public static class Seed
     /// <summary>A device of <paramref name="organizationId"/> as a claim leaves it: activated, with an active credential.</summary>
     public static async Task<(Device Device, DeviceCredential Credential)> PairedDeviceAsync(this PostgresFixture postgres, Guid organizationId)
     {
-        var device = new Device { Name = "Screen " + Guid.CreateVersion7().ToString()[..8], ActivatedAt = DateTimeOffset.UtcNow };
+        var (device, credential) = PairedDevice();
+        await using var db = postgres.CreateContext(organizationId);
+        db.AddRange(device, credential);
+        await db.SaveChangesAsync(Ct);
+        return (device, credential);
+    }
+
+    /// <summary>The unsaved rows of <see cref="PairedDeviceAsync"/>, for a test with its own database.</summary>
+    public static (Device Device, DeviceCredential Credential) PairedDevice()
+    {
+        // The random tail: a UUIDv7 starts with its timestamp.
+        var device = new Device { Name = "Screen " + Guid.CreateVersion7().ToString("N")[^8..], ActivatedAt = DateTimeOffset.UtcNow };
         var (publicKey, fingerprint) = DeviceKey();
         var credential = new DeviceCredential
         {
@@ -55,9 +66,6 @@ public static class Seed
             KeyFingerprint = fingerprint,
             Status = CredentialStatus.Active,
         };
-        await using var db = postgres.CreateContext(organizationId);
-        db.AddRange(device, credential);
-        await db.SaveChangesAsync(Ct);
         return (device, credential);
     }
 
