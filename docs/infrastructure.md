@@ -184,11 +184,11 @@ All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z
 5. Hash the outputs. Upload to `renditions/<org>/<sha256>.<ext>` and `thumbnails/<org>/<assetId>.webp`. Upsert `media_rendition`, then set `status=ready` and `processed_at`.
 6. Delete `/scratch/<assetId>/` in a `finally` block.
 
-After step 5 the job queues the rotations the organization uses today: it inserts a `queued` `rotated_rendition` for each rotation other than 0 in `SELECT DISTINCT rotation FROM device WHERE organization_id = @org AND revoked_at IS NULL` (§4.2). The asset is `ready` once its rotation-0 rendition exists; a rotated rendition that fails never fails the asset.
+After step 5 the job queues the rotations the organization uses today: each distinct rotation other than 0 among the organization's devices that are not revoked (a query through the tenant filter, with the job's `TenantContext` set to the asset's organization), queued as in database-schema.md §2.6.1 (§4.2). The asset is `ready` once its rotation-0 rendition exists; a rotated rendition that fails never fails the asset.
 
 ### 4.2 Rotated renditions (D26)
 
-The device never rotates media, so a device with `rotation` 90, 180 or 270 plays renditions turned clockwise by that angle (player-spec.md §7.4 has the convention). Each is made from the **rotation-0 rendition** (not the original), so it is a fixed function of that rendition's checksum: a deployment resolves to the same files for every rotation, before and after a reprocess, and the transcode is a quick 1080p one. Settings are those of §4.1 step 4 without scaling, frame-rate or HDR steps, and with one operation added:
+The device never rotates media, so a device with `rotation` 90, 180 or 270 plays renditions turned clockwise by that angle (player-spec.md §7.4 has the convention). Each is made from the **rotation-0 rendition** (not the original), so it is a fixed function of that rendition's checksum: a deployment resolves to the same files for every rotation, before and after a reprocess, and the transcode is a quick 1080p one. Video keeps §4.1 step 4's encoder settings, with `RATE` taken from the base rendition's frame rate and `-c:a copy` for the audio, but no scaling, frame-rate or HDR filters. Images keep `image_1080p`'s output options (`[Q=88,strip,optimize_coding]`, or the PNG options for alpha). One operation is added:
 
 | Rotation | Video (`-vf`) | Image |
 | --- | --- | --- |
@@ -198,12 +198,12 @@ The device never rotates media, so a device with `rotation` 90, 180 or 270 plays
 
 A landscape video's 90° rendition is a 1080×1920 file, which the Pi 4 decodes on its zero-copy path without drops (spike S2, `player/spike/results/pi4/S2-prerotated.json`). The renderer's fit needs no change: fitting a rotated file into the landscape output gives the same picture as fitting the original into the rotated screen.
 
-**Queue.** `rotated_rendition` rows are the queue (database-schema.md §2.4). They are inserted as `queued`, in the same transaction as their cause:
+**Queue.** `rotated_rendition` rows are the queue (database-schema.md §2.4). They are queued (the upsert in database-schema.md §2.6.1) in the same transaction as their cause:
 - `ProcessMediaAsset`, for the rotations in use (§4.1);
 - an assignment (deploy, redeploy, or a display change that re-resolves the open deployment) whose device rotation lacks renditions; it also writes `device_pending_assignment` (database-schema.md §2.6.1);
 - a change of `organization.fallback_asset_id`, for every rotation in use.
 
-**`ProcessRotations`** (queue `media`) runs every minute and is also enqueued after each of those commits. It claims `queued` rows one at a time (`FOR UPDATE SKIP LOCKED`), renders, uploads to `renditions/<org>/<sha256>.<ext>` and marks the row `ready`, or `failed` with a `failure_code` (timeouts as in §4.1: 4× the duration plus 10 minutes). A row whose base rendition object is gone fails with `base_missing`. Then, on every run, including runs that found nothing to do, it resolves pending assignments: each `preparing` row whose renditions are all `ready` is assigned like a deploy and deleted; one with a `failed` rendition becomes `failed`. Reprocessing or redeploying puts `failed` renditions back to `queued` (`attempts + 1`) and the pending row back to `preparing`.
+**`ProcessRotations`** (queue `media`) runs every minute and is also enqueued after each of those commits. It claims one `queued` row at a time in a short transaction (`FOR UPDATE SKIP LOCKED`, set `processing` and `claimed_at`), renders and uploads outside any transaction to `renditions/<org>/<sha256>.<ext>`, then marks the row `ready`, or `failed` with a `failure_code` (timeouts as in §4.1: 4× the duration plus 10 minutes). A `processing` row whose claim is older than its timeout plus 5 minutes (a dead worker) goes back to `queued`. A row whose base rendition object is gone fails with `base_missing`. Then, on every run, including runs that found nothing to do, it resolves pending assignments (database-schema.md §2.6.1 has the locking): each `preparing` row whose renditions are all `ready` is assigned like a deploy and deleted; one with a `failed` rendition becomes `failed`. A new cause for a failed rendition (a reprocess, deploy, redeploy or display change) queues it again and puts the pending row back to `preparing`. These scans span organizations, so they live in `Signora.Core/CrossTenant/`; the work on each row runs under that row's `TenantContext`.
 
 Hangfire queues are `media` (worker count 1, configurable) and `maintenance` (worker count 1).
 

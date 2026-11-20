@@ -348,8 +348,9 @@ Devices pick up the change at their next check-in (≤ 30 s).
   "id": "0193...", "version": 5, "campaign": { "id": "...", "name": "Reception" },
   "createdAt": "...", "createdBy": { "id": "...", "email": "..." },
   "itemCount": 4, "totalBytes": 48000000,
-  "summary": { "total": 12, "preparing": 0, "active": 9, "pending": 1, "downloading": 1, "failed": 1, "superseded": 0 },
-  // preparing: devices whose device_pending_assignment points here (listed in devices with "status": "preparing")
+  "summary": { "total": 12, "preparing": 0, "preparingFailed": 0, "active": 9, "pending": 1, "downloading": 1, "failed": 1, "superseded": 0 },
+  // preparing / preparingFailed: devices whose device_pending_assignment points here, listed in devices with
+  // "status": "preparing" or "preparing_failed" (error rendition_failed) and no manifestHash (D26)
   "devices": [
     { "device": { "id": "...", "name": "Entrance TV", "status": "online" },
       "manifestHash": "sha256:9f2c...",
