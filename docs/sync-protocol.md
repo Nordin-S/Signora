@@ -196,7 +196,7 @@ stateDiagram-v2
 | Field | Resolution |
 | --- | --- |
 | `rotation` | `device.rotation`. Item and fallback checksums refer to the renditions rotated for it (D26); the device rotates only its own screens |
-| `width`/`height` | `device.resolution_override_*` if set. Otherwise the detected mode capped to 1920×1080 (4K TVs are driven at 1080p in the MVP). Otherwise 1920×1080. This is the *output mode* in landscape terms; media arrives already rotated (D26). |
+| `width`/`height` | `device.resolution_override_*` if set. Otherwise the detected mode if it fits within 1920×1080. Otherwise (no mode detected, 4K, or any larger or wider mode such as 1920×1200 or 2560×1080) it falls back to 1920×1080, the mode the player forces at boot (player-spec.md §2.5; 4K TVs are driven at 1080p in the MVP). This is the *output mode* in landscape terms; media arrives already rotated (D26). |
 | item `fit` | `advertisement.fit` → `device.default_fit` → `organization.default_fit` |
 | item `background` | `advertisement.background_color` → `organization.default_background_color` |
 | `fallback` | `organization.fallback_asset_id`'s `image_1080p` rendition for the device's rotation, or `null` (black) |

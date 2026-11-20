@@ -61,7 +61,7 @@ flowchart LR
 
 | # | Boundary | What crosses it | Trust rule |
 | --- | --- | --- | --- |
-| B1 | Browser → API | Cookie-authenticated management calls | Server re-reads role and tenant on every request; antiforgery on unsafe methods |
+| B1 | Browser → API | Cookie-authenticated management calls, including device management (`/api/v1/devices`: create, update, claim, revoke) | Server re-reads role and tenant on every request; antiforgery on unsafe methods; device changes need Admin, and claims are rate-limited per user (PAIR-1) |
 | B2 | Device → API | Unauthenticated pairing and token calls; token-authenticated device calls | Everything a device sends is untrusted input, including what a paired device sends |
 | B3 | Cloudflare → API | All public traffic, over the tunnel | The API trusts `CF-Connecting-IP` because only `cloudflared` reaches it |
 | B4 | Clients → object storage | Presigned PUT (uploads) and GET (media, releases) | Short-lived, scoped URLs; devices verify every file's checksum |
@@ -83,7 +83,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | PAIR-5 | E | Getting an attacker-held device claimed into an organization (social engineering) | Needs an Admin to type the attacker's code. A claimed device only receives what is deployed to it | Accepted (R7) |
 | PAIR-6 | D | Flooding `/device/v1/pairing` to fill the table or exhaust codes | Per-IP and WAF rate limits; `PruneAuthArtifacts` deletes unclaimed pairings after 24 h; 2⁴⁰ code space | Covered |
 | PAIR-7 | D | **Legitimate installs hit the device limits.** An unclaimed screen asks for a code every 15 min and polls challenge + token every 5 s, so the old 10/hour pairing and 60/min token limits per IP stalled any site with 3 or more unclaimed screens behind one NAT | App and WAF limits sized for 25 unclaimed screens per IP: pairing 120/hour (burst 30), challenge + token 900/min, WAF 100 requests per 10 s | **Gap G1** |
-| PAIR-8 | S | A **revoked** key starts a new pairing and gets claimed again | A claim of a pairing whose key has a revoked credential fails with the usual `404 pairing_code_invalid`; the device learns it is revoked from its own signed `/token` poll. `/pairing` itself stays silent, so it reveals nothing | **Gap G2** |
+| PAIR-8 | S | A **revoked** key starts a new pairing and gets claimed again | A claim of a pairing whose key has a credential in any organization, revoked or active, fails with the usual `404 pairing_code_invalid` (`POST /api/v1/devices/claim`, api-spec.md §4.2); the device learns it is revoked from its own signed `/token` poll. `/pairing` itself stays silent, so it reveals nothing | Covered (G2) |
 | PAIR-9 | T, D | Unauthenticated `deviceInfo` is unbounded and later shown to Admins | Only the documented fields, bounded strings, 4 KB total; rendered as text | **Gap G3** |
 | PAIR-10 | I | The code leaks through the QR flow (URL logs, referrers) | The code is in the URL fragment and in `sessionStorage` only (D24) | Covered |
 | PAIR-11 | S | A sticker with a different QR code over the screen sends the installer to a phishing page | The typed code and the dashboard hostname are on screen too; the claim page is only on `app.example.com` | Accepted (R7) |
@@ -170,7 +170,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | Gap | Threats | Change | Doc | Lands in |
 | --- | --- | --- | --- | --- |
 | G1 | PAIR-7 | Device limits sized for 25 unclaimed screens per IP: pairing 120/hour (burst 30), challenge + token 900/min, WAF 100 per 10 s | api-spec.md §7; infrastructure.md §5.4 | M1 (app), M7 (WAF) |
-| G2 | PAIR-8 | A claim never binds a key with a revoked credential (`404 pairing_code_invalid`) | api-spec.md §4.2; sync-protocol.md §3.2 | M1 |
+| G2 | PAIR-8 | A claim never binds a key with a revoked credential (`404 pairing_code_invalid`) | api-spec.md §4.2; sync-protocol.md §3.2 | M1 (#43, closed) |
 | G3 | PAIR-9, DEV-3 | `deviceInfo` and `inventory`: documented fields only, string length caps, 4 KB and 16 KB totals; device-supplied text is rendered as text only | api-spec.md §8.1, §8.2 | M1 |
 | G4 | PAIR-12, TOK-8 | `device.pairing_rejected` at most once per client IP per hour; `device.token_denied` at most once per credential per hour | api-spec.md §6 | M1 |
 | G5 | TOK-3 | Strict Ed25519 verification through a vetted library; public keys that are not valid, non-low-order points are rejected at pairing (`400`) | api-spec.md §8.1 | M1 |

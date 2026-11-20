@@ -119,6 +119,433 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    q?: string;
+                    status?: string[];
+                    location?: string;
+                    limit?: number;
+                    cursor?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeviceList"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["CreateDeviceRequest"];
+                };
+            };
+            responses: {
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeviceDetail"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeviceDetail"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["UpdateDeviceRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeviceDetail"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Precondition Failed */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        trace?: never;
+    };
+    "/api/v1/devices/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ClaimDeviceRequest"];
+                };
+            };
+            responses: {
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeviceDetail"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Precondition Failed */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeviceDetail"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/device/v1/pairing": {
         parameters: {
             query?: never;
@@ -333,6 +760,83 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
         };
+        ClaimDeviceRequest: {
+            code: string;
+            /** Format: uuid */
+            deviceId: null | string;
+            name: null | string;
+            location: null | string;
+            /** Format: int32 */
+            rotation: null | number;
+            resolutionOverride: null | components["schemas"]["Resolution"];
+            defaultFit: null | components["schemas"]["Fit"];
+        };
+        CreateDeviceRequest: {
+            name: string;
+            location: null | string;
+            /** Format: int32 */
+            rotation: null | number;
+            resolutionOverride: null | components["schemas"]["Resolution"];
+            defaultFit: null | components["schemas"]["Fit"];
+        };
+        DetectedDisplay: {
+            connected: null | boolean;
+            /** Format: int32 */
+            width: null | number;
+            /** Format: int32 */
+            height: null | number;
+            /** Format: float */
+            refreshHz: null | number;
+        };
+        DeviceDetail: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            location: null | string;
+            status: components["schemas"]["DeviceStatus"];
+            /** Format: date-time */
+            lastSeenAt: null | string;
+            /** Format: date-time */
+            activatedAt: null | string;
+            /** Format: date-time */
+            revokedAt: null | string;
+            display: components["schemas"]["DeviceDisplay"];
+            reported: null | components["schemas"]["DeviceReported"];
+            health: null | components["schemas"]["DeviceHealth"];
+            player: null | components["schemas"]["DevicePlayer"];
+            inventory: null | components["schemas"]["DeviceInventory"];
+            /** Format: date-time */
+            createdAt: string;
+        };
+        DeviceDisplay: {
+            /** Format: int32 */
+            rotation: number;
+            resolutionOverride: null | components["schemas"]["Resolution"];
+            defaultFit: null | components["schemas"]["Fit"];
+            detected: null | components["schemas"]["DetectedDisplay"];
+            effective: components["schemas"]["Resolution"];
+        };
+        DeviceEdid: {
+            manufacturer: null | string;
+            model: null | string;
+            serial: null | string;
+            preferredMode: null | string;
+        };
+        DeviceHealth: {
+            /** Format: float */
+            cpuPercent: null | number;
+            /** Format: float */
+            memoryPercent: null | number;
+            /** Format: float */
+            cpuTempC: null | number;
+            throttled: null | boolean;
+            /** Format: int64 */
+            diskFreeBytes: null | number;
+            /** Format: int64 */
+            diskTotalBytes: null | number;
+            /** Format: int64 */
+            uptimeSeconds: null | number;
+        };
         DeviceInfo: {
             model?: null | string;
             serial?: null | string;
@@ -340,6 +844,70 @@ export interface components {
             playerVersion?: null | string;
             hostname?: null | string;
         };
+        DeviceInventory: {
+            model: null | string;
+            serial: null | string;
+            os: null | string;
+            kernel: null | string;
+            rendererVersion: null | string;
+            mpvVersion: null | string;
+            network: null | components["schemas"]["DeviceNetworkInterface"][];
+            edid: null | components["schemas"]["DeviceEdid"];
+            modes: null | string[];
+        };
+        DeviceList: {
+            items: components["schemas"]["DeviceListItem"][];
+            nextCursor: null | string;
+        };
+        DeviceListDisplay: {
+            /** Format: int32 */
+            rotation: number;
+            resolutionOverride: null | components["schemas"]["Resolution"];
+            defaultFit: null | components["schemas"]["Fit"];
+            effective: components["schemas"]["Resolution"];
+        };
+        DeviceListItem: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            location: null | string;
+            status: components["schemas"]["DeviceStatus"];
+            /** Format: date-time */
+            lastSeenAt: null | string;
+            /** Format: date-time */
+            activatedAt: null | string;
+            /** Format: date-time */
+            revokedAt: null | string;
+            display: components["schemas"]["DeviceListDisplay"];
+            reported: null | components["schemas"]["DeviceReported"];
+            health: null | components["schemas"]["DeviceHealth"];
+            player: null | components["schemas"]["DevicePlayer"];
+            /** Format: date-time */
+            createdAt: string;
+        };
+        DeviceNetworkInterface: {
+            name: null | string;
+            mac: null | string;
+            ipv4: null | string[];
+            wifiSsid: null | string;
+            /** Format: int32 */
+            signalDbm: null | number;
+        };
+        DevicePlayer: {
+            version: null | string;
+            updateState: null | components["schemas"]["PlayerUpdateState"];
+        };
+        DeviceReported: {
+            playerStatus: null | components["schemas"]["PlayerStatus"];
+            /** Format: uuid */
+            deploymentId: null | string;
+            manifestHash: null | string;
+            /** Format: date-time */
+            lastSyncAt: null | string;
+            clockSynced: null | boolean;
+        };
+        /** @enum {unknown} */
+        DeviceStatus: "pending" | "online" | "offline" | "degraded" | "revoked";
         /** @enum {unknown} */
         Fit: "contain" | "cover" | "stretch" | "native";
         HttpValidationProblemDetails: {
@@ -398,6 +966,14 @@ export interface components {
             pollIntervalSeconds: number;
             claimUrl: string;
         };
+        /** @enum {unknown} */
+        PlayerStatus: "pairing" | "idle" | "playing" | "fallback" | "error" | null;
+        PlayerUpdateState: {
+            pendingVersion: null | string;
+            failedVersion: null | string;
+            /** Format: date-time */
+            failedAt: null | string;
+        };
         ProblemDetails: {
             type?: null | string;
             title?: null | string;
@@ -409,6 +985,12 @@ export interface components {
             code: string;
             /** @description Trace ID, as in the JSON logs. */
             traceId: string;
+        };
+        Resolution: {
+            /** Format: int32 */
+            width: number;
+            /** Format: int32 */
+            height: number;
         };
         /** @enum {unknown} */
         Role: "viewer" | "editor" | "administrator" | "owner";
@@ -426,6 +1008,14 @@ export interface components {
             deviceId: string;
             /** Format: uuid */
             organizationId: string;
+        };
+        UpdateDeviceRequest: {
+            name?: null | string;
+            location?: null | string;
+            /** Format: int32 */
+            rotation?: null | number;
+            resolutionOverride?: null | components["schemas"]["Resolution"];
+            defaultFit?: null | components["schemas"]["Fit"];
         };
     };
     responses: never;

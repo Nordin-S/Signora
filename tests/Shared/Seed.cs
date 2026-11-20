@@ -77,4 +77,31 @@ public static class Seed
     }
 
     public static string UniqueEmail() => $"{Guid.CreateVersion7()}@example.com";
+
+    /// <summary>
+    /// An open pairing, as <c>POST /device/v1/pairing</c> leaves it: a random code, and a new key
+    /// unless <paramref name="publicKey"/> reuses one.
+    /// </summary>
+    public static async Task<DevicePairing> PairingAsync(this PostgresFixture postgres, byte[]? publicKey = null, TimeSpan? expiresIn = null)
+    {
+        publicKey ??= DeviceKey().PublicKey;
+        var pairing = new DevicePairing
+        {
+            Code = PairingCode(),
+            PublicKey = publicKey,
+            KeyFingerprint = Convert.ToHexStringLower(SHA256.HashData(publicKey)),
+            ExpiresAt = DateTimeOffset.UtcNow + (expiresIn ?? TimeSpan.FromMinutes(15)),
+        };
+        await using var db = postgres.CreateContext();
+        db.DevicePairings.Add(pairing);
+        await db.SaveChangesAsync(Ct);
+        return pairing;
+    }
+
+    /// <summary>8 random symbols of Crockford base32 (40 bits, so unique enough among open pairings).</summary>
+    public static string PairingCode()
+    {
+        const string alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+        return new string(RandomNumberGenerator.GetItems<char>(alphabet, 8));
+    }
 }

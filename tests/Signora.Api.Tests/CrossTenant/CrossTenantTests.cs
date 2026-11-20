@@ -1,8 +1,10 @@
 using System.Net;
+using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Signora.Core.Devices;
 using Signora.Core.Organizations;
 using Signora.Testing;
 
@@ -25,6 +27,16 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
 
         using var request = new HttpRequestMessage(new HttpMethod(endpoint.Method), TestApi.AppHost + endpoint.Path(world));
         TestAuth.SignIn(request.Headers, world.A.UserId, world.A.OrganizationId);
+        if (endpoint.Body is { } body)
+        {
+            request.Content = JsonContent.Create(body(world));
+        }
+
+        if (endpoint.Method != "GET")
+        {
+            TestAuth.AddAntiforgery(request, app, world.A.UserId);
+        }
+
         using var response = await client.SendAsync(request, Ct);
 
         if (endpoint.Check is null)
@@ -67,11 +79,19 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
         Assert.Equal(CrossTenantEndpoints.All.Select(c => c.Name).Order(), mapped);
     }
 
-    private async Task<CrossTenantWorld> SeedAsync() => new(await SeedTenantAsync(), await SeedTenantAsync());
+    private async Task<CrossTenantWorld> SeedAsync() =>
+        new(await SeedTenantAsync(), await SeedTenantAsync(), (await postgres.PairingAsync()).Code);
 
     private async Task<CrossTenantWorld.Tenant> SeedTenantAsync()
     {
         var seeded = await postgres.TenantAsync(Role.Owner);
-        return new CrossTenantWorld.Tenant(seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id);
+        var device = new Device { Name = "Pending" };
+        await using (var db = postgres.CreateContext(seeded.Organization.Id))
+        {
+            db.Devices.Add(device);
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+
+        return new CrossTenantWorld.Tenant(seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id);
     }
 }

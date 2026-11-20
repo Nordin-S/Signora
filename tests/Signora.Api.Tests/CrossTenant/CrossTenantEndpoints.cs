@@ -27,6 +27,24 @@ internal static class CrossTenantEndpoints
             var body = await response.Content.ReadFromJsonAsync<IdOnly>(ct);
             Assert.Equal(world.A.OrganizationId, body?.Id);
         }),
+        new("GET", "/api/v1/devices", _ => "/api/v1/devices", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Page>(ct);
+            Assert.Equal([world.A.DeviceId], body?.Items.Select(i => i.Id));
+        }),
+        new("POST", "/api/v1/devices", _ => "/api/v1/devices", async (response, world, ct) =>
+        {
+            // There is no organization to pass: the device lands in A.
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<IdOnly>(ct);
+            Assert.NotEqual(world.B.DeviceId, body?.Id);
+        }, _ => new { name = "Created by A" }),
+        new("GET", "/api/v1/devices/{id:guid}", w => $"/api/v1/devices/{w.B.DeviceId}"),
+        new("PATCH", "/api/v1/devices/{id:guid}", w => $"/api/v1/devices/{w.B.DeviceId}", Body: _ => new { name = "Taken" }),
+        // B's pending device with a valid open code: the device is not found, the code stays open.
+        new("POST", "/api/v1/devices/claim", _ => "/api/v1/devices/claim", Body: w => new { code = w.PairingCode, deviceId = w.B.DeviceId }),
+        new("POST", "/api/v1/devices/{id:guid}/revoke", w => $"/api/v1/devices/{w.B.DeviceId}/revoke"),
     ];
 
     public static CrossTenantCase Find(string name) => All.Single(c => c.Name == name);
@@ -34,23 +52,27 @@ internal static class CrossTenantEndpoints
     private sealed record IdOnly(Guid Id);
 
     private sealed record Me(IdOnly User, IdOnly Organization);
+
+    private sealed record Page(IdOnly[] Items);
 }
 
 /// <param name="Method">HTTP method.</param>
 /// <param name="Route">The route pattern as mapped, e.g. <c>/api/v1/members/{id}</c>.</param>
 /// <param name="Path">The request path, filled with org B's IDs.</param>
 /// <param name="Check">Assertion on A's response; null means "404".</param>
+/// <param name="Body">The JSON body, valid apart from B's IDs, so only tenancy can refuse it.</param>
 internal sealed record CrossTenantCase(
     string Method,
     string Route,
     Func<CrossTenantWorld, string> Path,
-    Func<HttpResponseMessage, CrossTenantWorld, CancellationToken, Task>? Check = null)
+    Func<HttpResponseMessage, CrossTenantWorld, CancellationToken, Task>? Check = null,
+    Func<CrossTenantWorld, object>? Body = null)
 {
     public string Name => $"{Method} {Route}";
 }
 
-/// <summary>Two organizations, each with an owner.</summary>
-internal sealed record CrossTenantWorld(CrossTenantWorld.Tenant A, CrossTenantWorld.Tenant B)
+/// <summary>Two organizations, each with an owner and a pending device, and one open pairing code.</summary>
+internal sealed record CrossTenantWorld(CrossTenantWorld.Tenant A, CrossTenantWorld.Tenant B, string PairingCode)
 {
-    internal sealed record Tenant(Guid OrganizationId, Guid UserId, Guid MembershipId);
+    internal sealed record Tenant(Guid OrganizationId, Guid UserId, Guid MembershipId, Guid DeviceId);
 }
