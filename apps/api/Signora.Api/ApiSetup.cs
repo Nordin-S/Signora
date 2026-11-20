@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Signora.Api.Auth;
+using Signora.Api.Devices;
 using Signora.Api.Errors;
 using Signora.Api.Hosting;
 using Signora.Api.Organizations;
@@ -28,8 +29,9 @@ internal static class ApiSetup
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<IAuditActorSource, HttpAuditActorSource>();
         builder.Services.AddScoped<AuditTrail>();
-        // The management session; the device token scheme arrives with pairing (M1).
         builder.Services.AddSignoraAuth(builder.Configuration, builder.Environment);
+        builder.Services.AddDeviceTokenAuth();
+        builder.Services.AddDeviceRateLimits();
         // api-spec.md §2: camelCase (the default) and snake_case enum values, as stored. Numbers
         // are JSON numbers only; the web default would also accept "5", and the contract would say so.
         builder.Services.ConfigureHttpJsonOptions(options =>
@@ -96,16 +98,22 @@ internal static class ApiSetup
             return next(context);
         });
 
+        // Before authentication, so bogus device tokens are limited before they cost a lookup.
+        app.UseDeviceHostRateLimit();
         app.UseAuthentication();
         app.UseTenant();
         app.RequireTenantForAppApi();
         app.RequireAntiforgery();
         app.UseAuthorization();
+        // After authorization: an unauthenticated device request is a 401, not a counted request.
+        app.UseRateLimiter();
 
         app.MapAuthEndpoints();
         app.MapAppApi()
             .MapMeEndpoints()
             .MapOrganizationEndpoints();
+        app.MapDeviceApi()
+            .MapDeviceAuthEndpoints();
         app.MapSpa(hosts);
 
         return app;

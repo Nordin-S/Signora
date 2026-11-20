@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
+using Signora.Api.Devices;
 using Signora.Api.Hosting;
 using Signora.Core.CrossTenant;
 
@@ -13,6 +14,8 @@ namespace Signora.Api.Auth;
 /// </summary>
 internal static partial class AuthSetup
 {
+    /// <summary>Picks <see cref="SessionScheme"/> or <see cref="DeviceTokenAuth.SchemeName"/> by route group.</summary>
+    public const string DefaultScheme = "signora";
     public const string SessionScheme = "session";
     public const string OidcScheme = "oidc";
     public const string SessionCookie = "__Host-signora";
@@ -28,12 +31,17 @@ internal static partial class AuthSetup
     public static IServiceCollection AddSignoraAuth(this IServiceCollection services, IConfiguration configuration, IHostEnvironment environment)
     {
         var settings = AuthSettings.From(configuration, environment);
+        services.AddSingleton(settings);
         services.AddMemoryCache();
         services.AddScoped<LoginBinding>();
         services.AddScoped<SessionLookup>();
         services.AddHostedService<BootstrapOwner>();
 
-        services.AddAuthentication(SessionScheme)
+        services.AddAuthentication(DefaultScheme)
+            // Each route group authenticates with its own scheme only: a session cookie means nothing
+            // on the device API, and a device token nothing anywhere else (CLAUDE.md, API).
+            .AddPolicyScheme(DefaultScheme, null, options => options.ForwardDefaultSelector = context =>
+                context.Request.Path.StartsWithSegments(RouteGroups.DevicePrefix) ? DeviceTokenAuth.SchemeName : SessionScheme)
             .AddCookie(SessionScheme, options =>
             {
                 options.Cookie.Name = SessionCookie;

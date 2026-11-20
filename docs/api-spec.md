@@ -423,7 +423,7 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 
 `auth.login`, `auth.login_denied`, `organization.updated`, `member.added|updated|removed`, `device.created|updated|bulk_updated|claimed|revoked`, `device.command_issued`, `device.pairing_rejected` (rate limit hit), `media.uploaded|deleted|reprocessed`, `advertisement.created|updated|deleted`, `playlist.created|updated|deleted`, `campaign.created|updated|deleted`, `deployment.published|redeployed`, `release.created|published`. Device-originated: `device.token_denied` (revoked key attempted), `device.update_rolled_back`.
 
-The unauthenticated rejections are recorded at most once per window, so an attacker cannot flood the append-only log: `device.pairing_rejected` once per client IP per hour, `device.token_denied` once per credential per hour (security.md PAIR-12, TOK-8). Further hits in the window go to the application log only.
+The unauthenticated rejections are recorded at most once per window, so an attacker cannot flood the append-only log: `device.pairing_rejected` once per client IP per hour, `device.token_denied` once per credential per hour (security.md PAIR-12, TOK-8). Further hits in the window go to the application log only. `device.pairing_rejected` is a platform row (no organization); `device.token_denied` belongs to the credential's organization, targets the `device` and records `credentialId`.
 
 `details` records changed field names with old and new values for settings. It never records secrets, tokens, pairing codes or presigned URLs.
 
@@ -440,11 +440,20 @@ ASP.NET Core rate limiting middleware, with partitions by the key shown. A Cloud
 | --- | --- | --- |
 | `POST /device/v1/pairing` | client IP | 120 / hour (burst 30) |
 | `POST /device/v1/token/challenge`, `/token` | client IP | 900 / min |
-| `POST /device/v1/token` | key fingerprint | 20 / min |
+| `POST /device/v1/token` | key fingerprint | 20 / min (verified signatures only) |
 | Other `/device/v1/*` | device ID | 120 / min |
+| Every `/device/v1/*` request, before authentication | client IP | 3000 / min |
 | `POST /api/v1/devices/claim` | user | 10 / min, 50 / day |
 | Other `/api/v1/*` | user | 600 / min |
 | `/auth/*` | client IP | 30 / min |
+
+A client IP is the IPv4 address, or the IPv6 /64 (one client usually holds a whole /64 and could otherwise rotate through it). The audit windows in §6 use the same key.
+
+`/token` reads the key fingerprint from the body, so the endpoint applies that limit itself, and only once the signature verifies: the fingerprint is no secret, so counting failed attempts would let anyone lock a device out of its tokens. Failed attempts count against the per-IP limit.
+
+The per-IP limit on the whole device API runs before authentication, so a flood of bogus bearer tokens is cut off before each costs a token lookup. It sits above the endpoint limits combined. Pairing and the token exchange ignore any bearer token sent with them.
+
+The limits, like the audit windows in §6, are kept in memory by the one `api` process.
 
 The unauthenticated device limits are sized for a site that powers on 25 unclaimed screens behind one NAT: each asks for a new code every 15 min (4 / hour) and polls challenge + token every 5 s (24 / min) until claimed (security.md PAIR-7).
 
@@ -492,7 +501,10 @@ All device payloads are versioned with the `/device/v1` prefix. Every request se
 // 409 pairing_pending { "pairingExpiresAt": "..." }   key known, code shown, not yet claimed
 // 410 pairing_expired                                  latest pairing for this key expired unclaimed
 // 403 device_revoked                                   key's credential is revoked
-// 401 unknown_key | challenge_invalid
+// 401 unknown_key                                      no pairing or credential has this fingerprint
+// 401 challenge_invalid                                challenge unknown, expired or used, or the signature does not verify
+// 400 validation_failed                                missing challengeId, fingerprint not 64 lowercase hex, signature not 64 bytes
+// 429 rate_limited
 ```
 
 Signed message (UTF-8): `"signora-device-token-v1\n" + challengeId + "\n" + nonce + "\n" + keyFingerprint`, where `nonce` is the base64url string exactly as received.
@@ -500,7 +512,8 @@ Signed message (UTF-8): `"signora-device-token-v1\n" + challengeId + "\n" + nonc
 **Input rules** (security.md PAIR-9, TOK-3):
 - `publicKey` must decode to 32 bytes that form a valid Ed25519 point of full order. The all-zero key and other low-order points are rejected.
 - Signatures are verified strictly (RFC 8032: canonical `S`, canonical point encodings) through a vetted library such as libsodium. Never a hand-written verifier.
-- `deviceInfo` takes only the fields shown: `model`, `playerVersion` and `hostname` up to 100 characters, `serial` up to 64, `macs` up to 8 entries in `aa:bb:cc:dd:ee:ff` form. Unknown fields are dropped. Strings with control characters are rejected. The stored JSON is at most 4 KB.
+- base64url values may omit padding (the server sends them unpadded).
+- `deviceInfo` and each of its fields are optional. It takes only the fields shown: `model`, `playerVersion` and `hostname` up to 100 characters, `serial` up to 64, `macs` up to 8 entries in `aa:bb:cc:dd:ee:ff` form. Unknown fields are dropped. Strings with control or format characters (bidi overrides, zero-width characters) or lone surrogates are rejected. The stored JSON is at most 4 KB.
 - Device-supplied text (here and in check-in `inventory`) is untrusted. The dashboard renders it as text, never as HTML.
 
 The pairing-state and revocation responses (`409`, `410`, `403`) are only returned after the signature verifies against the public key on the pairing or credential row. Nobody can probe pairing or revocation state without the private key.
