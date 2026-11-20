@@ -98,8 +98,8 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 | GET | `/api/v1/devices` | Viewer | `?q&status&location&campaignId&limit&cursor`, sorted by name. `q` matches name or location (case-insensitive substring), `location` matches exactly. `status` takes several values, comma-separated or repeated: `online,degraded`. Default excludes `revoked`. |
 | POST | `/api/v1/devices` | Admin | Create a pending device: `name, location, rotation, resolutionOverride, defaultFit` |
 | GET | `/api/v1/devices/{id}` | Viewer | Device detail |
-| PATCH | `/api/v1/devices/{id}` | Admin | Any field of create. Display changes re-resolve the desired manifest (D7). |
-| POST | `/api/v1/devices/bulk-update` | Admin | `{ deviceIds[≤500], changes: { location?, rotation?, defaultFit? } }` |
+| PATCH | `/api/v1/devices/{id}` | Admin | Any field of create. Display changes re-resolve the desired manifest (D7); a rotation without renditions waits as a pending assignment (D26, sync-protocol.md §9). |
+| POST | `/api/v1/devices/bulk-update` | Admin | `{ deviceIds[≤500], changes: { location?, rotation?, defaultFit? } }` Display changes behave as in PATCH, per device. |
 | POST | `/api/v1/devices/claim` | Admin | Claim by pairing code (below) |
 | POST | `/api/v1/devices/{id}/revoke` | Admin | Revoke (database-schema.md §2.2). `200` with the device detail; revoking a revoked device changes nothing |
 | POST | `/api/v1/devices/{id}/commands` | Admin | `{ type: "reboot" \| "upload_logs", payload: { sinceHours?: 24 } }` |
@@ -156,6 +156,8 @@ With `deviceId`, the device keeps its own settings and the create fields are ign
     "progress": { "bytesDone": 12000000, "bytesTotal": 48000000, "filesDone": 2, "filesTotal": 4 },
     "error": null                          // or { "code": "insufficient_storage", "message": "..." }
   },
+  "pendingAssignment": null,               // or { "deploymentId", "deploymentVersion", "status": "preparing" | "failed",
+                                           //      "error": null | { "code": "rendition_failed" }, "assignedAt" } (D26)
   "reported": {
     "playerStatus": "playing",             // pairing | idle | playing | fallback | error
     "deploymentId": "0193...",
@@ -219,6 +221,7 @@ The browser PUTs the file with `XMLHttpRequest` (for progress events) and then c
     { "profile": "h264_1080p30", "checksum": "sha256:def4...", "sizeBytes": 31457280,
       "mimeType": "video/mp4", "width": 1920, "height": 1080, "durationMs": 20000 }
   ],
+  "rotations": [ { "rotation": 90, "status": "ready" } ],   // rotated renditions of the rendition above (D26); queued | ready | failed
   "usedBy": { "advertisements": 2 },
   "createdAt": "...", "processedAt": "..."
 }
@@ -315,7 +318,8 @@ Playback simulation in the editor runs client-side, from `effectiveDurationSecon
       "currently": { "campaign": "Lunch", "deploymentVersion": 2 },   // null = nothing
       "willPlay":  { "campaign": "Reception", "deploymentVersion": 5 },
       "movesFromCampaign": { "id": "...", "name": "Lunch" },           // D10
-      "downloadBytesEstimate": 41943040 }
+      "downloadBytesEstimate": 41943040,      // null when preparing
+      "preparing": false }                    // true: rotated renditions must be made first (D26)
   ],
   "skipped": [ { "deviceId": "...", "reason": "device_revoked" } ]
 }
@@ -323,15 +327,16 @@ Playback simulation in the editor runs client-side, from `effectiveDurationSecon
 // POST /api/v1/campaigns/{id}/deploy
 { "deviceIds": ["0193...", "0193..."] }
 // 201 → Deployment status (below)
-// 409 deploy_blocked { blocking: [...] }   playlist empty, ad disabled, media not ready, or rendition missing
+// 409 deploy_blocked { blocking: [...] }   playlist empty, ad disabled, media not ready, or rotation-0 rendition missing
+//                                          (missing rotated renditions never block: those devices wait, D26)
 ```
 
 **Deploy transaction** (single DB transaction, `SERIALIZABLE` retry on conflict):
 
 1. Load the playlist → items → advertisements → assets → renditions. Fail with `deploy_blocked` if the playlist is empty, any ad is disabled, or any asset is not `ready`.
 2. Build `snapshot`, insert `deployment` (`version = max + 1`).
-3. For each target device (activated and not revoked): resolve the display (sync-protocol.md §6.3), serialize the manifest, hash it, and upsert `deployment_manifest`.
-4. Supersede open `device_deployment` rows for those devices and insert new `pending` rows.
+3. For each target device (activated and not revoked), delete its `device_pending_assignment`, then resolve the display (sync-protocol.md §6.3), serialize the manifest, hash it, and upsert `deployment_manifest`. If a rotated rendition is missing, upsert `device_pending_assignment` and queue the missing `rotated_rendition` rows instead (database-schema.md §2.6.1).
+4. Supersede the open `device_deployment` rows of the devices that got a manifest and insert new `pending` rows. After commit, enqueue `ProcessRotations` if rows were queued.
 5. Move those devices into this campaign's targets (removing them from others).
 6. Write an audit entry (`deployment.published`, with device IDs and versions).
 
@@ -343,7 +348,10 @@ Devices pick up the change at their next check-in (≤ 30 s).
   "id": "0193...", "version": 5, "campaign": { "id": "...", "name": "Reception" },
   "createdAt": "...", "createdBy": { "id": "...", "email": "..." },
   "itemCount": 4, "totalBytes": 48000000,
-  "summary": { "total": 12, "active": 9, "pending": 1, "downloading": 1, "failed": 1, "superseded": 0 },
+  "summary": { "total": 12, "preparing": 0, "preparingFailed": 0, "active": 9, "pending": 1, "downloading": 1, "failed": 1, "superseded": 0 },
+  // preparing / preparingFailed: devices whose device_pending_assignment points here, listed in devices with
+  // "status": "preparing" or "preparing_failed" (error rendition_failed) and no manifestHash (D26). A device appears once:
+  // one whose open row is this deployment and that waits on a display change for it is listed as preparing
   "devices": [
     { "device": { "id": "...", "name": "Entrance TV", "status": "online" },
       "manifestHash": "sha256:9f2c...",
@@ -354,7 +362,7 @@ Devices pick up the change at their next check-in (≤ 30 s).
 }
 
 // POST /api/v1/deployments/{id}/redeploy
-{ "deviceIds": ["0193..."] }                   // null = devices this deployment was originally assigned to
+{ "deviceIds": ["0193..."] }                   // null = deployment.target_device_ids (incl. devices that waited for renditions)
 // 201 → Deployment status. 409 media_purged if a rendition no longer exists.
 ```
 
@@ -600,7 +608,7 @@ The server resolves the manifest for (deployment, calling device) through the de
 // 200
 { "urls": [ { "checksum": "sha256:abc1...", "url": "https://...r2.cloudflarestorage.com/...", "sizeBytes": 1234567,
              "expiresAt": "2026-11-15T10:15:00.000Z" } ],
-  "denied": [] }                                                // checksums not allowed (D20)
+  "denied": [] }                                                // checksums not allowed (D20; the fallback is the one in config.fallback)
 ```
 
 ### 8.5 Sync status

@@ -184,6 +184,27 @@ All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z
 5. Hash the outputs. Upload to `renditions/<org>/<sha256>.<ext>` and `thumbnails/<org>/<assetId>.webp`. Upsert `media_rendition`, then set `status=ready` and `processed_at`.
 6. Delete `/scratch/<assetId>/` in a `finally` block.
 
+After step 5 the job queues the rotations the organization uses today: each distinct rotation other than 0 among the organization's devices that are not revoked (a query through the tenant filter, with the job's `TenantContext` set to the asset's organization), queued as in database-schema.md §2.6.1 (§4.2). The asset is `ready` once its rotation-0 rendition exists; a rotated rendition that fails never fails the asset.
+
+### 4.2 Rotated renditions (D26)
+
+The device never rotates media, so a device with `rotation` 90, 180 or 270 plays renditions turned clockwise by that angle (player-spec.md §7.4 has the convention). Each is made from the **rotation-0 rendition** (not the original), so it is a fixed function of that rendition's checksum: a deployment resolves to the same files for every rotation, before and after a reprocess, and the transcode is a quick 1080p one. Video keeps §4.1 step 4's encoder settings, with `RATE` taken from the base rendition's frame rate and `-c:a copy` for the audio, but no scaling, frame-rate or HDR filters. Images keep `image_1080p`'s output options (`[Q=88,strip,optimize_coding]`, or the PNG options for alpha). One operation is added:
+
+| Rotation | Video (`-vf`) | Image |
+| --- | --- | --- |
+| 90 | `transpose=clock,format=yuv420p` | `vips rot … d90` |
+| 180 | `hflip,vflip,format=yuv420p` | `vips rot … d180` |
+| 270 | `transpose=cclock,format=yuv420p` | `vips rot … d270` |
+
+A landscape video's 90° rendition is a 1080×1920 file, which the Pi 4 decodes on its zero-copy path without drops (spike S2, `player/spike/results/pi4/S2-prerotated.json`). The renderer's fit needs no change: fitting a rotated file into the landscape output gives the same picture as fitting the original into the rotated screen.
+
+**Queue.** `rotated_rendition` rows are the queue (database-schema.md §2.4). They are queued (the upsert in database-schema.md §2.6.1) in the same transaction as their cause:
+- `ProcessMediaAsset`, for the rotations in use (§4.1);
+- an assignment (deploy, redeploy, or a display change that re-resolves the open deployment) whose device rotation lacks renditions; it also writes `device_pending_assignment` (database-schema.md §2.6.1);
+- a change of `organization.fallback_asset_id`, for every rotation in use.
+
+**`ProcessRotations`** (queue `media`, `DisableConcurrentExecution`) runs every minute and is also enqueued after each of those commits. A run handles at most one row, so uploads (`ProcessMediaAsset`) interleave with a rotation backlog, and re-enqueues itself while rows are queued. It claims the oldest `queued` row in a short transaction (`FOR UPDATE SKIP LOCKED`, set `processing`, `claimed_at`, `attempts + 1`), renders and uploads outside any transaction to `renditions/<org>/<sha256>.<ext>`, then marks the row `ready`, or `failed` with a `failure_code` (timeouts as in §4.1: 4× the duration plus 10 minutes for video, 2 minutes for images). A `processing` row whose claim is older than its timeout plus 5 minutes (a dead worker) goes back to `queued`, or to `failed` (`worker_crashed`) after its third claim. A row whose base rendition object is gone fails with `base_missing`. Then, on every run, including runs that found nothing to do, it resolves pending assignments (database-schema.md §2.6.1 has the locking): each `preparing` row whose renditions are all `ready` is assigned like a deploy and deleted; one with a `failed` rendition becomes `failed`. A new cause for a failed rendition (a reprocess, deploy, redeploy or display change) queues it again and puts the pending row back to `preparing`. These scans span organizations, so they live in `Signora.Core/CrossTenant/`; the work on each row runs under that row's `TenantContext`.
+
 Hangfire queues are `media` (worker count 1, configurable) and `maintenance` (worker count 1).
 
 ## 5. Cloudflare
