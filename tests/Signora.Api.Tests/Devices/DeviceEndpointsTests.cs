@@ -182,6 +182,22 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
         Assert.Equal("One", await db.Devices.Where(d => d.Id == device).Select(d => d.Name).SingleAsync(Ct));
     }
 
+    /// <summary>Cloudflare weakens the ETag when it compresses a response; the tag still matches.</summary>
+    [Fact]
+    public async Task Patch_accepts_a_weakened_etag()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var device = await api.CreateAsync(new { name = "TV" });
+        using var get = await api.SendAsync(HttpMethod.Get, $"/devices/{device}");
+        var weak = "W/" + get.Headers.ETag!.Tag;
+
+        using var response = await api.SendAsync(HttpMethod.Patch, $"/devices/{device}", new { name = "One" }, r => r.Headers.TryAddWithoutValidation("If-Match", weak));
+        using var stale = await api.SendAsync(HttpMethod.Patch, $"/devices/{device}", new { name = "Two" }, r => r.Headers.TryAddWithoutValidation("If-Match", weak));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+    }
+
     // ---- List
 
     [Fact]
@@ -214,6 +230,8 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
         Assert.Equal([cafe], await api.ListIdsAsync("?q=100%25"));
         Assert.Empty(await api.ListIdsAsync("?q=_"));
         Assert.Equal([lobby], await api.ListIdsAsync("?location=Stockholm"));
+        Assert.Equal([lobby], await api.ListIdsAsync("?location=%20Stockholm%20"));
+        Assert.Equal([bar, cafe, lobby], await api.ListIdsAsync("?location=&q=%20"));
     }
 
     [Fact]
@@ -446,6 +464,38 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
         Assert.Equal(1, await db.Devices.CountAsync(Ct));
     }
 
+    /// <summary>
+    /// Two open codes for one key (the device asked for a new code before the old one expired),
+    /// claimed at once: one binds the key, the other is the usual 404, never a deadlock or a 500.
+    /// </summary>
+    [Fact]
+    public async Task Concurrent_claims_of_two_codes_for_one_key_bind_it_once()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        for (var round = 0; round < 5; round++)
+        {
+            var first = await postgres.PairingAsync();
+            var second = await postgres.PairingAsync(first.PublicKey);
+
+            var responses = await Task.WhenAll(
+                api.SendAsync(HttpMethod.Post, "/devices/claim", new { code = first.Code, name = "First" }),
+                api.SendAsync(HttpMethod.Post, "/devices/claim", new { code = second.Code, name = "Second" }));
+
+            Assert.Equal(
+                [HttpStatusCode.Created, HttpStatusCode.NotFound],
+                responses.Select(r => r.StatusCode).Order());
+            var loser = responses.Single(r => r.StatusCode == HttpStatusCode.NotFound);
+            Assert.Equal("pairing_code_invalid", (await ReadAsync(loser)).GetProperty("code").GetString());
+            foreach (var response in responses)
+            {
+                response.Dispose();
+            }
+
+            await using var db = api.Db();
+            Assert.Equal(1, await db.DeviceCredentials.CountAsync(c => c.KeyFingerprint == first.KeyFingerprint, Ct));
+        }
+    }
+
     [Fact]
     public async Task A_claim_without_a_device_needs_a_name()
     {
@@ -525,6 +575,47 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
         await using var last = api.Db();
         Assert.Equal(row.RevokedAt, (await last.Devices.SingleAsync(d => d.Id == device.Id, Ct)).RevokedAt);
         Assert.Equal(1, await last.AuditLog.CountAsync(a => a.TargetId == device.Id, Ct));
+    }
+
+    /// <summary>Concurrent revokes all succeed; the device is revoked and audited once.</summary>
+    [Fact]
+    public async Task Concurrent_revokes_are_one_revocation()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var (device, _) = await postgres.PairedDeviceAsync(api.Tenant.Organization.Id);
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ =>
+            api.SendAsync(HttpMethod.Post, $"/devices/{device.Id}/revoke")));
+
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
+        foreach (var response in responses)
+        {
+            response.Dispose();
+        }
+
+        await using var db = api.Db();
+        Assert.Equal(1, await db.AuditLog.CountAsync(a => a.TargetId == device.Id && a.Action == "device.revoked", Ct));
+    }
+
+    /// <summary>A revoke racing an edit always succeeds; the edit succeeds or gets 412, never a 500.</summary>
+    [Fact]
+    public async Task A_revoke_racing_an_edit_succeeds()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        for (var round = 0; round < 5; round++)
+        {
+            var (device, _) = await postgres.PairedDeviceAsync(api.Tenant.Organization.Id);
+
+            var revoke = api.SendAsync(HttpMethod.Post, $"/devices/{device.Id}/revoke");
+            var edit = api.SendAsync(HttpMethod.Patch, $"/devices/{device.Id}", new { name = $"Renamed {round}" });
+            using var revoked = await revoke;
+            using var edited = await edit;
+
+            Assert.Equal(HttpStatusCode.OK, revoked.StatusCode);
+            Assert.Contains(edited.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.PreconditionFailed });
+            await using var db = api.Db();
+            Assert.NotNull((await db.Devices.SingleAsync(d => d.Id == device.Id, Ct)).RevokedAt);
+        }
     }
 
     [Fact]

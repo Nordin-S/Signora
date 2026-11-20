@@ -45,6 +45,7 @@ internal static class DeviceEndpoints
             .RequireRateLimiting(ClaimRateLimit.Policy)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status412PreconditionFailed)
             .ProducesProblem(StatusCodes.Status429TooManyRequests);
         api.MapPost("/devices/{id:guid}/revoke", RevokeAsync).RequireMinimumRole(Role.Administrator)
             .ProducesProblem(StatusCodes.Status404NotFound);
@@ -96,9 +97,11 @@ internal static class DeviceEndpoints
                 || (r.Device.Location != null && EF.Functions.ILike(r.Device.Location, pattern, @"\")));
         }
 
-        if (location is not null)
+        // Stored trimmed (see Apply), so compare trimmed; an empty value filters nothing, like q.
+        if (!string.IsNullOrWhiteSpace(location))
         {
-            query = query.Where(r => r.Device.Location == location);
+            var exact = location.Trim();
+            query = query.Where(r => r.Device.Location == exact);
         }
 
         if (after is not null)
@@ -267,8 +270,15 @@ internal static class DeviceEndpoints
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
 
-        // Take the pairing first, conditionally: of concurrent claims of one code, one wins and
-        // the others find it claimed.
+        // Lock every open pairing of this key, in one order, before anything else: concurrent
+        // claims of two codes for the same key then queue here instead of deadlocking on the
+        // credential insert and the delete below. The one that waits finds its pairing gone.
+        await db.Database.ExecuteSqlAsync(
+            $"SELECT 1 FROM device_pairing WHERE key_fingerprint = {pairing.KeyFingerprint} AND claimed_at IS NULL ORDER BY id FOR UPDATE",
+            ct);
+
+        // Take the pairing, conditionally: of concurrent claims of one code, one wins and the
+        // others find it claimed.
         var taken = await db.DevicePairings
             .Where(p => p.Id == pairing.Id && p.ClaimedAt == null && p.ExpiresAt > now)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.ClaimedAt, now), ct);
@@ -316,8 +326,11 @@ internal static class DeviceEndpoints
         }
         catch (DbUpdateConcurrencyException)
         {
-            // The device changed (revoked, claimed, edited) since it was read; nothing was bound.
-            return DeviceHasCredential();
+            // The device changed since it was read, and nothing was bound. Bound by a concurrent
+            // claim: 409. Otherwise (renamed, revoked): 412, and the admin tries again.
+            await transaction.RollbackAsync(ct);
+            var bound = await db.DeviceCredentials.AnyAsync(c => c.DeviceId == device.Id && c.Status == CredentialStatus.Active, ct);
+            return bound ? DeviceHasCredential() : PreconditionFailed();
         }
 
         // The key's other open pairings can never be claimed now.
@@ -346,18 +359,26 @@ internal static class DeviceEndpoints
         HttpContext http,
         CancellationToken ct)
     {
-        var device = await db.Devices.SingleOrDefaultAsync(d => d.Id == id, ct);
-        if (device is null)
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
-            return NotFound();
-        }
+            // Locked until commit, so a concurrent revoke waits and then sees it revoked, and a
+            // concurrent PATCH cannot change the row between this read and the save. The tenant
+            // filter still applies on top of the raw SQL. xmin is a system column, so * leaves it out.
+            var device = await db.Devices
+                .FromSql($"SELECT *, xmin FROM device WHERE id = {id} FOR UPDATE")
+                .SingleOrDefaultAsync(ct);
+            if (device is null)
+            {
+                return NotFound();
+            }
 
-        if (device.RevokedAt is null)
-        {
+            if (device.RevokedAt is not null)
+            {
+                return TypedResults.Ok((await FindAsync(db, id, time, thresholds.Value, ct))!);
+            }
+
             var now = time.GetUtcNow();
             var userId = UserId(http);
-            await using var transaction = await db.Database.BeginTransactionAsync(ct);
-
             device.RevokedAt = now;
             device.RevokedBy = userId;
             var credentials = await db.DeviceCredentials
@@ -495,9 +516,13 @@ internal static class DeviceEndpoints
 
     private static void SetETag(HttpContext http, Device device) => http.Response.Headers.ETag = $"\"{device.Version}\"";
 
-    /// <summary><c>*</c>, or one of the listed entity tags (strong comparison).</summary>
+    /// <summary>
+    /// <c>*</c>, or one of the listed entity tags. A <c>W/</c> prefix is ignored: Cloudflare weakens
+    /// the ETag when it compresses a response, and the tag still names this row version.
+    /// </summary>
     private static bool ETagMatches(string ifMatch, uint version) =>
-        ifMatch.Split(',', StringSplitOptions.TrimEntries).Any(tag => tag == "*" || tag == $"\"{version}\"");
+        ifMatch.Split(',', StringSplitOptions.TrimEntries).Any(tag =>
+            tag == "*" || (tag.StartsWith("W/", StringComparison.Ordinal) ? tag[2..] : tag) == $"\"{version}\"");
 
     private static Guid UserId(HttpContext http) => Guid.Parse(http.User.FindFirst(SignoraClaimTypes.UserId)!.Value);
 
