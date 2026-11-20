@@ -1,8 +1,10 @@
 using System.Reflection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
+using Signora.Core.Advertisements;
 using Signora.Core.Audit;
 using Signora.Core.Devices;
+using Signora.Core.Media;
 using Signora.Core.Organizations;
 using Signora.Core.Tenancy;
 
@@ -17,6 +19,12 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
 {
     /// <summary>The query filter name. Bypassing it is allowed only in <c>Signora.Core/CrossTenant/</c>.</summary>
     public const string TenantFilter = "tenant";
+
+    /// <summary>
+    /// Hides soft-deleted media assets (database-schema.md §4.2). Separate from <see cref="TenantFilter"/>,
+    /// so the purge job (in <c>Signora.Core/CrossTenant/</c>) can bypass this one alone.
+    /// </summary>
+    public const string SoftDeleteFilter = "soft_delete";
 
     public TenantContext Tenant { get; } = tenant;
 
@@ -37,6 +45,10 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<DeviceAccessToken> DeviceAccessTokens => Set<DeviceAccessToken>();
     public DbSet<DeviceState> DeviceStates => Set<DeviceState>();
     public DbSet<DeviceHeartbeat> DeviceHeartbeats => Set<DeviceHeartbeat>();
+    public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
+    public DbSet<MediaRendition> MediaRenditions => Set<MediaRendition>();
+    public DbSet<RotatedRendition> RotatedRenditions => Set<RotatedRendition>();
+    public DbSet<Advertisement> Advertisements => Set<Advertisement>();
 
     /// <summary>
     /// No automatic index per foreign key: every index is declared, named and justified by a query

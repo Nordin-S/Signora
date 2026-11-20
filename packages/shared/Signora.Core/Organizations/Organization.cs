@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Signora.Core.Data;
+using Signora.Core.Media;
 
 namespace Signora.Core.Organizations;
 
@@ -20,7 +21,7 @@ public sealed class Organization : Entity, IHasCreatedAt, IHasUpdatedAt
     public Fit DefaultFit { get; set; } = Fit.Contain;
     public string DefaultBackgroundColor { get; set; } = "#000000";
 
-    /// <summary>Image shown when nothing can play. The foreign key arrives with <c>media_asset</c>.</summary>
+    /// <summary>Image shown when nothing can play.</summary>
     public Guid? FallbackAssetId { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
@@ -48,6 +49,8 @@ internal sealed class OrganizationConfiguration : IEntityTypeConfiguration<Organ
             .HasConversion<SnakeCaseEnumConverter<Fit>>()
             .HasDefaultValueSql("'contain'");
         e.Property(o => o.DefaultBackgroundColor).HasDefaultValueSql("'#000000'");
+        e.HasOne<MediaAsset>().WithMany().HasForeignKey(o => o.FallbackAssetId)
+            .OnDelete(DeleteBehavior.NoAction).HasConstraintName("organization_fallback_asset_id_fkey");
         e.Property(o => o.Version).IsRowVersion();
     }
 }

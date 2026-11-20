@@ -23,6 +23,87 @@ namespace Signora.Core.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Signora.Core.Advertisements.Advertisement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<string>("BackgroundColor")
+                        .HasColumnType("text")
+                        .HasColumnName("background_color");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<int?>("DurationSeconds")
+                        .HasColumnType("integer")
+                        .HasColumnName("duration_seconds");
+
+                    b.Property<bool>("Enabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasColumnName("enabled")
+                        .HasDefaultValueSql("true");
+
+                    b.Property<string>("Fit")
+                        .HasColumnType("text")
+                        .HasColumnName("fit");
+
+                    b.Property<Guid>("MediaAssetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("media_asset_id");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("advertisement_pkey");
+
+                    b.HasIndex("MediaAssetId")
+                        .HasDatabaseName("advertisement_media_idx");
+
+                    b.HasIndex("OrganizationId", "Name")
+                        .HasDatabaseName("advertisement_org_name_idx");
+
+                    b.ToTable("advertisement", null, t =>
+                        {
+                            t.HasCheckConstraint("advertisement_background_color_check", "background_color ~ '^#[0-9a-f]{6}$'");
+
+                            t.HasCheckConstraint("advertisement_duration_seconds_check", "duration_seconds BETWEEN 1 AND 3600");
+
+                            t.HasCheckConstraint("advertisement_fit_check", "fit IN ('contain','cover','stretch','native')");
+
+                            t.HasCheckConstraint("advertisement_name_check", "length(name) BETWEEN 1 AND 200");
+                        });
+                });
+
             modelBuilder.Entity("Signora.Core.Audit.AuditLog", b =>
                 {
                     b.Property<Guid>("Id")
@@ -655,6 +736,310 @@ namespace Signora.Core.Data.Migrations
                     b.HasAnnotation("Npgsql:StorageParameter:fillfactor", 70);
                 });
 
+            modelBuilder.Entity("Signora.Core.Media.MediaAsset", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<string>("ChecksumSha256")
+                        .HasColumnType("text")
+                        .HasColumnName("checksum_sha256");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
+                    b.Property<int?>("DurationMs")
+                        .HasColumnType("integer")
+                        .HasColumnName("duration_ms");
+
+                    b.Property<string>("FailureCode")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_code");
+
+                    b.Property<string>("FailureMessage")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_message");
+
+                    b.Property<int?>("Height")
+                        .HasColumnType("integer")
+                        .HasColumnName("height");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("MimeType")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("mime_type");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("OriginalFilename")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("original_filename");
+
+                    b.Property<string>("Probe")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("probe");
+
+                    b.Property<DateTimeOffset?>("ProcessedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("processed_at");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasColumnName("status")
+                        .HasDefaultValueSql("'uploading'");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("storage_key");
+
+                    b.Property<string>("ThumbnailKey")
+                        .HasColumnType("text")
+                        .HasColumnName("thumbnail_key");
+
+                    b.Property<Guid?>("UploadedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("uploaded_by");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.Property<int?>("Width")
+                        .HasColumnType("integer")
+                        .HasColumnName("width");
+
+                    b.HasKey("Id")
+                        .HasName("media_asset_pkey");
+
+                    b.HasIndex("OrganizationId", "ChecksumSha256")
+                        .HasDatabaseName("media_asset_checksum_idx");
+
+                    b.HasIndex("OrganizationId", "CreatedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("media_asset_org_created_idx")
+                        .HasFilter("deleted_at IS NULL");
+
+                    b.ToTable("media_asset", null, t =>
+                        {
+                            t.HasCheckConstraint("media_asset_checksum_sha256_check", "checksum_sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("media_asset_kind_check", "kind IN ('image','video')");
+
+                            t.HasCheckConstraint("media_asset_mime_type_check", "mime_type IN ('image/jpeg','image/png','image/webp','video/mp4','video/quicktime')");
+
+                            t.HasCheckConstraint("media_asset_size_bytes_check", "size_bytes > 0");
+
+                            t.HasCheckConstraint("media_asset_status_check", "status IN ('uploading','processing','ready','failed')");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Media.MediaRendition", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<string>("ChecksumSha256")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("checksum_sha256");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<int?>("DurationMs")
+                        .HasColumnType("integer")
+                        .HasColumnName("duration_ms");
+
+                    b.Property<int>("Height")
+                        .HasColumnType("integer")
+                        .HasColumnName("height");
+
+                    b.Property<Guid>("MediaAssetId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("media_asset_id");
+
+                    b.Property<string>("MimeType")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("mime_type");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("Profile")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("profile");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("storage_key");
+
+                    b.Property<int>("Width")
+                        .HasColumnType("integer")
+                        .HasColumnName("width");
+
+                    b.HasKey("Id")
+                        .HasName("media_rendition_pkey");
+
+                    b.HasIndex("ChecksumSha256")
+                        .HasDatabaseName("media_rendition_checksum_idx");
+
+                    b.HasIndex("MediaAssetId", "Profile")
+                        .IsUnique()
+                        .HasDatabaseName("media_rendition_media_asset_id_profile_key");
+
+                    b.ToTable("media_rendition", null, t =>
+                        {
+                            t.HasCheckConstraint("media_rendition_checksum_sha256_check", "checksum_sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("media_rendition_mime_type_check", "mime_type IN ('image/jpeg','image/png','video/mp4')");
+
+                            t.HasCheckConstraint("media_rendition_profile_check", "profile IN ('h264_1080p30','image_1080p')");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Media.RotatedRendition", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<int>("Attempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasColumnName("attempts")
+                        .HasDefaultValueSql("0");
+
+                    b.Property<string>("BaseChecksum")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("base_checksum");
+
+                    b.Property<string>("ChecksumSha256")
+                        .HasColumnType("text")
+                        .HasColumnName("checksum_sha256");
+
+                    b.Property<DateTimeOffset?>("ClaimedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("claimed_at");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<string>("FailureCode")
+                        .HasColumnType("text")
+                        .HasColumnName("failure_code");
+
+                    b.Property<int?>("Height")
+                        .HasColumnType("integer")
+                        .HasColumnName("height");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<short>("Rotation")
+                        .HasColumnType("smallint")
+                        .HasColumnName("rotation");
+
+                    b.Property<long?>("SizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasColumnName("status")
+                        .HasDefaultValueSql("'queued'");
+
+                    b.Property<string>("StorageKey")
+                        .HasColumnType("text")
+                        .HasColumnName("storage_key");
+
+                    b.Property<int?>("Width")
+                        .HasColumnType("integer")
+                        .HasColumnName("width");
+
+                    b.HasKey("Id")
+                        .HasName("rotated_rendition_pkey");
+
+                    b.HasIndex("ChecksumSha256")
+                        .HasDatabaseName("rotated_rendition_checksum_idx");
+
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("rotated_rendition_queued_idx")
+                        .HasFilter("status IN ('queued','processing')");
+
+                    b.HasIndex("OrganizationId", "BaseChecksum", "Rotation")
+                        .IsUnique()
+                        .HasDatabaseName("rotated_rendition_organization_id_base_checksum_rotation_key");
+
+                    b.ToTable("rotated_rendition", null, t =>
+                        {
+                            t.HasCheckConstraint("rotated_rendition_base_checksum_check", "base_checksum ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("rotated_rendition_checksum_sha256_check", "checksum_sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("rotated_rendition_ready_check", "status <> 'ready' OR (storage_key IS NOT NULL AND checksum_sha256 IS NOT NULL AND size_bytes IS NOT NULL)");
+
+                            t.HasCheckConstraint("rotated_rendition_rotation_check", "rotation IN (90,180,270)");
+
+                            t.HasCheckConstraint("rotated_rendition_status_check", "status IN ('queued','processing','ready','failed')");
+                        });
+                });
+
             modelBuilder.Entity("Signora.Core.Organizations.AppUser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -831,6 +1216,29 @@ namespace Signora.Core.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Signora.Core.Advertisements.Advertisement", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("advertisement_created_by_fkey");
+
+                    b.HasOne("Signora.Core.Media.MediaAsset", null)
+                        .WithMany()
+                        .HasForeignKey("MediaAssetId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("advertisement_media_asset_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("advertisement_organization_id_fkey");
+                });
+
             modelBuilder.Entity("Signora.Core.Audit.AuditLog", b =>
                 {
                     b.HasOne("Signora.Core.Organizations.Organization", null)
@@ -970,6 +1378,49 @@ namespace Signora.Core.Data.Migrations
                         .HasConstraintName("device_state_organization_id_fkey");
                 });
 
+            modelBuilder.Entity("Signora.Core.Media.MediaAsset", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("media_asset_organization_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UploadedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("media_asset_uploaded_by_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Media.MediaRendition", b =>
+                {
+                    b.HasOne("Signora.Core.Media.MediaAsset", null)
+                        .WithMany()
+                        .HasForeignKey("MediaAssetId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("media_rendition_media_asset_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("media_rendition_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Media.RotatedRendition", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("rotated_rendition_organization_id_fkey");
+                });
+
             modelBuilder.Entity("Signora.Core.Organizations.Membership", b =>
                 {
                     b.HasOne("Signora.Core.Organizations.AppUser", null)
@@ -991,6 +1442,15 @@ namespace Signora.Core.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("membership_user_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Organizations.Organization", b =>
+                {
+                    b.HasOne("Signora.Core.Media.MediaAsset", null)
+                        .WithMany()
+                        .HasForeignKey("FallbackAssetId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("organization_fallback_asset_id_fkey");
                 });
 #pragma warning restore 612, 618
         }

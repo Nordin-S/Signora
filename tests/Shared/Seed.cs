@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Signora.Core.Devices;
+using Signora.Core.Media;
 using Signora.Core.Organizations;
 
 namespace Signora.Testing;
@@ -104,4 +105,41 @@ public static class Seed
         const string alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
         return new string(RandomNumberGenerator.GetItems<char>(alphabet, 8));
     }
+
+    /// <summary>A processed image asset of <paramref name="organizationId"/> with its <c>image_1080p</c> rendition.</summary>
+    public static async Task<(MediaAsset Asset, MediaRendition Rendition)> ImageAssetAsync(this PostgresFixture postgres, Guid organizationId)
+    {
+        var asset = new MediaAsset
+        {
+            Kind = MediaKind.Image,
+            Name = "poster.jpg",
+            OriginalFilename = "poster.jpg",
+            MimeType = "image/jpeg",
+            SizeBytes = 123_456,
+            StorageKey = $"originals/{organizationId}/{Guid.CreateVersion7()}",
+            ChecksumSha256 = Checksum(),
+            Width = 1920,
+            Height = 1080,
+            Status = MediaAssetStatus.Ready,
+        };
+        var checksum = Checksum();
+        var rendition = new MediaRendition
+        {
+            MediaAssetId = asset.Id,
+            Profile = RenditionProfile.Image_1080p,
+            StorageKey = $"renditions/{organizationId}/{checksum}.jpg",
+            ChecksumSha256 = checksum,
+            SizeBytes = 98_765,
+            MimeType = "image/jpeg",
+            Width = 1920,
+            Height = 1080,
+        };
+        await using var db = postgres.CreateContext(organizationId);
+        db.AddRange(asset, rendition);
+        await db.SaveChangesAsync(Ct);
+        return (asset, rendition);
+    }
+
+    /// <summary>A random SHA-256 as lowercase hex, the format checksum columns require.</summary>
+    public static string Checksum() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 }
