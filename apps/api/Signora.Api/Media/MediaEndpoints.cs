@@ -21,7 +21,7 @@ namespace Signora.Api.Media;
 /// Tenant isolation comes from the query filters alone, and deleted assets are hidden by the
 /// soft-delete filter (database-schema.md §3, §4.2).
 /// </summary>
-internal static class MediaEndpoints
+internal static partial class MediaEndpoints
 {
     public const int DefaultLimit = 50;
     public const int MaxLimit = 200;
@@ -137,7 +137,8 @@ internal static class MediaEndpoints
     /// Checks that the original is there with the declared size (security.md MEDIA-6), sets
     /// <c>processing</c> and enqueues the pipeline. A wrong size deletes the object, so the browser
     /// uploads it again. Completing an asset that is past <c>uploading</c> changes nothing, so a
-    /// retried call is harmless.
+    /// retried call is harmless. The status moves under a row lock, so of concurrent completes one
+    /// moves it and enqueues, and every one answers with the asset past <c>uploading</c>.
     /// </summary>
     private static async Task<Results<Ok<MediaAssetDetail>, ProblemHttpResult>> CompleteAsync(
         Guid id,
@@ -145,50 +146,62 @@ internal static class MediaEndpoints
         ObjectStorage storage,
         IBackgroundJobClient jobs,
         AuditTrail audit,
+        ILoggerFactory loggers,
         CancellationToken ct)
     {
-        var asset = await db.MediaAssets.SingleOrDefaultAsync(a => a.Id == id, ct);
-        if (asset is null)
+        var found = await db.MediaAssets.AsNoTracking().SingleOrDefaultAsync(a => a.Id == id, ct);
+        if (found is null)
         {
             return NotFound();
         }
 
-        if (asset.Status != MediaAssetStatus.Uploading)
+        if (found.Status == MediaAssetStatus.Uploading)
         {
-            return TypedResults.Ok((await FindAsync(db, id, ct))!);
+            // Outside the lock: a HEAD is a network call.
+            var size = await storage.GetSizeAsync(found.StorageKey, ct);
+            if (size is null)
+            {
+                return UploadIncomplete("The file has not been uploaded.");
+            }
+
+            if (size != found.SizeBytes)
+            {
+                await storage.DeleteAsync(found.StorageKey, ct);
+                return UploadIncomplete($"The uploaded file has {size} bytes, not the {found.SizeBytes} declared. Upload it again.");
+            }
+
+            MediaAsset? moved = null;
+            await using (var transaction = await db.Database.BeginTransactionAsync(ct))
+            {
+                var asset = await LockAsync(db, id, ct);
+                if (asset is null)
+                {
+                    return NotFound();
+                }
+
+                if (asset.Status == MediaAssetStatus.Uploading)
+                {
+                    asset.Status = MediaAssetStatus.Processing;
+                    audit.Record("media.uploaded", asset, new Dictionary<string, object?>
+                    {
+                        ["name"] = asset.Name,
+                        ["mimeType"] = asset.MimeType,
+                        ["sizeBytes"] = asset.SizeBytes,
+                    });
+                    await db.SaveChangesAsync(ct);
+                    moved = asset;
+                }
+
+                await transaction.CommitAsync(ct);
+            }
+
+            if (moved is not null)
+            {
+                Enqueue(jobs, moved, loggers);
+            }
         }
 
-        var size = await storage.GetSizeAsync(asset.StorageKey, ct);
-        if (size is null)
-        {
-            return UploadIncomplete("The file has not been uploaded.");
-        }
-
-        if (size != asset.SizeBytes)
-        {
-            await storage.DeleteAsync(asset.StorageKey, ct);
-            return UploadIncomplete($"The uploaded file has {size} bytes, not the {asset.SizeBytes} declared. Upload it again.");
-        }
-
-        asset.Status = MediaAssetStatus.Processing;
-        audit.Record("media.uploaded", asset, new Dictionary<string, object?>
-        {
-            ["name"] = asset.Name,
-            ["mimeType"] = asset.MimeType,
-            ["sizeBytes"] = asset.SizeBytes,
-        });
-        try
-        {
-            await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            // A concurrent complete won (it enqueued the job), or the asset was deleted meanwhile.
-            return await FindAsync(db, id, ct) is { } current ? TypedResults.Ok(current) : NotFound();
-        }
-
-        Enqueue(jobs, asset);
-        return TypedResults.Ok((await FindAsync(db, id, ct))!);
+        return await FindAsync(db, id, ct) is { } detail ? TypedResults.Ok(detail) : NotFound();
     }
 
     /// <summary>Newest first. <c>q</c> matches the name (case-insensitive substring).</summary>
@@ -322,18 +335,27 @@ internal static class MediaEndpoints
     /// <summary>
     /// Soft delete (database-schema.md §4.2): refused while an advertisement uses the asset or it is
     /// the organization's fallback. The objects stay until the purge job finds them unreferenced (§4.3).
+    /// The asset is locked first, so an advertisement or fallback that takes it concurrently (both
+    /// share-lock it) either commits before the check or no longer finds it. Honors <c>If-Match</c>.
     /// </summary>
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
         Guid id,
         SignoraDbContext db,
         AuditTrail audit,
         TimeProvider time,
+        HttpContext http,
         CancellationToken ct)
     {
-        var asset = await db.MediaAssets.SingleOrDefaultAsync(a => a.Id == id, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var asset = await LockAsync(db, id, ct);
         if (asset is null)
         {
             return NotFound();
+        }
+
+        if (!ETags.IfMatchAllows(http, asset.Version))
+        {
+            return PreconditionFailed();
         }
 
         var advertisements = await db.Advertisements.Where(a => a.MediaAssetId == id)
@@ -364,56 +386,55 @@ internal static class MediaEndpoints
 
         asset.DeletedAt = time.GetUtcNow();
         audit.Record("media.deleted", asset, new Dictionary<string, object?> { ["name"] = asset.Name });
-        try
-        {
-            await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            // Changed meanwhile (renamed, completed or deleted); deleting again decides.
-            return PreconditionFailed();
-        }
-
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         return TypedResults.NoContent();
     }
 
     /// <summary>
     /// Runs the pipeline again: for a failed asset, after a profile change, or for one stuck in
-    /// <c>processing</c>. An asset whose upload never completed has nothing to process.
+    /// <c>processing</c> (a lost enqueue). An asset whose upload never completed has nothing to
+    /// process. Under a row lock; honors <c>If-Match</c>.
     /// </summary>
     private static async Task<Results<Ok<MediaAssetDetail>, ProblemHttpResult>> ReprocessAsync(
         Guid id,
         SignoraDbContext db,
         IBackgroundJobClient jobs,
         AuditTrail audit,
+        ILoggerFactory loggers,
+        HttpContext http,
         CancellationToken ct)
     {
-        var asset = await db.MediaAssets.SingleOrDefaultAsync(a => a.Id == id, ct);
-        if (asset is null)
+        MediaAsset asset;
+        await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
-            return NotFound();
-        }
+            var locked = await LockAsync(db, id, ct);
+            if (locked is null)
+            {
+                return NotFound();
+            }
 
-        if (asset.Status == MediaAssetStatus.Uploading)
-        {
-            return UploadIncomplete("The upload has not been completed.");
-        }
+            if (!ETags.IfMatchAllows(http, locked.Version))
+            {
+                return PreconditionFailed();
+            }
 
-        asset.Status = MediaAssetStatus.Processing;
-        asset.FailureCode = null;
-        asset.FailureMessage = null;
-        audit.Record("media.reprocessed", asset);
-        try
-        {
+            if (locked.Status == MediaAssetStatus.Uploading)
+            {
+                return UploadIncomplete("The upload has not been completed.");
+            }
+
+            locked.Status = MediaAssetStatus.Processing;
+            locked.FailureCode = null;
+            locked.FailureMessage = null;
+            audit.Record("media.reprocessed", locked);
             await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return PreconditionFailed();
+            await transaction.CommitAsync(ct);
+            asset = locked;
         }
 
-        Enqueue(jobs, asset);
-        return TypedResults.Ok((await FindAsync(db, id, ct))!);
+        Enqueue(jobs, asset, loggers);
+        return await FindAsync(db, id, ct) is { } detail ? TypedResults.Ok(detail) : NotFound();
     }
 
     /// <summary>302 to the thumbnail (security.md MEDIA-2: a fresh 15-minute URL, never logged).</summary>
@@ -435,12 +456,44 @@ internal static class MediaEndpoints
         return key is null ? NotFound() : new PresignedRedirect(await storage.PresignGetAsync(key, PreviewLifetime));
     }
 
-    /// <summary>On the <c>media</c> queue (the job's <c>[Queue]</c>), after the commit.</summary>
-    private static void Enqueue(IBackgroundJobClient jobs, MediaAsset asset)
+    /// <summary>
+    /// On the <c>media</c> queue (the job's <c>[Queue]</c>), after the commit. A failed enqueue is
+    /// logged and not an error to the editor: the asset stays <c>processing</c>, and
+    /// <c>reprocess</c> recovers it (api-spec.md §4.3).
+    /// </summary>
+    private static void Enqueue(IBackgroundJobClient jobs, MediaAsset asset, ILoggerFactory loggers)
     {
         var organizationId = asset.OrganizationId;
         var assetId = asset.Id;
-        jobs.Enqueue<ProcessMediaAsset>(job => job.RunAsync(organizationId, assetId, CancellationToken.None));
+        try
+        {
+            jobs.Enqueue<ProcessMediaAsset>(job => job.RunAsync(organizationId, assetId, CancellationToken.None));
+        }
+        catch (Exception e)
+        {
+            LogEnqueueFailed(loggers.CreateLogger(typeof(MediaEndpoints)), e, assetId);
+        }
+    }
+
+    [LoggerMessage(LogLevel.Error, "Enqueueing the pipeline for media asset {AssetId} failed; it stays processing until reprocessed")]
+    private static partial void LogEnqueueFailed(ILogger logger, Exception exception, Guid assetId);
+
+    /// <summary>
+    /// The asset, tracked and locked until the transaction ends. The tenant and soft-delete filters
+    /// apply only outside the raw SQL (EF wraps it in a subquery, so the lock comes first), so the
+    /// SQL repeats both: only a row this request may see is locked. xmin is a system column, so *
+    /// leaves it out.
+    /// </summary>
+    private static Task<MediaAsset?> LockAsync(SignoraDbContext db, Guid id, CancellationToken ct)
+    {
+        var organizationId = db.Tenant.OrganizationId;
+        return db.MediaAssets
+            .FromSql($"""
+                SELECT *, xmin FROM media_asset
+                WHERE id = {id} AND organization_id = {organizationId} AND deleted_at IS NULL
+                FOR UPDATE
+                """)
+            .SingleOrDefaultAsync(ct);
     }
 
     private static async Task<MediaAssetDetail?> FindAsync(SignoraDbContext db, Guid id, CancellationToken ct) =>

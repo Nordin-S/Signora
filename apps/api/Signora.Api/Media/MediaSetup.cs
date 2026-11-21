@@ -28,8 +28,10 @@ internal static class MediaSetup
         }
 
         // Keep the storage settings in step with the worker's (apps/worker/Signora.Worker/Program.cs),
-        // so it reads the jobs this client writes. The connection opens on the first enqueue. The
-        // worker installs and upgrades the hangfire schema (infrastructure.md §3), never the API.
+        // so it reads the jobs this client writes. The connection opens on the first enqueue, which
+        // installs or upgrades Hangfire's tables when the API starts before the worker
+        // (infrastructure.md §3): Hangfire.PostgreSql does it under an advisory lock, idempotently,
+        // in the hangfire schema signora_app owns.
         var connectionString = DatabaseSetup.GetConnectionString(configuration);
         services.AddHangfire(config => config
             .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
@@ -37,7 +39,7 @@ internal static class MediaSetup
             .UseRecommendedSerializerSettings()
             .UsePostgreSqlStorage(
                 options => options.UseNpgsqlConnection(connectionString),
-                new PostgreSqlStorageOptions { SchemaName = "hangfire", PrepareSchemaIfNecessary = false }));
+                new PostgreSqlStorageOptions { SchemaName = "hangfire" }));
         return services;
     }
 }

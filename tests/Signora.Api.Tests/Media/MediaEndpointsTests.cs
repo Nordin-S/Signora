@@ -67,6 +67,27 @@ public sealed class MediaEndpointsTests(PostgresFixture postgres, GarageFixture 
         Assert.Equal(["media.uploaded"], await db.AuditLog.Where(a => a.TargetId == id).Select(a => a.Action).ToListAsync(Ct));
     }
 
+    /// <summary>
+    /// With the real Hangfire client: signora_app installs Hangfire's tables in the hangfire schema
+    /// when the API enqueues before any worker ran (infrastructure.md §3), and the job lands on media.
+    /// </summary>
+    [Fact]
+    public async Task The_api_installs_hangfire_and_enqueues_on_the_media_queue()
+    {
+        await using var api = await Api.StartAsync(postgres, garage, realJobs: true);
+        var (id, url) = await api.StartUploadAsync(10);
+        await PutAsync(url, new byte[10], "image/jpeg");
+
+        using var response = await api.SendAsync(HttpMethod.Post, $"/media/{id}/complete");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db = api.Db();
+        var queues = await db.Database
+            .SqlQuery<string>($"SELECT q.queue AS \"Value\" FROM hangfire.jobqueue q JOIN hangfire.job j ON j.id = q.jobid WHERE j.arguments::text LIKE {"%" + id + "%"}")
+            .ToListAsync(Ct);
+        Assert.Equal(["media"], queues);
+    }
+
     [Fact]
     public void The_pipeline_runs_on_the_media_queue()
     {
@@ -376,6 +397,135 @@ public sealed class MediaEndpointsTests(PostgresFixture postgres, GarageFixture 
         Assert.Empty(api.Jobs.Created);
     }
 
+    // ---- Concurrency
+
+    /// <summary>
+    /// An advertisement create holds the asset share-locked until it commits (as
+    /// AdvertisementEndpoints does): the delete waits for it, then sees the reference.
+    /// </summary>
+    [Fact]
+    public async Task A_delete_waits_for_an_advertisement_taking_the_asset_and_then_refuses()
+    {
+        await using var api = await Api.StartAsync(postgres, garage);
+        var id = await api.AssetAsync(MediaKind.Image);
+        await using var other = api.Db();
+        await using var transaction = await other.Database.BeginTransactionAsync(Ct);
+        await other.Database.ExecuteSqlAsync($"SELECT 1 FROM media_asset WHERE id = {id} FOR SHARE", Ct);
+        other.Advertisements.Add(new Advertisement { Name = "Racing", MediaAssetId = id, DurationSeconds = 10 });
+        await other.SaveChangesAsync(Ct);
+
+        var delete = api.SendAsync(HttpMethod.Delete, $"/media/{id}");
+        await Task.Delay(500, Ct);
+        Assert.False(delete.IsCompleted);
+        await transaction.CommitAsync(Ct);
+
+        using var response = await delete;
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal("in_use", (await ReadAsync(response)).GetProperty("code").GetString());
+    }
+
+    /// <summary>The other way round: an advertisement created while the delete holds the lock finds no asset.</summary>
+    [Fact]
+    public async Task An_advertisement_waits_for_a_delete_and_then_finds_no_asset()
+    {
+        await using var api = await Api.StartAsync(postgres, garage);
+        var id = await api.AssetAsync(MediaKind.Image);
+        await using var other = api.Db();
+        await using var transaction = await other.Database.BeginTransactionAsync(Ct);
+        var now = DateTimeOffset.UtcNow;
+        await other.Database.ExecuteSqlAsync($"SELECT 1 FROM media_asset WHERE id = {id} FOR UPDATE", Ct);
+        await other.Database.ExecuteSqlAsync($"UPDATE media_asset SET deleted_at = {now} WHERE id = {id}", Ct);
+
+        var create = api.SendAsync(HttpMethod.Post, "/advertisements", new { name = "Late", mediaAssetId = id, durationSeconds = 10 });
+        await Task.Delay(500, Ct);
+        Assert.False(create.IsCompleted);
+        await transaction.CommitAsync(Ct);
+
+        using var response = await create;
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True((await ReadAsync(response)).GetProperty("errors").TryGetProperty("mediaAssetId", out _));
+    }
+
+    /// <summary>A rename that commits while complete waits for the row still lets complete move the status.</summary>
+    [Fact]
+    public async Task Complete_moves_the_status_past_a_concurrent_rename()
+    {
+        await using var api = await Api.StartAsync(postgres, garage);
+        var (id, url) = await api.StartUploadAsync(10);
+        await PutAsync(url, new byte[10], "image/jpeg");
+        await using var other = api.Db();
+        await using var transaction = await other.Database.BeginTransactionAsync(Ct);
+        await other.Database.ExecuteSqlAsync($"UPDATE media_asset SET name = 'Renamed' WHERE id = {id}", Ct);
+
+        var complete = api.SendAsync(HttpMethod.Post, $"/media/{id}/complete");
+        await Task.Delay(500, Ct);
+        Assert.False(complete.IsCompleted);
+        await transaction.CommitAsync(Ct);
+
+        using var response = await complete;
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await ReadAsync(response);
+        Assert.Equal("processing", body.GetProperty("status").GetString());
+        Assert.Equal("Renamed", body.GetProperty("name").GetString());
+        Assert.Single(api.Jobs.Created);
+    }
+
+    [Fact]
+    public async Task Concurrent_completes_enqueue_once()
+    {
+        await using var api = await Api.StartAsync(postgres, garage);
+        var (id, url) = await api.StartUploadAsync(10);
+        await PutAsync(url, new byte[10], "image/jpeg");
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => api.SendAsync(HttpMethod.Post, $"/media/{id}/complete")));
+
+        foreach (var response in responses)
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("processing", (await ReadAsync(response)).GetProperty("status").GetString());
+            response.Dispose();
+        }
+
+        Assert.Single(api.Jobs.Created);
+    }
+
+    [Fact]
+    public async Task A_failed_enqueue_leaves_the_asset_processing_for_reprocess()
+    {
+        await using var api = await Api.StartAsync(postgres, garage);
+        var (id, url) = await api.StartUploadAsync(10);
+        await PutAsync(url, new byte[10], "image/jpeg");
+        api.Jobs.Fail = true;
+
+        using var complete = await api.SendAsync(HttpMethod.Post, $"/media/{id}/complete");
+
+        Assert.Equal(HttpStatusCode.OK, complete.StatusCode);
+        Assert.Equal("processing", (await ReadAsync(complete)).GetProperty("status").GetString());
+        Assert.Empty(api.Jobs.Created);
+
+        api.Jobs.Fail = false;
+        using var reprocess = await api.SendAsync(HttpMethod.Post, $"/media/{id}/reprocess");
+        Assert.Equal(HttpStatusCode.OK, reprocess.StatusCode);
+        Assert.Single(api.Jobs.Created);
+    }
+
+    [Theory]
+    [InlineData("DELETE", "")]
+    [InlineData("POST", "/reprocess")]
+    public async Task Delete_and_reprocess_honor_if_match(string method, string suffix)
+    {
+        await using var api = await Api.StartAsync(postgres, garage);
+        var id = await api.AssetAsync(MediaKind.Image);
+
+        using var stale = await api.SendAsync(new HttpMethod(method), $"/media/{id}{suffix}", configure: r => r.Headers.IfMatch.ParseAdd("\"1\""));
+        using var get = await api.SendAsync(HttpMethod.Get, $"/media/{id}");
+        var etag = get.Headers.ETag!.Tag;
+        using var current = await api.SendAsync(new HttpMethod(method), $"/media/{id}{suffix}", configure: r => r.Headers.IfMatch.ParseAdd(etag));
+
+        Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+        Assert.True(current.IsSuccessStatusCode);
+    }
+
     // ---- Thumbnail and preview
 
     /// <summary>MEDIA-2: a fresh 15-minute URL per request, cached briefly by the browser, never logged.</summary>
@@ -484,8 +634,16 @@ public sealed class MediaEndpointsTests(PostgresFixture postgres, GarageFixture 
     {
         public ConcurrentQueue<Job> Created { get; } = new();
 
+        /// <summary>Throws on enqueue, like Hangfire with its database unreachable.</summary>
+        public bool Fail { get; set; }
+
         public string Create(Job job, IState state)
         {
+            if (Fail)
+            {
+                throw new InvalidOperationException("Hangfire storage is unavailable.");
+            }
+
             Created.Enqueue(job);
             return Guid.CreateVersion7().ToString();
         }
@@ -535,7 +693,8 @@ public sealed class MediaEndpointsTests(PostgresFixture postgres, GarageFixture 
             GarageFixture garage,
             Role role = Role.Editor,
             long? maxUploadBytes = null,
-            CapturedLogs? logs = null)
+            CapturedLogs? logs = null,
+            bool realJobs = false)
         {
             var tenant = await postgres.TenantAsync(role);
             var jobs = new RecordingJobClient();
@@ -562,7 +721,10 @@ public sealed class MediaEndpointsTests(PostgresFixture postgres, GarageFixture 
                     }
 
                     // Before AddSignoraApi: Hangfire registers its client only if none is there.
-                    builder.Services.AddSingleton<IBackgroundJobClient>(jobs);
+                    if (!realJobs)
+                    {
+                        builder.Services.AddSingleton<IBackgroundJobClient>(jobs);
+                    }
                 });
             return new Api(app, postgres, tenant, jobs);
         }
