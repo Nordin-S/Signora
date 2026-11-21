@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Signora.Core.Advertisements;
 using Signora.Core.Devices;
 using Signora.Core.Organizations;
 using Signora.Testing;
@@ -86,12 +87,15 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
     {
         var seeded = await postgres.TenantAsync(Role.Owner);
         var device = new Device { Name = "Pending" };
+        var (asset, _) = await postgres.ImageAssetAsync(seeded.Organization.Id);
+        var advertisement = new Advertisement { Name = "Poster", MediaAssetId = asset.Id, DurationSeconds = 10 };
         await using (var db = postgres.CreateContext(seeded.Organization.Id))
         {
-            db.Devices.Add(device);
+            db.AddRange(device, advertisement);
             await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
 
-        return new CrossTenantWorld.Tenant(seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id);
+        return new CrossTenantWorld.Tenant(
+            seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id, asset.Id, advertisement.Id);
     }
 }

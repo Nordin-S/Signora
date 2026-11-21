@@ -67,6 +67,23 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
         Assert.True(problem.GetProperty("errors").TryGetProperty(field, out _));
     }
 
+    /// <summary>Enums are names only (api-spec.md §2): an integer would reach the database's CHECK.</summary>
+    [Fact]
+    public async Task A_numeric_default_fit_is_400()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var device = await api.CreateAsync(new { name = "TV" });
+
+        using var create = await api.SendAsync(HttpMethod.Post, "/devices", Json("""{"name": "TV", "defaultFit": 7}"""));
+        using var patch = await api.SendAsync(HttpMethod.Patch, $"/devices/{device}", Json("""{"defaultFit": 1}"""));
+
+        foreach (var response in new[] { create, patch })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("validation_failed", (await ReadAsync(response)).GetProperty("code").GetString());
+        }
+    }
+
     [Theory]
     [InlineData(Role.Viewer)]
     [InlineData(Role.Editor)]

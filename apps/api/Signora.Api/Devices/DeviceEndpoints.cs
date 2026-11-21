@@ -1,4 +1,3 @@
-using System.Buffers.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
@@ -6,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Signora.Api.Auth;
+using Signora.Api.Hosting;
 using Signora.Core.Audit;
 using Signora.Core.Auth;
 using Signora.Core.CrossTenant;
@@ -75,7 +75,7 @@ internal static class DeviceEndpoints
             errors["limit"] = [$"Must be between 1 and {MaxLimit}."];
         }
 
-        var after = cursor is null ? null : ListCursor.Parse(cursor);
+        var after = cursor is null ? null : NameCursor.Parse(cursor);
         if (cursor is not null && after is null)
         {
             errors["cursor"] = ["Not a cursor from this list."];
@@ -92,7 +92,7 @@ internal static class DeviceEndpoints
             : query.Where(r => r.Status != DeviceStatus.Revoked);
         if (!string.IsNullOrWhiteSpace(q))
         {
-            var pattern = "%" + EscapeLike(q.Trim()) + "%";
+            var pattern = "%" + LikePattern.Escape(q.Trim()) + "%";
             query = query.Where(r => EF.Functions.ILike(r.Device.Name, pattern, @"\")
                 || (r.Device.Location != null && EF.Functions.ILike(r.Device.Location, pattern, @"\")));
         }
@@ -112,7 +112,7 @@ internal static class DeviceEndpoints
 
         var rows = await query.OrderBy(r => r.Device.Name).ThenBy(r => r.Device.Id).Take(size + 1).ToListAsync(ct);
         var page = rows.Take(size).ToList();
-        var next = rows.Count > size ? new ListCursor(page[^1].Device.Name, page[^1].Device.Id).Encode() : null;
+        var next = rows.Count > size ? new NameCursor(page[^1].Device.Name, page[^1].Device.Id).Encode() : null;
         return TypedResults.Ok(new DeviceList([.. page.Select(DeviceListItem.From)], next));
     }
 
@@ -154,7 +154,7 @@ internal static class DeviceEndpoints
             return NotFound();
         }
 
-        SetETag(http, detail.Device);
+        ETags.Set(http, detail.Device.Version);
         return TypedResults.Ok(DeviceDetail.From(detail));
     }
 
@@ -178,8 +178,7 @@ internal static class DeviceEndpoints
             return NotFound();
         }
 
-        var ifMatch = http.Request.Headers.IfMatch.ToString();
-        if (ifMatch.Length > 0 && !ETagMatches(ifMatch, device.Version))
+        if (!ETags.IfMatchAllows(http, device.Version))
         {
             return PreconditionFailed();
         }
@@ -206,7 +205,7 @@ internal static class DeviceEndpoints
         }
 
         var row = (await FindRowAsync(db, id, time, thresholds.Value, ct))!;
-        SetETag(http, row.Device);
+        ETags.Set(http, row.Device.Version);
         return TypedResults.Ok(DeviceDetail.From(row));
     }
 
@@ -509,21 +508,6 @@ internal static class DeviceEndpoints
         return statuses;
     }
 
-    private static string EscapeLike(string value) =>
-        value.Replace(@"\", @"\\", StringComparison.Ordinal)
-            .Replace("%", @"\%", StringComparison.Ordinal)
-            .Replace("_", @"\_", StringComparison.Ordinal);
-
-    private static void SetETag(HttpContext http, Device device) => http.Response.Headers.ETag = $"\"{device.Version}\"";
-
-    /// <summary>
-    /// <c>*</c>, or one of the listed entity tags. A <c>W/</c> prefix is ignored: Cloudflare weakens
-    /// the ETag when it compresses a response, and the tag still names this row version.
-    /// </summary>
-    private static bool ETagMatches(string ifMatch, uint version) =>
-        ifMatch.Split(',', StringSplitOptions.TrimEntries).Any(tag =>
-            tag == "*" || (tag.StartsWith("W/", StringComparison.Ordinal) ? tag[2..] : tag) == $"\"{version}\"");
-
     private static Guid UserId(HttpContext http) => Guid.Parse(http.User.FindFirst(SignoraClaimTypes.UserId)!.Value);
 
     private static ProblemHttpResult NotFound() => TypedResults.Problem(statusCode: StatusCodes.Status404NotFound);
@@ -544,22 +528,4 @@ internal static class DeviceEndpoints
         statusCode: status,
         detail: detail,
         extensions: new Dictionary<string, object?> { ["code"] = code });
-
-    /// <summary>The opaque list cursor: the last item's sort key, <c>(name, id)</c>, as base64url JSON.</summary>
-    private sealed record ListCursor(string Name, Guid Id)
-    {
-        public string Encode() => Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(this));
-
-        public static ListCursor? Parse(string cursor)
-        {
-            try
-            {
-                return JsonSerializer.Deserialize<ListCursor>(Base64Url.DecodeFromChars(cursor)) is { Name: not null } parsed ? parsed : null;
-            }
-            catch (Exception e) when (e is FormatException or JsonException)
-            {
-                return null;
-            }
-        }
-    }
 }

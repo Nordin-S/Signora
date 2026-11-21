@@ -25,7 +25,7 @@ The behaviour of device endpoints (when to call what, retries, state transitions
 
 | Topic | Rule |
 | --- | --- |
-| Format | JSON, UTF-8, camelCase. `null` fields are included, not omitted. |
+| Format | JSON, UTF-8, camelCase. `null` fields are included, not omitted. Enum values are snake_case strings; a number in their place is `400 validation_failed`. |
 | IDs | UUIDv7 strings |
 | Checksums | `"sha256:<64 lowercase hex>"` |
 | Time | RFC 3339 UTC, e.g. `2026-11-15T10:00:00.000Z` |
@@ -231,11 +231,11 @@ The browser PUTs the file with `XMLHttpRequest` (for progress events) and then c
 
 | Method | Path | Min role | Description |
 | --- | --- | --- | --- |
-| GET | `/api/v1/advertisements` | Viewer | `?q&kind&enabled&limit&cursor` |
+| GET | `/api/v1/advertisements` | Viewer | `?q&kind&enabled&limit&cursor`, sorted by name. `q` matches the name (case-insensitive substring), `kind` the media kind (`image` or `video`). |
 | POST | `/api/v1/advertisements` | Editor | Create |
 | GET | `/api/v1/advertisements/{id}` | Viewer | Detail incl. `aspectWarnings` |
-| PATCH | `/api/v1/advertisements/{id}` | Editor | Update |
-| DELETE | `/api/v1/advertisements/{id}` | Editor | `409 in_use` if in a playlist |
+| PATCH | `/api/v1/advertisements/{id}` | Editor | Any field of create |
+| DELETE | `/api/v1/advertisements/{id}` | Editor | `204`. `409 in_use` if in a playlist (from M3, with playlists) |
 
 ```json
 // POST /api/v1/advertisements
@@ -247,13 +247,26 @@ The browser PUTs the file with `XMLHttpRequest` (for progress events) and then c
   "backgroundColor": "#000000",       // null = inherit
   "enabled": true
 }
-// 201 → Advertisement, including:
-"aspectWarnings": [
-  { "deviceCount": 3, "screen": "1080x1920 (portrait)", "media": "1920x1080 (landscape)" }
-]
+// 201 → Advertisement
+// 400 validation_failed: errors.mediaAssetId (unknown, deleted, another organization's, or not ready),
+//     errors.durationSeconds (missing for an image, set for a video, outside 1–3600), errors.backgroundColor, …
+
+// Advertisement (detail; returned by GET, POST and PATCH, with an ETag)
+{
+  "id": "0193...", "name": "Summer Promotion",
+  "media": { "id": "0193...", "name": "summer.jpg", "kind": "image", "status": "ready",
+             "width": 1920, "height": 1080, "durationMs": null },
+  "durationSeconds": 15, "fit": "contain", "backgroundColor": "#000000", "enabled": true,
+  "aspectWarnings": [
+    { "deviceCount": 3, "screen": "1080x1920 (portrait)", "media": "1920x1080 (landscape)" }
+  ],
+  "createdAt": "...", "updatedAt": "..."
+}
 ```
 
-`aspectWarnings` compares the media's aspect ratio with the effective orientation of devices whose desired deployment contains this ad, plus all devices when the ad is new. It is advisory only.
+The list returns the same object without `aspectWarnings`. `backgroundColor` is `#rrggbb` and accepts either case; it is stored and returned in lowercase. A PATCH that changes `mediaAssetId` must leave the result valid: swapping an image for a video sends `"durationSeconds": null` with it. An unknown `mediaAssetId` and another organization's are the same `400` (database-schema.md §3, step 6).
+
+`aspectWarnings` compares the media's aspect ratio with the effective orientation of devices whose desired deployment contains this ad, plus all devices when the ad is new. Until deployments exist (M3), every ad is compared as a new one. "All devices" leaves out revoked ones. The effective orientation is the effective resolution (sync-protocol.md §6.3) turned by the device's rotation; devices are grouped by that rotated resolution. Square media or screens never warn. It is advisory only.
 
 ### 4.5 Playlists
 

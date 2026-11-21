@@ -45,6 +45,22 @@ internal static class CrossTenantEndpoints
         // B's pending device with a valid open code: the device is not found, the code stays open.
         new("POST", "/api/v1/devices/claim", _ => "/api/v1/devices/claim", Body: w => new { code = w.PairingCode, deviceId = w.B.DeviceId }),
         new("POST", "/api/v1/devices/{id:guid}/revoke", w => $"/api/v1/devices/{w.B.DeviceId}/revoke"),
+        new("GET", "/api/v1/advertisements", _ => "/api/v1/advertisements", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Page>(ct);
+            Assert.Equal([world.A.AdvertisementId], body?.Items.Select(i => i.Id));
+        }),
+        // B's asset answers like one that does not exist (database-schema.md §3, step 6).
+        new("POST", "/api/v1/advertisements", _ => "/api/v1/advertisements", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Problem>(ct);
+            Assert.Equal(["mediaAssetId"], body?.Errors.Keys);
+        }, w => new { name = "Taken", mediaAssetId = w.B.MediaAssetId, durationSeconds = 10, fit = (string?)null, backgroundColor = (string?)null, enabled = true }),
+        new("GET", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}"),
+        new("PATCH", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}", Body: _ => new { name = "Taken" }),
+        new("DELETE", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}"),
     ];
 
     public static CrossTenantCase Find(string name) => All.Single(c => c.Name == name);
@@ -54,6 +70,8 @@ internal static class CrossTenantEndpoints
     private sealed record Me(IdOnly User, IdOnly Organization);
 
     private sealed record Page(IdOnly[] Items);
+
+    private sealed record Problem(Dictionary<string, string[]> Errors);
 }
 
 /// <param name="Method">HTTP method.</param>
@@ -71,8 +89,17 @@ internal sealed record CrossTenantCase(
     public string Name => $"{Method} {Route}";
 }
 
-/// <summary>Two organizations, each with an owner and a pending device, and one open pairing code.</summary>
+/// <summary>
+/// Two organizations, each with an owner, a pending device and an image advertisement with its
+/// asset, and one open pairing code.
+/// </summary>
 internal sealed record CrossTenantWorld(CrossTenantWorld.Tenant A, CrossTenantWorld.Tenant B, string PairingCode)
 {
-    internal sealed record Tenant(Guid OrganizationId, Guid UserId, Guid MembershipId, Guid DeviceId);
+    internal sealed record Tenant(
+        Guid OrganizationId,
+        Guid UserId,
+        Guid MembershipId,
+        Guid DeviceId,
+        Guid MediaAssetId,
+        Guid AdvertisementId);
 }

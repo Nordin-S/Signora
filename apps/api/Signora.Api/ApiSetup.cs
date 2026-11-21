@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Signora.Api.Advertisements;
 using Signora.Api.Auth;
 using Signora.Api.Devices;
 using Signora.Api.Errors;
@@ -42,9 +43,11 @@ internal static class ApiSetup
         builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = MaxRequestBodyBytes);
         // api-spec.md §2: camelCase (the default) and snake_case enum values, as stored. Numbers
         // are JSON numbers only; the web default would also accept "5", and the contract would say so.
+        // Enums are names only: an integer would bind to any value, defined or not, and fail the
+        // database's CHECK instead of returning 400.
         builder.Services.ConfigureHttpJsonOptions(options =>
         {
-            options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower));
+            options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower, allowIntegerValues: false));
             options.SerializerOptions.NumberHandling = JsonNumberHandling.Strict;
         });
         // Storage joins readiness with the media pipeline.
@@ -121,7 +124,8 @@ internal static class ApiSetup
         app.MapAppApi()
             .MapMeEndpoints()
             .MapOrganizationEndpoints()
-            .MapDeviceEndpoints();
+            .MapDeviceEndpoints()
+            .MapAdvertisementEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();
         app.MapDeviceApi()
