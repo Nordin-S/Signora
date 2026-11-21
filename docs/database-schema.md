@@ -277,7 +277,7 @@ CREATE TABLE media_asset (
   thumbnail_key      text NULL,                 -- thumbnails/{org}/{asset_id}.webp
   status             text NOT NULL DEFAULT 'uploading'
                        CHECK (status IN ('uploading','processing','ready','failed')),
-  failure_code       text NULL,                 -- unsupported_codec, too_long, corrupt, ...
+  failure_code       text NULL,                 -- unsupported_format, too_long, corrupt, ... (infrastructure.md §4.1 lists them)
   failure_message    text NULL,
   uploaded_by        uuid NULL REFERENCES app_user(id),
   created_at         timestamptz NOT NULL DEFAULT now(),

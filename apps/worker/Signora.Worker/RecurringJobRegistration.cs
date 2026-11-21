@@ -10,6 +10,9 @@ namespace Signora.Worker;
 /// </summary>
 internal sealed partial class RecurringJobRegistration(IServiceProvider services, ILogger<RecurringJobRegistration> logger) : BackgroundService
 {
+    /// <summary>The maintenance jobs' queue (infrastructure.md §4.2).</summary>
+    private const string Queue = "maintenance";
+
     private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan MaxRetry = TimeSpan.FromMinutes(1);
 
@@ -24,9 +27,9 @@ internal sealed partial class RecurringJobRegistration(IServiceProvider services
             {
                 // Hangfire runs each job in its own DI scope, so a job gets its own DbContext.
                 var recurring = services.GetRequiredService<IRecurringJobManager>();
-                recurring.AddOrUpdate<PruneAuthArtifacts>(PruneAuthArtifacts.JobId, job => job.RunAsync(CancellationToken.None), PruneAuthArtifacts.Cron);
-                recurring.AddOrUpdate<PruneHeartbeats>(PruneHeartbeats.JobId, job => job.RunAsync(CancellationToken.None), PruneHeartbeats.Cron);
-                recurring.AddOrUpdate<PurgeStaleUploads>(PurgeStaleUploads.JobId, job => job.RunAsync(CancellationToken.None), PurgeStaleUploads.Cron);
+                recurring.AddOrUpdate<PruneAuthArtifacts>(PruneAuthArtifacts.JobId, Queue, job => job.RunAsync(CancellationToken.None), PruneAuthArtifacts.Cron);
+                recurring.AddOrUpdate<PruneHeartbeats>(PruneHeartbeats.JobId, Queue, job => job.RunAsync(CancellationToken.None), PruneHeartbeats.Cron);
+                recurring.AddOrUpdate<PurgeStaleUploads>(PurgeStaleUploads.JobId, Queue, job => job.RunAsync(CancellationToken.None), PurgeStaleUploads.Cron);
                 LogRegistered(logger);
                 return;
             }

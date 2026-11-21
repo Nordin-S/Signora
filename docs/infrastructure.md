@@ -162,9 +162,9 @@ All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z
 
 ### 4.1 Media pipeline (worker job `ProcessMediaAsset`)
 
-0. **Untrusted input** (security.md MEDIA-1). Every `ffprobe` and `ffmpeg` call on an original gets `-protocol_whitelist file -format_whitelist mov` before its `-i` (the MP4/MOV demuxer, the only allowed video container), so playlist formats such as HLS or concat cannot read other files or reach the network. Images are opened only with the JPEG, PNG and WebP loaders, with `VIPS_BLOCK_UNTRUSTED=1` set for the worker. The worker container has CPU and memory limits, and every external run has a timeout: 60 s for `ffprobe` and `vipsheader`, 2 minutes for an image conversion, and 4× the source duration plus 10 minutes for a transcode (to be checked against the M2 benchmark of a 4K HDR source). A timeout fails the asset with `failure_code=processing_timeout` and is not retried; `reprocess` runs it again.
+0. **Untrusted input** (security.md MEDIA-1). Every `ffprobe` and `ffmpeg` call on an original gets `-protocol_whitelist file -format_whitelist mov` before its `-i` (the MP4/MOV demuxer, the only allowed video container), so playlist formats such as HLS or concat cannot read other files or reach the network. Images are opened only with the JPEG, PNG and WebP loaders: the file's signature is checked before libvips sees it, `vipsheader` must report `jpegload`, `pngload` or `webpload`, and every external run gets `VIPS_BLOCK_UNTRUSTED=1` in its environment. Arguments are passed as a list (no shell), and paths are always the job's own scratch files, never upload names. The worker container has CPU and memory limits, and every external run has a timeout: 60 s for `ffprobe` and `vipsheader`, 2 minutes for an image conversion, and 4× the source duration plus 10 minutes for a transcode (to be checked against the M2 benchmark of a 4K HDR source). A timeout fails the asset with `failure_code=processing_timeout` and is not retried; `reprocess` runs it again.
 1. Download the original to `/scratch/<assetId>/`. Probe it: `ffprobe -v error -show_streams -show_format -of json` for video, `vipsheader -a` for images. Store a trimmed `probe`.
-2. Validate: allowed container/codec readable; video duration ≤ `Media:MaxVideoSeconds` (default 1800); image ≤ 100 MP; at least one video stream for `kind=video`. Failures set `status=failed` with a `failure_code`. Validation failures are not retried. I/O or storage errors get 3 retries with backoff.
+2. Validate: allowed container/codec readable; video duration ≤ `Media:MaxVideoSeconds` (default 1800); image ≤ 100 MP; at least one video stream for `kind=video`. Failures set `status=failed` with a `failure_code` (below). Validation failures are not retried. I/O or storage errors get 3 retries with backoff (5 s, 30 s, 2 min) inside the job, then fail the asset with `storage_error`; Hangfire itself does not retry the job, so an asset never stays `processing` after its job ends. A run that finds its asset deleted or no longer `processing` (a duplicate) does nothing.
 3. Checksum the original (streaming SHA-256).
 4. Produce the rendition:
    - **Video → `h264_1080p30`.** The box is 1920×1080 for landscape sources and 1080×1920 for portrait (after the rotation side-data is applied). There is no upscaling. Frame rate: keep it if ≤ 30, halve it if 50/60, else cap at 30. HDR (`smpte2084`/`arib-std-b67`) is tonemapped to BT.709 SDR. Interlaced sources are deinterlaced (`bwdif`).
@@ -178,11 +178,15 @@ All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z
        -c:a aac -b:a 128k -ar 48000 -ac 2 \
        -movflags +faststart out.mp4
      ```
-     (Bracketed filter parts are included only when they apply.)
+     (Bracketed filter parts are included only when they apply. The job adds `-v error`, so a long transcode prints no progress.)
    - **Image → `image_1080p`.** `vips thumbnail in out.jpg[Q=88,strip,optimize_coding] 1920 --height 1080 --size down` for landscape, with the box swapped for portrait. EXIF orientation is applied automatically. Sources with alpha produce PNG (`[compression=6,strip]`) instead.
-   - **Thumbnail.** 480 px wide WebP. For video, the frame at `min(1 s, duration/2)`.
-5. Hash the outputs. Upload to `renditions/<org>/<sha256>.<ext>` and `thumbnails/<org>/<assetId>.webp`. Upsert `media_rendition`, then set `status=ready` and `processed_at`.
+   - **Thumbnail.** 480 px wide WebP (never enlarged), made from the rendition, so it is already upright and tonemapped: `vips thumbnail rendition thumb.webp[strip] 480 --height 1920 --size down`. For video, the rendition's frame at `min(1 s, duration/2)`, taken with `ffmpeg -ss T … -frames:v 1 frame.png`.
+5. Hash the outputs. Upload to `renditions/<org>/<sha256>.<ext>` and `thumbnails/<org>/<assetId>.webp`. Upsert `media_rendition`, then set `status=ready` and `processed_at`, in one transaction and only while the asset is still `processing` (an asset deleted meanwhile keeps no new rendition row, and its thumbnail object is deleted). The previous rendition object of a reprocess stays (database-schema.md §4.3).
 6. Delete `/scratch/<assetId>/` in a `finally` block.
+
+`failure_code` values: `original_missing` (no object at `storage_key`), `unsupported_format` (not MP4/MOV, or not JPEG/PNG/WebP), `unsupported_codec`, `no_video_stream`, `too_long`, `too_large` (over 100 MP), `corrupt` (the decoder gave up), `processing_timeout`, `storage_error` (retries exhausted; `reprocess` runs it again) and `internal_error` (a bug or the database; the Hangfire job shows as failed). `failure_message` is a short sentence for the dashboard; tool output goes only to the worker log.
+
+The worker runs one Hangfire server per queue, so media work never delays maintenance, with Hangfire.PostgreSql's sliding invisibility timeout: a transcode can outlast the fixed 30-minute timeout, after which the job would be fetched again.
 
 After step 5 the job queues the rotations the organization uses today: each distinct rotation other than 0 among the organization's devices that are not revoked (a query through the tenant filter, with the job's `TenantContext` set to the asset's organization), queued as in database-schema.md §2.6.1 (§4.2). The asset is `ready` once its rotation-0 rendition exists; a rotated rendition that fails never fails the asset.
 
@@ -331,6 +335,7 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | `Media__MaxUploadBytes` | `2147483648` | api |
 | `Media__MaxVideoSeconds` | `1800` | worker |
 | `Media__ScratchPath` | `/scratch` | worker |
+| `Media__WorkerCount` | `1` | worker (Hangfire workers on the `media` queue) |
 | `Device__CheckInIntervalSeconds` | `30` | api (sent in check-in `config`) |
 | `Device__InventoryIntervalSeconds` | `900` | api |
 | `Device__PlaybackUploadIntervalSeconds` | `300` | api |
@@ -393,7 +398,7 @@ docker compose ps                 # all healthy, migrate exited 0
 | Component | Command | Notes |
 | --- | --- | --- |
 | API | `dotnet watch --project apps/api/Signora.Api` | `ASPNETCORE_ENVIRONMENT=Development`: both host bindings accept `localhost`, the device API is served at `http://localhost:5080/device/v1`, health at `http://localhost:8081/health/live` |
-| Worker | `dotnet watch --project apps/worker/Signora.Worker` | Needs local `ffmpeg` and `vips` |
+| Worker | `dotnet watch --project apps/worker/Signora.Worker` | Needs local `ffmpeg` (with libx264 and zscale) and `vips` ≥ 8.15 on the PATH; scratch in `/tmp/signora-scratch` (`appsettings.Development.json`). The `Signora.Core.Tests` media tests need them too, plus libx265 for the HDR fixture |
 | End-to-end | `npm run e2e` in `apps/web` | Recreates the `signora_e2e` database, builds the SPA, then Playwright starts the API on :5180, which serves the build like in production (D2) with its security headers and CSP, and runs the `phone` and `desktop` projects (`apps/web/e2e/`). CI runs the same. |
 | Web | `npm run dev` in `apps/web` | Vite proxies `/api`, `/auth` and `/healthz` to the API (`SIGNORA_API_URL`, default `http://localhost:5080`) |
 | Player | `uv run signora-agent --config signora.dev.toml --data-dir ./.player-data --run-dir ./.player-data/run` and `uv run signora-renderer --windowed --data-dir ./.player-data --run-dir ./.player-data/run` in `player/` | Dev mode: `signora.dev.toml` points the agent at `http://localhost:5080` with `allow_insecure_http`, mpv in a desktop window, data and socket dirs outside `/var/lib` and `/run` (player-spec.md §7.1). Both take the same `--run-dir`: the agent listens on `agent.sock` there and the renderer connects to it. |
