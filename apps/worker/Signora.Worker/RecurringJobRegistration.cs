@@ -26,6 +26,7 @@ internal sealed partial class RecurringJobRegistration(IServiceProvider services
                 var recurring = services.GetRequiredService<IRecurringJobManager>();
                 recurring.AddOrUpdate<PruneAuthArtifacts>(PruneAuthArtifacts.JobId, job => job.RunAsync(CancellationToken.None), PruneAuthArtifacts.Cron);
                 recurring.AddOrUpdate<PruneHeartbeats>(PruneHeartbeats.JobId, job => job.RunAsync(CancellationToken.None), PruneHeartbeats.Cron);
+                recurring.AddOrUpdate<PurgeStaleUploads>(PurgeStaleUploads.JobId, job => job.RunAsync(CancellationToken.None), PurgeStaleUploads.Cron);
                 LogRegistered(logger);
                 return;
             }

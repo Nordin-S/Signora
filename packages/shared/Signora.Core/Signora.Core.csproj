@@ -5,6 +5,10 @@
   <ItemGroup>
     <PackageReference Include="AWSSDK.S3" />
     <PackageReference Include="EFCore.NamingConventions" />
+    <!-- Job attributes ([Queue]) on the jobs in Core; the hosts add the storage and the server. -->
+    <PackageReference Include="Hangfire.Core" />
+    <!-- Direct reference only to lift Hangfire.Core's minimum (GHSA-5crp-9r3c-p9vr). -->
+    <PackageReference Include="Newtonsoft.Json" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <!-- Lifts EF Core to the patch the Design package uses (Npgsql only requires 10.0.4). -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />

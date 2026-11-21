@@ -326,7 +326,7 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | `Storage__ServiceUrl` | `https://<account>.r2.cloudflarestorage.com` | api, worker |
 | `Storage__Bucket` | `signora-media` | api, worker |
 | `Storage__AccessKeyId` | — | api, worker |
-| `Storage__SecretAccessKeyFile` | `/run/secrets/storage_secret_key` | api, worker |
+| `Storage__SecretAccessKeyFile` | `/run/secrets/storage_secret_key` | api, worker (a relative path is resolved against the app's content root; Development uses the committed dev key) |
 | `Storage__ForcePathStyle` | `true` | api, worker |
 | `Media__MaxUploadBytes` | `2147483648` | api |
 | `Media__MaxVideoSeconds` | `1800` | worker |

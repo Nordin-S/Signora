@@ -184,14 +184,14 @@ The list endpoint returns the same object without `inventory`, `display.detected
 | Method | Path | Min role | Description |
 | --- | --- | --- | --- |
 | POST | `/api/v1/media/uploads` | Editor | Start an upload. Returns a presigned PUT. |
-| POST | `/api/v1/media/{id}/complete` | Editor | Verify the object exists with the declared size, set `processing`, enqueue the pipeline |
-| GET | `/api/v1/media` | Viewer | `?q&kind&status&limit&cursor` |
-| GET | `/api/v1/media/{id}` | Viewer | Asset detail incl. renditions and `usedBy` counts |
+| POST | `/api/v1/media/{id}/complete` | Editor | Verify the object exists with the declared size, set `processing`, enqueue the pipeline. `200` → asset. |
+| GET | `/api/v1/media` | Viewer | `?q&kind&status&limit&cursor`, newest first (`createdAt`, then `id`). `q` matches the name (case-insensitive substring), `kind` is `image` or `video`, `status` one status. Items are the asset object below. |
+| GET | `/api/v1/media/{id}` | Viewer | Asset detail incl. renditions and `usedBy` counts, with an ETag |
 | PATCH | `/api/v1/media/{id}` | Editor | `{ name }` |
-| DELETE | `/api/v1/media/{id}` | Editor | Soft delete. `409 in_use` if an advertisement references it or it is the organization's fallback (database-schema.md §4.2). |
-| POST | `/api/v1/media/{id}/reprocess` | Editor | Re-run the pipeline (failed assets, or after a profile change) |
+| DELETE | `/api/v1/media/{id}` | Editor | `204`. Soft delete. `409 in_use` (with `references`) if an advertisement references it or it is the organization's fallback (database-schema.md §4.2). |
+| POST | `/api/v1/media/{id}/reprocess` | Editor | Re-run the pipeline (failed assets, after a profile change, or one stuck in `processing`). `200` → asset; `409 upload_incomplete` while `uploading`. |
 | GET | `/api/v1/media/{id}/thumbnail` | Viewer | 302 to a presigned GET (15 min, `Cache-Control: private, max-age=600`) |
-| GET | `/api/v1/media/{id}/preview` | Viewer | 302 to the rendition's presigned GET (for `<img>`/`<video>`) |
+| GET | `/api/v1/media/{id}/preview` | Viewer | 302 to the rendition's presigned GET (for `<img>`/`<video>`; same lifetime and caching) |
 
 ```json
 // POST /api/v1/media/uploads
@@ -206,10 +206,17 @@ The list endpoint returns the same object without `inventory`, `display.detected
     "expiresAt": "2026-11-15T11:00:00.000Z"   // 1 h, enough for 2 GB on slow links
   }
 }
-// 400 unsupported_media_type | file_too_large (limit: Media:MaxUploadBytes, default 2 GiB)
+// 400 unsupported_media_type | file_too_large (limit: Media:MaxUploadBytes, default 2 GiB; the problem carries `limit`)
+// 400 validation_failed: errors.filename, errors.sizeBytes (must be positive)
 ```
 
+The filename is trimmed and becomes the asset's `name`. Names (`filename` here, `name` in the PATCH) are 1–255 characters, counted in code points, with no control characters; `q` rejects control characters too. `mimeType` must be exactly one of the five allowed types (database-schema.md §2.4); its kind follows from it.
+
 The browser PUTs the file with `XMLHttpRequest` (for progress events) and then calls `/complete`. The asset becomes `ready` or `failed` asynchronously. The dashboard polls `GET /media/{id}` every 3 s while the asset is `processing`.
+
+`/complete` answers `409 upload_incomplete` when the object is missing, and also when its size differs from `sizeBytes`: the presigned PUT does not fix the size, so the API deletes that object and the browser uploads again (security.md MEDIA-6). On an asset past `uploading` it changes nothing and returns it, so a retried call is harmless. Assets left `uploading` are purged after 24 h (database-schema.md §4.1). The pipeline is the Hangfire job `ProcessMediaAsset` on queue `media`, enqueued after the commit; if the enqueue is lost, `reprocess` recovers the asset.
+
+Thumbnail and preview redirects are written without the framework's redirect logging, so a presigned URL appears in no log (security.md MEDIA-2). They are `404` while the asset has no thumbnail or rendition yet.
 
 ```json
 // Media asset
@@ -442,7 +449,7 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 
 ## 6. Audit actions
 
-`auth.login`, `auth.login_denied`, `organization.updated`, `member.added|updated|removed`, `device.created|updated|bulk_updated|claimed|revoked`, `device.command_issued`, `device.pairing_rejected` (rate limit hit), `media.uploaded|deleted|reprocessed`, `advertisement.created|updated|deleted`, `playlist.created|updated|deleted`, `campaign.created|updated|deleted`, `deployment.published|redeployed`, `release.created|published`. Device-originated: `device.token_denied` (revoked key attempted), `device.update_rolled_back`.
+`auth.login`, `auth.login_denied`, `organization.updated`, `member.added|updated|removed`, `device.created|updated|bulk_updated|claimed|revoked`, `device.command_issued`, `device.pairing_rejected` (rate limit hit), `media.uploaded|updated|deleted|reprocessed` (`media.uploaded` is recorded by `/complete`, once the file is verified; starting an upload records nothing), `advertisement.created|updated|deleted`, `playlist.created|updated|deleted`, `campaign.created|updated|deleted`, `deployment.published|redeployed`, `release.created|published`. Device-originated: `device.token_denied` (revoked key attempted), `device.update_rolled_back`.
 
 The unauthenticated rejections are recorded at most once per window, so an attacker cannot flood the append-only log: `device.pairing_rejected` once per client IP per hour, `device.token_denied` once per credential per hour (security.md PAIR-12, TOK-8). Further hits in the window go to the application log only. `device.pairing_rejected` is a platform row (no organization); `device.token_denied` belongs to the credential's organization, targets the `device` and records `credentialId`.
 

@@ -26,6 +26,9 @@ internal static class TestApi
     /// <summary>Discovery is fetched only on the first challenge; tests that log in point this at <see cref="Auth.MockIdp"/>.</summary>
     public const string UnusedAuthority = "https://idp.example.com/default";
 
+    /// <summary>The default <c>Storage:ServiceUrl</c>.</summary>
+    public const string UnusedStorage = "https://storage.example.com";
+
     /// <param name="connectionString">Defaults to <see cref="UnreachableDatabase"/>.</param>
     /// <param name="testAuth">Adds <see cref="TestAuth"/>, so a request can act as any user and tenant.</param>
     /// <param name="signedIn">
@@ -57,6 +60,12 @@ internal static class TestApi
         builder.Configuration["Oidc:Authority"] = UnusedAuthority;
         builder.Configuration["Oidc:ClientId"] = "signora-tests";
         builder.Configuration["Oidc:ClientSecretFile"] = ClientSecretFile.Value;
+        // A store nothing listens on: presigning works offline. Tests that need real storage pass
+        // GarageFixture.Settings() through configure.
+        builder.Configuration["Storage:ServiceUrl"] = UnusedStorage;
+        builder.Configuration["Storage:Bucket"] = "signora-media";
+        builder.Configuration["Storage:AccessKeyId"] = "GK0123456789abcdef01234567";
+        builder.Configuration["Storage:SecretAccessKeyFile"] = StorageSecretFile.Value;
         // appsettings.Development.json is copied next to the tests; bootstrap only where a test asks.
         builder.Configuration["Bootstrap:OrganizationName"] = "";
         builder.Configuration["Bootstrap:OwnerEmail"] = "";
@@ -89,6 +98,13 @@ internal static class TestApi
     {
         var path = Path.Combine(AppContext.BaseDirectory, "oidc_client_secret");
         File.WriteAllText(path, "test-secret\n");
+        return path;
+    });
+
+    private static readonly Lazy<string> StorageSecretFile = new(() =>
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "storage_secret_key");
+        File.WriteAllText(path, "test-storage-secret\n");
         return path;
     });
 

@@ -1,11 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../Shared/Postgres.props" />
+  <Import Project="../Shared/Garage.props" />
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Configuration" />
-  </ItemGroup>
-  <ItemGroup>
-    <!-- The dev Garage config, so the storage tests run against the same setup (GarageFixture). -->
-    <None Include="../../infrastructure/dev/garage.toml" Link="Storage/garage.toml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../packages/shared/Signora.Core/Signora.Core.csproj" />

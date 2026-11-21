@@ -60,6 +60,24 @@ public sealed class StorageSettingsTests
     }
 
     [Fact]
+    public void Relative_secret_file_is_resolved_against_the_base_directory()
+    {
+        var directory = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "storage_secret_key"), "relative-secret\n");
+
+            var settings = StorageSettings.From(Configuration(Valid("storage_secret_key")), directory);
+
+            Assert.Equal("relative-secret", settings.SecretAccessKey);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Http_service_url_is_allowed_for_the_dev_store()
     {
         var file = Path.GetTempFileName();
