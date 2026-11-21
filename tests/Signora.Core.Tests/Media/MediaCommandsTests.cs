@@ -1,4 +1,8 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json.Nodes;
+using Amazon.S3;
+using Npgsql;
 using Signora.Core.Media;
 
 namespace Signora.Core.Tests.Media;
@@ -11,7 +15,7 @@ public sealed class MediaCommandsTests
     public static TheoryData<string, List<string>> FfmpegRuns => new()
     {
         { "ffprobe", MediaCommands.Ffprobe("in") },
-        { "transcode", MediaCommands.Transcode("in", "out.mp4", Plan) },
+        { "transcode", MediaCommands.Transcode("in", "out.mp4", Plan, 1800) },
         { "frame", MediaCommands.Frame("in", "frame.png", TimeSpan.FromSeconds(1)) },
     };
 
@@ -31,13 +35,61 @@ public sealed class MediaCommandsTests
     [Fact]
     public void Transcode_includes_the_hdr_and_deinterlace_filters_only_when_they_apply()
     {
-        var all = Filter(MediaCommands.Transcode("in", "out.mp4", Plan));
-        var none = Filter(MediaCommands.Transcode("in", "out.mp4", Plan with { Hdr = false, Interlaced = false }));
+        var all = Filter(MediaCommands.Transcode("in", "out.mp4", Plan, 1800));
+        var none = Filter(MediaCommands.Transcode("in", "out.mp4", Plan with { Hdr = false, Interlaced = false }, 1800));
 
         Assert.StartsWith("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,bwdif,scale=", all);
         Assert.Equal(
             "scale='min(1920,iw)':'min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,fps=30,format=yuv420p",
             none);
+    }
+
+    [Fact]
+    public void Transcode_stops_one_second_past_the_limit_and_skips_cover_art()
+    {
+        var arguments = MediaCommands.Transcode("in", "out.mp4", Plan, 1800);
+
+        // -t after the input is an output option: it bounds what is written, whatever the container claims.
+        var limit = arguments.IndexOf("-t");
+        Assert.True(limit > arguments.IndexOf("-i"));
+        Assert.Equal("1801", arguments[limit + 1]);
+        Assert.Equal("out.mp4", arguments[^1]);
+        // 0:V excludes attached pictures, as VideoProbe does.
+        Assert.Equal("0:V:0", arguments[arguments.IndexOf("-map") + 1]);
+        Assert.Contains("0:V:0", MediaCommands.Frame("in", "frame.png", TimeSpan.FromSeconds(1)));
+    }
+
+    [Theory]
+    [InlineData("1e300", "too_long")]
+    [InlineData("3000000", "too_long")]
+    [InlineData("inf", "corrupt")]
+    [InlineData("nan", "corrupt")]
+    [InlineData("-1", "corrupt")]
+    public void Video_probe_rejects_durations_that_do_not_fit(string duration, string code)
+    {
+        var json = JsonNode.Parse(FfprobeJson(1920, 1080, "[]"))!;
+        json["format"]!["duration"] = duration;
+
+        var e = Assert.Throws<MediaRejectedException>(() => VideoProbe.Parse(json.ToJsonString()));
+
+        Assert.Equal(code, e.Code);
+        Assert.NotNull(e.Probe);
+    }
+
+    [Fact]
+    public void Only_network_side_storage_errors_and_transient_database_errors_are_retried()
+    {
+        var none = CancellationToken.None;
+        Assert.True(ProcessMediaAsset.IsTransientStorage(new HttpRequestException("refused"), none));
+        Assert.True(ProcessMediaAsset.IsTransientStorage(new IOException("reset", new SocketException()), none));
+        Assert.True(ProcessMediaAsset.IsTransientStorage(new AmazonS3Exception("busy") { StatusCode = HttpStatusCode.ServiceUnavailable }, none));
+        Assert.True(ProcessMediaAsset.IsTransientStorage(new TaskCanceledException("sdk timeout"), none));
+        Assert.False(ProcessMediaAsset.IsTransientStorage(new AmazonS3Exception("denied") { StatusCode = HttpStatusCode.Forbidden }, none));
+        // A full scratch volume is not a storage outage.
+        Assert.False(ProcessMediaAsset.IsTransientStorage(new IOException("No space left on device"), none));
+
+        Assert.True(ProcessMediaAsset.IsTransientDatabase(new InvalidOperationException("wrapped", new NpgsqlException("lost", new SocketException()))));
+        Assert.False(ProcessMediaAsset.IsTransientDatabase(new NpgsqlException("syntax")));
     }
 
     [Theory]

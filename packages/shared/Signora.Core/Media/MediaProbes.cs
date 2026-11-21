@@ -5,9 +5,12 @@ using System.Text.Json.Nodes;
 namespace Signora.Core.Media;
 
 /// <summary>An upload the pipeline refuses: the asset fails with <see cref="Code"/> and is not retried.</summary>
-internal sealed class MediaRejectedException(string code, string message) : Exception(message)
+internal sealed class MediaRejectedException(string code, string message, JsonObject? probe = null) : Exception(message)
 {
     public string Code { get; } = code;
+
+    /// <summary>The trimmed probe, when the file got that far; stored with the failure.</summary>
+    public JsonObject? Probe { get; } = probe;
 }
 
 /// <summary>
@@ -29,6 +32,9 @@ internal sealed record VideoProbe(
         "avg_frame_rate", "r_frame_rate", "color_transfer", "color_primaries", "color_space",
         "sample_rate", "channels", "duration",
     ];
+
+    /// <summary>About 24 days: the largest duration that fits <c>duration_ms</c>.</summary>
+    private const double MaxSeconds = int.MaxValue / 1000.0;
 
     private static readonly string[] FormatFields = ["format_name", "duration", "size", "bit_rate"];
 
@@ -58,19 +64,19 @@ internal sealed record VideoProbe(
         };
         if (video is null)
         {
-            throw new MediaRejectedException(MediaFailures.NoVideoStream, "The file has no video stream.");
+            throw new MediaRejectedException(MediaFailures.NoVideoStream, "The file has no video stream.", trimmed);
         }
 
         if (Str(video, "codec_name") is null or "none")
         {
-            throw new MediaRejectedException(MediaFailures.UnsupportedCodec, "The video codec is not supported.");
+            throw new MediaRejectedException(MediaFailures.UnsupportedCodec, "The video codec is not supported.", trimmed);
         }
 
         var width = Int(video, "width");
         var height = Int(video, "height");
         if (width <= 0 || height <= 0)
         {
-            throw new MediaRejectedException(MediaFailures.Corrupt, "The video has no picture size.");
+            throw new MediaRejectedException(MediaFailures.Corrupt, "The video has no picture size.", trimmed);
         }
 
         var rotation = Rotation(video);
@@ -81,9 +87,15 @@ internal sealed record VideoProbe(
 
         trimmed["rotation"] = rotation;
         var seconds = Seconds(format, "duration") ?? Seconds(video, "duration");
-        if (seconds is not > 0)
+        if (seconds is not > 0 || !double.IsFinite(seconds.Value))
         {
-            throw new MediaRejectedException(MediaFailures.Corrupt, "The video has no duration.");
+            throw new MediaRejectedException(MediaFailures.Corrupt, "The video has no duration.", trimmed);
+        }
+
+        // Far beyond any limit, and it would overflow TimeSpan and the int duration_ms.
+        if (seconds.Value > MaxSeconds)
+        {
+            throw new MediaRejectedException(MediaFailures.TooLong, "The video is far too long.", trimmed);
         }
 
         var rate = Rational(Str(video, "avg_frame_rate"));
@@ -189,14 +201,14 @@ internal sealed record ImageProbe(int Width, int Height, bool Alpha, JsonObject 
 
         if (!fields.TryGetValue("vips-loader", out var loader) || !AllowedLoaders.Contains(loader))
         {
-            throw new MediaRejectedException(MediaFailures.UnsupportedFormat, "The file is not a JPEG, PNG or WebP image.");
+            throw new MediaRejectedException(MediaFailures.UnsupportedFormat, "The file is not a JPEG, PNG or WebP image.", trimmed);
         }
 
         var width = Number(fields, "width");
         var height = Number(fields, "height");
         if (width <= 0 || height <= 0)
         {
-            throw new MediaRejectedException(MediaFailures.Corrupt, "The image has no size.");
+            throw new MediaRejectedException(MediaFailures.Corrupt, "The image has no size.", trimmed);
         }
 
         if (Number(fields, "orientation") is >= 5 and <= 8)

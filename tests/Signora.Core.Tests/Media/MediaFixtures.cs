@@ -31,6 +31,18 @@ internal static class MediaFixtures
         File.Delete(unrotated);
     }
 
+    /// <summary>A video with a cover image (an attached picture, which is a video stream too).</summary>
+    public static async Task VideoWithCoverArtAsync(string path, int width, int height)
+    {
+        var video = path + ".video.mp4";
+        var cover = path + ".cover.png";
+        await VideoAsync(video, width, height);
+        await FfmpegAsync("-f", "lavfi", "-i", "color=c=blue:s=1000x1000", "-frames:v", "1", "-update", "1", cover);
+        await FfmpegAsync("-i", cover, "-i", video, "-map", "0", "-map", "1", "-c", "copy", "-disposition:v:0", "attached_pic", path);
+        File.Delete(video);
+        File.Delete(cover);
+    }
+
     /// <summary>10-bit HEVC tagged as BT.2020 PQ (HDR10).</summary>
     public static Task HdrVideoAsync(string path) =>
         FfmpegAsync(

@@ -27,8 +27,12 @@ internal static class MediaCommands
     public static List<string> Ffprobe(string input) =>
         ["-v", "error", .. InputWhitelist, "-show_streams", "-show_format", "-of", "json", "-i", input];
 
-    /// <summary>The <c>h264_1080p30</c> transcode; <paramref name="plan"/> decides the optional filters.</summary>
-    public static List<string> Transcode(string input, string output, VideoPlan plan)
+    /// <summary>
+    /// The <c>h264_1080p30</c> transcode; <paramref name="plan"/> decides the optional filters. The
+    /// output stops one second past <paramref name="maxSeconds"/>, so a container that understates
+    /// its duration cannot make it run on: a rendition longer than the limit fails as too long.
+    /// </summary>
+    public static List<string> Transcode(string input, string output, VideoPlan plan, int maxSeconds)
     {
         var filters = new List<string>();
         if (plan.Hdr)
@@ -50,12 +54,13 @@ internal static class MediaCommands
         return
         [
             "-hide_banner", "-nostdin", "-y", "-v", "error", .. InputWhitelist, "-i", input,
-            "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+            // V, not v: never an attached picture (cover art), the same stream VideoProbe chose.
+            "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
             "-vf", string.Join(',', filters),
             "-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-level:v", "4.1", "-crf", "20",
             "-maxrate", "12M", "-bufsize", "24M", "-g", plan.Gop.ToString(CultureInfo.InvariantCulture),
             "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-            "-movflags", "+faststart", output,
+            "-movflags", "+faststart", "-t", (maxSeconds + 1).ToString(CultureInfo.InvariantCulture), output,
         ];
     }
 
@@ -65,7 +70,7 @@ internal static class MediaCommands
         "-hide_banner", "-nostdin", "-y", "-v", "error",
         "-ss", at.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture),
         .. InputWhitelist, "-i", input,
-        "-map", "0:v:0", "-frames:v", "1", output,
+        "-map", "0:V:0", "-frames:v", "1", output,
     ];
 
     public static List<string> VipsHeader(string input) => ["-a", input];

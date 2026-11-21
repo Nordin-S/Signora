@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Signora.Core.Data;
 using Signora.Core.Media;
 using Signora.Core.Storage;
 using Signora.Core.Tests.Storage;
@@ -69,6 +70,19 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         // The rotation is applied to the pixels, not carried as metadata.
         Assert.Equal(720, (int?)video["width"]);
         Assert.Null(video["side_data_list"]);
+    }
+
+    [Fact]
+    public async Task Cover_art_is_not_mistaken_for_the_video()
+    {
+        var source = Path.Combine(_dir, "cover.mp4");
+        await MediaFixtures.VideoWithCoverArtAsync(source, 640, 360);
+
+        var (asset, rendition) = await ProcessReadyAsync(MediaKind.Video, "video/mp4", source);
+
+        Assert.Equal((640, 360), (asset.Width, asset.Height));
+        Assert.Equal((640, 360), (rendition.Width, rendition.Height));
+        Assert.InRange(rendition.DurationMs!.Value, 950, 1050);
     }
 
     [Fact]
@@ -196,6 +210,9 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         var asset = await ProcessAsync(MediaKind.Video, "video/mp4", source, new MediaProcessingSettings { MaxVideoSeconds = 1, ScratchPath = Scratch });
 
         await AssertFailedAsync(asset, "too_long");
+        // The probe of the original is kept for support (step 1), failure or not.
+        var (after, _) = await LoadAsync(asset);
+        Assert.Contains("\"format_name\"", after.Probe);
     }
 
     [Fact]
@@ -285,6 +302,83 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         Assert.Equal(first.Id, Assert.Single(renditions).Id);
     }
 
+    [Fact]
+    public async Task Failed_reprocess_keeps_the_previous_rendition_and_thumbnail()
+    {
+        var source = Path.Combine(_dir, "before.jpg");
+        await MediaFixtures.JpegAsync(source, 640, 480);
+        var (ready, rendition) = await ProcessReadyAsync(MediaKind.Image, "image/jpeg", source);
+        // The original is replaced by something that is no image, and the asset reprocessed.
+        var broken = Path.Combine(_dir, "broken.jpg");
+        await File.WriteAllTextAsync(broken, "not an image", Ct);
+        await garage.Storage.UploadAsync(ready.StorageKey, broken, "image/jpeg", Ct);
+        await using (var db = postgres.CreateContext(ready.OrganizationId))
+        {
+            await db.MediaAssets.Where(a => a.Id == ready.Id).ExecuteUpdateAsync(
+                s => s.SetProperty(a => a.Status, MediaAssetStatus.Processing).SetProperty(a => a.SizeBytes, new FileInfo(broken).Length),
+                Ct);
+        }
+
+        await RunAsync(ready, Settings());
+
+        await AssertFailedAsync(ready, "unsupported_format", keepsEarlierOutput: true);
+        var (after, renditions) = await LoadAsync(ready);
+        Assert.Equal(rendition.ChecksumSha256, Assert.Single(renditions).ChecksumSha256);
+        Assert.Equal(ready.ThumbnailKey, after.ThumbnailKey);
+        Assert.Equal(ready.ProcessedAt, after.ProcessedAt);
+        Assert.NotNull(await garage.Storage.GetSizeAsync(rendition.StorageKey, Ct));
+    }
+
+    [Fact]
+    public async Task Asset_deleted_while_processing_keeps_no_output()
+    {
+        var source = Path.Combine(_dir, "deleted.mp4");
+        await MediaFixtures.VideoAsync(source, 1920, 1080, seconds: 3);
+        var tenant = await postgres.TenantAsync();
+        var asset = await AssetAsync(tenant.Organization.Id, MediaKind.Video, "video/mp4", new FileInfo(source).Length);
+        await garage.Storage.UploadAsync(asset.StorageKey, source, "video/mp4", Ct);
+
+        var run = RunAsync(asset, Settings());
+        // Delete it once the run has started work (its scratch directory exists).
+        var assetScratch = Path.Combine(Scratch, asset.Id.ToString());
+        while (!Directory.Exists(assetScratch) && !run.IsCompleted)
+        {
+            await Task.Delay(10, Ct);
+        }
+
+        await using (var db = postgres.CreateContext(asset.OrganizationId))
+        {
+            await db.MediaAssets.Where(a => a.Id == asset.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.DeletedAt, DateTimeOffset.UtcNow), Ct);
+        }
+
+        await run;
+
+        await using var check = postgres.CreateContext(asset.OrganizationId);
+        Assert.Empty(await check.MediaRenditions.Where(r => r.MediaAssetId == asset.Id).ToListAsync(Ct));
+        Assert.Null(await garage.Storage.GetSizeAsync($"thumbnails/{asset.OrganizationId}/{asset.Id}.webp", Ct));
+        var row = await check.MediaAssets.IgnoreQueryFilters([SignoraDbContext.SoftDeleteFilter]).SingleAsync(a => a.Id == asset.Id, Ct);
+        Assert.Equal(MediaAssetStatus.Processing, row.Status);
+    }
+
+    [Fact]
+    public async Task Concurrent_runs_of_one_asset_both_finish_cleanly()
+    {
+        var source = Path.Combine(_dir, "twice.jpg");
+        await MediaFixtures.JpegAsync(source, 3000, 2000);
+        var tenant = await postgres.TenantAsync();
+        var asset = await AssetAsync(tenant.Organization.Id, MediaKind.Image, "image/jpeg", new FileInfo(source).Length);
+        await garage.Storage.UploadAsync(asset.StorageKey, source, "image/jpeg", Ct);
+
+        // Each run has its own scratch directory, so neither deletes the other's files.
+        await Task.WhenAll(RunAsync(asset, Settings(), checkScratch: false), RunAsync(asset, Settings(), checkScratch: false));
+
+        var (after, renditions) = await LoadAsync(asset);
+        Assert.Equal(MediaAssetStatus.Ready, after.Status);
+        Assert.Single(renditions);
+        Assert.False(Directory.Exists(Path.Combine(Scratch, asset.Id.ToString())));
+    }
+
     /// <summary>Uploads <paramref name="source"/> as a new asset, runs the job and expects it ready with one rendition.</summary>
     private async Task<(MediaAsset Asset, MediaRendition Rendition)> ProcessReadyAsync(MediaKind kind, string mimeType, string source)
     {
@@ -309,8 +403,9 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         return asset;
     }
 
-    private async Task RunAsync(MediaAsset asset, MediaProcessingSettings settings, ObjectStorage? storage = null)
+    private async Task RunAsync(MediaAsset asset, MediaProcessingSettings settings, ObjectStorage? storage = null, bool checkScratch = true)
     {
+        await Task.Yield();
         await using var db = postgres.CreateContext();
         var job = new ProcessMediaAsset(db, db.Tenant, storage ?? garage.Storage, settings, TimeProvider.System, NullLogger<ProcessMediaAsset>.Instance)
         {
@@ -319,7 +414,7 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         await job.RunAsync(asset.OrganizationId, asset.Id, Ct);
 
         // Step 6: the scratch directory goes, whatever the outcome.
-        Assert.False(Directory.Exists(Path.Combine(settings.ScratchPath, asset.Id.ToString())));
+        Assert.False(checkScratch && Directory.Exists(Path.Combine(settings.ScratchPath, asset.Id.ToString())));
     }
 
     private async Task<MediaAsset> AssetAsync(Guid organizationId, MediaKind kind, string mimeType, long sizeBytes = 1)
@@ -350,12 +445,21 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
             await db.MediaRenditions.Where(r => r.MediaAssetId == asset.Id).ToListAsync(Ct));
     }
 
-    private async Task AssertFailedAsync(MediaAsset asset, string code)
+    /// <summary>
+    /// Failed with <paramref name="code"/>. A first run leaves no output; a failed reprocess keeps the
+    /// earlier run's rendition and thumbnail (<paramref name="keepsEarlierOutput"/>).
+    /// </summary>
+    private async Task AssertFailedAsync(MediaAsset asset, string code, bool keepsEarlierOutput = false)
     {
         var (after, renditions) = await LoadAsync(asset);
         Assert.Equal(MediaAssetStatus.Failed, after.Status);
         Assert.Equal(code, after.FailureCode);
         Assert.False(string.IsNullOrEmpty(after.FailureMessage));
+        if (keepsEarlierOutput)
+        {
+            return;
+        }
+
         Assert.Empty(renditions);
         Assert.Null(after.ThumbnailKey);
         Assert.Null(await garage.Storage.GetSizeAsync($"thumbnails/{asset.OrganizationId}/{asset.Id}.webp", Ct));

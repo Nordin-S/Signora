@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -7,6 +8,8 @@ using Amazon.S3;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Npgsql;
+using Signora.Core.CrossTenant;
 using Signora.Core.Data;
 using Signora.Core.Storage;
 using Signora.Core.Tenancy;
@@ -19,11 +22,14 @@ namespace Signora.Core.Media;
 /// <c>ready</c>, or <c>failed</c> with a <c>failure_code</c>. The original is untrusted input
 /// (security.md MEDIA-1): see <see cref="MediaCommands"/> and <see cref="ExternalTool"/>.
 /// <para>
-/// Validation failures and timeouts fail the asset and are not retried. Storage and I/O errors are
-/// retried here, three times with backoff, then fail the asset with <c>storage_error</c>; Hangfire
-/// itself does not retry, so an asset never stays <c>processing</c> after its job ends.
+/// Validation failures and timeouts fail the asset and are not retried. Storage and transient
+/// database errors are retried here, three times with backoff; storage that stays down fails the
+/// asset with <c>storage_error</c>. Hangfire itself does not retry. Only when the database cannot
+/// record the outcome does the asset stay <c>processing</c>, and reprocess recovers it.
 /// </para>
 /// </summary>
+[Queue("media")]
+[AutomaticRetry(Attempts = 0)]
 public sealed partial class ProcessMediaAsset(
     SignoraDbContext db,
     TenantContext tenant,
@@ -34,16 +40,17 @@ public sealed partial class ProcessMediaAsset(
 {
     private const long MaxImagePixels = 100_000_000;
 
-    /// <summary>Waits before each retry of a storage or I/O operation.</summary>
+    /// <summary>Waits before each retry of a storage or database operation.</summary>
     internal IReadOnlyList<TimeSpan> RetryDelays { get; init; } =
         [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2)];
 
-    [Queue("media")]
-    [AutomaticRetry(Attempts = 0)]
+    /// <summary>The trimmed probe of the original, once there is one; stored on failure too.</summary>
+    private JsonObject? _probe;
+
     public async Task RunAsync(Guid organizationId, Guid assetId, CancellationToken ct)
     {
         tenant.Set(organizationId);
-        var asset = await db.MediaAssets.AsNoTracking().SingleOrDefaultAsync(a => a.Id == assetId, ct);
+        var asset = await RetryAsync(() => db.MediaAssets.AsNoTracking().SingleOrDefaultAsync(a => a.Id == assetId, ct), ct);
         if (asset is not { Status: MediaAssetStatus.Processing })
         {
             // Deleted meanwhile, or a duplicate run of an asset that is already done.
@@ -51,20 +58,18 @@ public sealed partial class ProcessMediaAsset(
             return;
         }
 
-        var scratch = Path.Combine(settings.ScratchPath, assetId.ToString());
+        // A directory per run: a duplicate run of the same asset never wipes this one's files.
+        var assetScratch = Path.Combine(settings.ScratchPath, assetId.ToString());
+        var scratch = Path.Combine(assetScratch, Guid.CreateVersion7().ToString());
         try
         {
-            if (Directory.Exists(scratch))
-            {
-                Directory.Delete(scratch, recursive: true);
-            }
-
             Directory.CreateDirectory(scratch);
             await ProcessAsync(asset, scratch, ct);
         }
         catch (MediaRejectedException e)
         {
             LogRejected(logger, assetId, e.Code, e.Message);
+            _probe ??= e.Probe;
             await FailAsync(assetId, e.Code, e.Message, ct);
         }
         catch (ToolTimeoutException e)
@@ -72,14 +77,16 @@ public sealed partial class ProcessMediaAsset(
             LogRejected(logger, assetId, MediaFailures.ProcessingTimeout, e.Message);
             await FailAsync(assetId, MediaFailures.ProcessingTimeout, "Processing took too long.", ct);
         }
-        catch (Exception e) when (IsTransient(e, ct))
+        catch (Exception e) when (IsTransientStorage(e, ct))
         {
             LogStorageFailed(logger, e, assetId);
             await FailAsync(assetId, MediaFailures.StorageError, "Storage was unreachable. Reprocess to try again.", ct);
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            // A bug or the database: record it if the database still answers, and let Hangfire show the job failed.
+            // A bug, local disk, or a database that stayed down through the retries. Record it if the
+            // database answers; either way Hangfire shows the job failed. If it cannot be recorded, the
+            // asset stays processing and reprocess recovers it (api-spec.md §4.3).
             LogFailed(logger, e, assetId);
             try
             {
@@ -94,17 +101,7 @@ public sealed partial class ProcessMediaAsset(
         }
         finally
         {
-            try
-            {
-                Directory.Delete(scratch, recursive: true);
-            }
-            catch (DirectoryNotFoundException)
-            {
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                LogScratchLeft(logger, e, scratch);
-            }
+            DeleteScratch(scratch, assetScratch);
         }
     }
 
@@ -152,6 +149,35 @@ public sealed partial class ProcessMediaAsset(
         await RetryAsync(() => storage.UploadAsync(renditionKey, rendered.Path, rendered.MimeType, ct), ct);
         await RetryAsync(() => storage.UploadAsync(thumbnailKey, rendered.ThumbnailPath, "image/webp", ct), ct);
 
+        var probe = rendered.Probe.ToJsonString();
+        var recorded = await RetryAsync(() => RecordAsync(asset, rendered, renditionKey, checksum, size, originalChecksum, thumbnailKey, probe, ct), ct);
+        if (!recorded)
+        {
+            await DiscardOutputAsync(asset, renditionKey, checksum, thumbnailKey, ct);
+            return;
+        }
+
+        // Rotated renditions are queued here (infrastructure.md §4.1, after step 5; #74).
+        LogReady(logger, asset.Id, rendered.Profile);
+    }
+
+    /// <summary>
+    /// Upserts the rendition and sets the asset ready, in one transaction, only while it is still
+    /// processing. False when it is not (deleted, or a concurrent run already finished it).
+    /// </summary>
+    private async Task<bool> RecordAsync(
+        MediaAsset asset,
+        Rendered rendered,
+        string renditionKey,
+        string checksum,
+        long size,
+        string originalChecksum,
+        string thumbnailKey,
+        string probe,
+        CancellationToken ct)
+    {
+        // A retry starts from the database again, not from what the failed attempt tracked.
+        db.ChangeTracker.Clear();
         await using (var transaction = await db.Database.BeginTransactionAsync(ct))
         {
             var rendition = await db.MediaRenditions.SingleOrDefaultAsync(
@@ -178,9 +204,17 @@ public sealed partial class ProcessMediaAsset(
             rendition.Width = rendered.Width;
             rendition.Height = rendered.Height;
             rendition.DurationMs = rendered.DurationMs;
-            await db.SaveChangesAsync(ct);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+            {
+                // A concurrent run of the same asset inserted the rendition first.
+                await transaction.RollbackAsync(ct);
+                return false;
+            }
 
-            var probe = rendered.Probe.ToJsonString();
             var now = time.GetUtcNow();
             var updated = await db.MediaAssets
                 .Where(a => a.Id == asset.Id && a.Status == MediaAssetStatus.Processing)
@@ -199,19 +233,36 @@ public sealed partial class ProcessMediaAsset(
                     ct);
             if (updated == 0)
             {
-                // Deleted while processing. The rendition object is content-addressed and may be
-                // shared, so it stays for the purge rules; the thumbnail is this asset's alone.
                 await transaction.RollbackAsync(ct);
-                LogSkipped(logger, asset.Id, null);
-                await RetryAsync(() => storage.DeleteAsync(thumbnailKey, ct), ct);
-                return;
+                return false;
             }
 
             await transaction.CommitAsync(ct);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The asset left processing while this run worked. If it was deleted, this run's thumbnail
+    /// goes, and its rendition object too unless a rendition row still names that checksum (identical
+    /// output of another asset, or this asset's earlier rendition, which deployments may reference:
+    /// database-schema.md §4.3). If another run finished it, the objects are that run's output too.
+    /// </summary>
+    private async Task DiscardOutputAsync(MediaAsset asset, string renditionKey, string checksum, string thumbnailKey, CancellationToken ct)
+    {
+        db.ChangeTracker.Clear();
+        var deleted = await RetryAsync(() => db.MediaAssets.WasDeletedAsync(asset.Id, ct), ct);
+        LogSkipped(logger, asset.Id, null);
+        if (!deleted)
+        {
+            return;
         }
 
-        // Rotated renditions are queued here (infrastructure.md §4.1, after step 5; #74).
-        LogReady(logger, asset.Id, rendered.Profile);
+        await RetryAsync(() => storage.DeleteAsync(thumbnailKey, ct), ct);
+        if (!await RetryAsync(() => db.MediaRenditions.AnyAsync(r => r.ChecksumSha256 == checksum, ct), ct))
+        {
+            await RetryAsync(() => storage.DeleteAsync(renditionKey, ct), ct);
+        }
     }
 
     private async Task<Rendered> RenderVideoAsync(string original, string scratch, CancellationToken ct)
@@ -225,6 +276,7 @@ public sealed partial class ProcessMediaAsset(
         }
 
         var probe = VideoProbe.Parse(probeRun.Stdout);
+        _probe = probe.Trimmed;
         if (probe.Duration > TimeSpan.FromSeconds(settings.MaxVideoSeconds))
         {
             throw new MediaRejectedException(MediaFailures.TooLong, $"Videos may be at most {settings.MaxVideoSeconds} seconds long.");
@@ -234,7 +286,7 @@ public sealed partial class ProcessMediaAsset(
         var plan = VideoPlan.For(probe);
         var transcode = await ExternalTool.RunAsync(
             MediaCommands.FfmpegTool,
-            MediaCommands.Transcode(original, output, plan),
+            MediaCommands.Transcode(original, output, plan, settings.MaxVideoSeconds),
             MediaCommands.TranscodeTimeout(probe.Duration),
             ct);
         if (transcode.ExitCode != 0)
@@ -251,6 +303,12 @@ public sealed partial class ProcessMediaAsset(
         }
 
         var rendition = VideoProbe.Parse(result.Stdout);
+        if (rendition.Duration > TimeSpan.FromSeconds(settings.MaxVideoSeconds))
+        {
+            // The container claimed a short duration, but the stream ran past the limit (the
+            // transcode stops one second after it).
+            throw new MediaRejectedException(MediaFailures.TooLong, $"Videos may be at most {settings.MaxVideoSeconds} seconds long.");
+        }
 
         // The thumbnail frame comes from the rendition: already tonemapped, rotated and scaled.
         var frame = Path.Combine(scratch, "frame.png");
@@ -286,6 +344,7 @@ public sealed partial class ProcessMediaAsset(
         }
 
         var probe = await ImageHeaderAsync(original, ct);
+        _probe = probe.Trimmed;
         if ((long)probe.Width * probe.Height > MaxImagePixels)
         {
             throw new MediaRejectedException(MediaFailures.TooLarge, "Images may have at most 100 megapixels.");
@@ -347,27 +406,71 @@ public sealed partial class ProcessMediaAsset(
         return thumbnail;
     }
 
-    private async Task FailAsync(Guid assetId, string code, string message, CancellationToken ct) =>
-        await db.MediaAssets
-            .Where(a => a.Id == assetId && a.Status == MediaAssetStatus.Processing)
-            .ExecuteUpdateAsync(
-                s => s
-                    .SetProperty(a => a.Status, MediaAssetStatus.Failed)
-                    .SetProperty(a => a.FailureCode, code)
-                    .SetProperty(a => a.FailureMessage, message),
-                ct);
+    /// <summary>
+    /// Sets the asset failed. A previous rendition, thumbnail and <c>processed_at</c> (from an earlier
+    /// run) stay: deployed manifests snapshot that rendition, and the thumbnail is still right
+    /// (infrastructure.md §4.1). Throws when the database stays unreachable, so Hangfire records it.
+    /// </summary>
+    private async Task FailAsync(Guid assetId, string code, string message, CancellationToken ct)
+    {
+        var probe = _probe?.ToJsonString();
+        await RetryAsync(
+            () => db.MediaAssets
+                .Where(a => a.Id == assetId && a.Status == MediaAssetStatus.Processing)
+                .ExecuteUpdateAsync(
+                    s => s
+                        .SetProperty(a => a.Status, MediaAssetStatus.Failed)
+                        .SetProperty(a => a.FailureCode, code)
+                        .SetProperty(a => a.FailureMessage, message)
+                        .SetProperty(a => a.Probe, a => probe ?? a.Probe),
+                    ct),
+            ct);
+    }
 
-    /// <summary>Runs a storage or I/O operation, retrying transient errors after each of <see cref="RetryDelays"/>.</summary>
-    private async Task RetryAsync(Func<Task> operation, CancellationToken ct)
+    private void DeleteScratch(string scratch, string assetScratch)
+    {
+        try
+        {
+            Directory.Delete(scratch, recursive: true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            LogScratchLeft(logger, e, scratch);
+        }
+
+        try
+        {
+            // Only when empty: a concurrent run of the same asset may still be using its own directory.
+            Directory.Delete(assetScratch);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private async Task RetryAsync(Func<Task> operation, CancellationToken ct) =>
+        await RetryAsync(async () =>
+        {
+            await operation();
+            return true;
+        }, ct);
+
+    /// <summary>
+    /// Runs a storage or database operation, retrying transient errors after each of
+    /// <see cref="RetryDelays"/>; the last error is thrown.
+    /// </summary>
+    private async Task<T> RetryAsync<T>(Func<Task<T>> operation, CancellationToken ct)
     {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                await operation();
-                return;
+                return await operation();
             }
-            catch (Exception e) when (attempt < RetryDelays.Count && IsTransient(e, ct))
+            catch (Exception e) when (attempt < RetryDelays.Count && (IsTransientStorage(e, ct) || IsTransientDatabase(e)))
             {
                 LogRetrying(logger, e, attempt + 1, RetryDelays[attempt]);
                 await Task.Delay(RetryDelays[attempt], time, ct);
@@ -375,15 +478,43 @@ public sealed partial class ProcessMediaAsset(
         }
     }
 
-    /// <summary>Storage and I/O errors worth another try; a 4xx from storage is not one.</summary>
-    private static bool IsTransient(Exception e, CancellationToken ct) => e switch
+    /// <summary>
+    /// Network-side storage errors: a 5xx or 429 from storage, a connection or HTTP failure, or an
+    /// SDK timeout. A 4xx is not one, and neither is a local disk error (a full scratch volume),
+    /// which fails the asset as internal_error.
+    /// </summary>
+    internal static bool IsTransientStorage(Exception e, CancellationToken ct)
     {
-        AmazonServiceException s => s.StatusCode is 0 or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError,
-        AmazonClientException or HttpRequestException or SocketException or IOException => true,
-        // An SDK or socket timeout, not our cancellation.
-        OperationCanceledException => !ct.IsCancellationRequested,
-        _ => false,
-    };
+        for (var current = e; current is not null; current = current.InnerException)
+        {
+            switch (current)
+            {
+                case AmazonServiceException s:
+                    return s.StatusCode is 0 or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;
+                case HttpRequestException or SocketException:
+                    return true;
+                case OperationCanceledException when current == e:
+                    // An SDK or socket timeout, not our cancellation.
+                    return !ct.IsCancellationRequested;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>A database error the provider marks transient (connection lost, server restarting).</summary>
+    internal static bool IsTransientDatabase(Exception e)
+    {
+        for (var current = e; current is not null; current = current.InnerException)
+        {
+            if (current is DbException { IsTransient: true })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static async Task<string> Sha256Async(string path, CancellationToken ct)
     {
