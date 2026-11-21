@@ -15,17 +15,13 @@ internal sealed record NameCursor(string Name, Guid Id)
     {
         try
         {
-            return JsonSerializer.Deserialize<NameCursor>(Base64Url.DecodeFromChars(cursor)) is { Name: not null } parsed ? parsed : null;
+            return JsonSerializer.Deserialize<NameCursor>(Base64Url.DecodeFromChars(cursor)) is { Name: not null } parsed && !parsed.Name.Any(char.IsControl)
+                ? parsed
+                : null;
         }
         catch (Exception e) when (e is FormatException or JsonException)
         {
             return null;
         }
     }
-
-    /// <summary>Escapes <c>\</c>, <c>%</c> and <c>_</c> for an <c>ILIKE</c> pattern with <c>\</c> as the escape character.</summary>
-    public static string EscapeLike(string value) =>
-        value.Replace(@"\", @"\\", StringComparison.Ordinal)
-            .Replace("%", @"\%", StringComparison.Ordinal)
-            .Replace("_", @"\_", StringComparison.Ordinal);
 }

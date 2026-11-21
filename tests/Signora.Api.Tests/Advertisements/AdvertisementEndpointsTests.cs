@@ -35,6 +35,7 @@ public sealed class AdvertisementEndpointsTests(PostgresFixture postgres)
         });
 
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Matches("^\"[0-9]+\"$", response.Headers.ETag?.Tag);
         var ad = await ReadAsync(response);
         var id = ad.GetProperty("id").GetGuid();
         Assert.Equal($"/api/v1/advertisements/{id}", response.Headers.Location?.ToString());
@@ -78,7 +79,10 @@ public sealed class AdvertisementEndpointsTests(PostgresFixture postgres)
     [InlineData("video", """{"name": "Ad", "durationSeconds": 10}""", "durationSeconds")]
     [InlineData("image", """{"name": "Ad", "durationSeconds": 10, "backgroundColor": "black"}""", "backgroundColor")]
     [InlineData("image", """{"name": "Ad", "durationSeconds": 10, "backgroundColor": "#00000"}""", "backgroundColor")]
+    [InlineData("image", """{"name": "Ad", "durationSeconds": 10, "backgroundColor": "#000000\n"}""", "backgroundColor")]
     [InlineData("image", """{"name": "NAME", "durationSeconds": 10}""", "name")]
+    [InlineData("image", """{"name": "Ad\u0000", "durationSeconds": 10}""", "name")]
+    [InlineData("image", """{"name": "A\nd", "durationSeconds": 10}""", "name")]
     public async Task Invalid_advertisements_are_400(string kind, string body, string field)
     {
         await using var api = await Api.StartAsync(postgres);
@@ -92,14 +96,32 @@ public sealed class AdvertisementEndpointsTests(PostgresFixture postgres)
         await AssertInvalidAsync(response, field);
     }
 
+    /// <summary>The limit counts characters as PostgreSQL does: an emoji is one, not two UTF-16 units.</summary>
     [Fact]
-    public async Task An_unknown_fit_is_400()
+    public async Task A_name_of_200_characters_beyond_the_bmp_is_valid()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var asset = await api.AssetAsync(MediaKind.Image);
+        var name = string.Concat(Enumerable.Repeat("\U0001F600", 150));
+
+        using var response = await api.SendAsync(HttpMethod.Post, "/advertisements", Body(name, asset, 10));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.Equal(name, (await ReadAsync(response)).GetProperty("name").GetString());
+    }
+
+    /// <summary>Enums are names only: an integer is no fit (api-spec.md §2).</summary>
+    [Theory]
+    [InlineData("\"zoom\"")]
+    [InlineData("7")]
+    [InlineData("0")]
+    public async Task An_unknown_fit_is_400(string fit)
     {
         await using var api = await Api.StartAsync(postgres);
         var asset = await api.AssetAsync(MediaKind.Image);
 
         using var response = await api.SendAsync(HttpMethod.Post, "/advertisements", Json(
-            $$"""{"name": "Ad", "mediaAssetId": "{{asset}}", "durationSeconds": 10, "fit": "zoom"}"""));
+            $$"""{"name": "Ad", "mediaAssetId": "{{asset}}", "durationSeconds": 10, "fit": {{fit}}}"""));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal("validation_failed", (await ReadAsync(response)).GetProperty("code").GetString());
@@ -237,6 +259,34 @@ public sealed class AdvertisementEndpointsTests(PostgresFixture postgres)
         await AssertInvalidAsync(removed, "mediaAssetId");
     }
 
+    [Theory]
+    [InlineData("""{"backgroundColor": "#000000\n"}""", "backgroundColor")]
+    [InlineData("""{"name": "Ad\u0000"}""", "name")]
+    [InlineData("""{"fit": 1}""", null)]
+    public async Task Invalid_patches_are_400_and_change_nothing(string body, string? field)
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var ad = await api.CreateAsync(Body("Ad", await api.AssetAsync(MediaKind.Image), 10));
+
+        using var response = await api.SendAsync(HttpMethod.Patch, $"/advertisements/{ad}", Json(body));
+
+        if (field is null)
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Equal("validation_failed", (await ReadAsync(response)).GetProperty("code").GetString());
+        }
+        else
+        {
+            await AssertInvalidAsync(response, field);
+        }
+
+        await using var db = api.Db();
+        var row = await db.Advertisements.SingleAsync(a => a.Id == ad, Ct);
+        Assert.Equal("Ad", row.Name);
+        Assert.Null(row.BackgroundColor);
+        Assert.Null(row.Fit);
+    }
+
     [Fact]
     public async Task Patch_honors_if_match()
     {
@@ -295,6 +345,8 @@ public sealed class AdvertisementEndpointsTests(PostgresFixture postgres)
 
         using var bad = await api.SendAsync(HttpMethod.Get, "/advertisements?kind=audio");
         await AssertInvalidAsync(bad, "kind");
+        using var nul = await api.SendAsync(HttpMethod.Get, "/advertisements?q=a%00b");
+        await AssertInvalidAsync(nul, "q");
     }
 
     [Fact]

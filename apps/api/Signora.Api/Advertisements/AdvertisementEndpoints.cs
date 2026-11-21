@@ -69,6 +69,12 @@ internal static partial class AdvertisementEndpoints
             errors["limit"] = [$"Must be between 1 and {MaxLimit}."];
         }
 
+        // PostgreSQL text cannot hold \0; the other control characters match no name.
+        if (q is not null && q.Any(char.IsControl))
+        {
+            errors["q"] = ["No control characters."];
+        }
+
         var after = cursor is null ? null : NameCursor.Parse(cursor);
         if (cursor is not null && after is null)
         {
@@ -83,7 +89,7 @@ internal static partial class AdvertisementEndpoints
         var query = WithMedia(db);
         if (!string.IsNullOrWhiteSpace(q))
         {
-            var pattern = "%" + NameCursor.EscapeLike(q.Trim()) + "%";
+            var pattern = "%" + LikePattern.Escape(q.Trim()) + "%";
             query = query.Where(r => EF.Functions.ILike(r.Ad.Name, pattern, @"\"));
         }
 
@@ -147,6 +153,7 @@ internal static partial class AdvertisementEndpoints
         await transaction.CommitAsync(ct);
 
         var detail = await DetailAsync(db, ad, media!, ct);
+        ETags.Set(http, ad.Version);
         return TypedResults.Created($"/api/v1/advertisements/{ad.Id}", detail);
     }
 
@@ -297,10 +304,16 @@ internal static partial class AdvertisementEndpoints
             return null;
         }
 
-        // The tenant and soft_delete filters apply on top of the raw SQL. xmin is a system column,
-        // so * leaves it out.
+        // The tenant and soft-delete filters apply on top of the raw SQL, but only outside it: EF
+        // wraps it in a subquery, so the lock would be taken first. The SQL repeats both, so only a
+        // row this request may see is locked. xmin is a system column, so * leaves it out.
+        var organizationId = db.Tenant.OrganizationId;
         var media = await db.MediaAssets
-            .FromSql($"SELECT *, xmin FROM media_asset WHERE id = {id} FOR SHARE")
+            .FromSql($"""
+                SELECT *, xmin FROM media_asset
+                WHERE id = {id} AND organization_id = {organizationId} AND deleted_at IS NULL
+                FOR SHARE
+                """)
             .AsNoTracking()
             .SingleOrDefaultAsync(ct);
         if (media is null)
@@ -326,10 +339,16 @@ internal static partial class AdvertisementEndpoints
     {
         if (request.Sent(nameof(request.Name)))
         {
+            // Characters as PostgreSQL's length() counts them: code points, not UTF-16 units.
             var name = request.Name?.Trim();
-            if (string.IsNullOrEmpty(name) || name.Length > 200)
+            if (string.IsNullOrEmpty(name) || name.EnumerateRunes().Count() > 200)
             {
                 errors["name"] = ["Required, at most 200 characters."];
+            }
+            else if (name.Any(char.IsControl))
+            {
+                // PostgreSQL text cannot hold \0, and no name needs a tab or a line break.
+                errors["name"] = ["No control characters."];
             }
             else
             {
@@ -444,7 +463,8 @@ internal static partial class AdvertisementEndpoints
 
     private static ProblemHttpResult PreconditionFailed() => TypedResults.Problem(statusCode: StatusCodes.Status412PreconditionFailed);
 
-    [GeneratedRegex("^#[0-9a-fA-F]{6}$")]
+    // \z, not $: $ also matches before a final line break.
+    [GeneratedRegex(@"^#[0-9a-fA-F]{6}\z")]
     private static partial Regex HexColor();
 
     private sealed class AdvertisementWithMedia

@@ -92,7 +92,7 @@ internal static class DeviceEndpoints
             : query.Where(r => r.Status != DeviceStatus.Revoked);
         if (!string.IsNullOrWhiteSpace(q))
         {
-            var pattern = "%" + NameCursor.EscapeLike(q.Trim()) + "%";
+            var pattern = "%" + LikePattern.Escape(q.Trim()) + "%";
             query = query.Where(r => EF.Functions.ILike(r.Device.Name, pattern, @"\")
                 || (r.Device.Location != null && EF.Functions.ILike(r.Device.Location, pattern, @"\")));
         }

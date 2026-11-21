@@ -25,7 +25,7 @@ The behaviour of device endpoints (when to call what, retries, state transitions
 
 | Topic | Rule |
 | --- | --- |
-| Format | JSON, UTF-8, camelCase. `null` fields are included, not omitted. |
+| Format | JSON, UTF-8, camelCase. `null` fields are included, not omitted. Enum values are snake_case strings; a number in their place is `400 validation_failed`. |
 | IDs | UUIDv7 strings |
 | Checksums | `"sha256:<64 lowercase hex>"` |
 | Time | RFC 3339 UTC, e.g. `2026-11-15T10:00:00.000Z` |
