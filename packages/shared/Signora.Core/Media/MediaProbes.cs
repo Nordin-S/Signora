@@ -236,6 +236,7 @@ internal static class ImageSignature
 internal static class MediaFailures
 {
     public const string OriginalMissing = "original_missing";
+    public const string SizeMismatch = "size_mismatch";
     public const string UnsupportedFormat = "unsupported_format";
     public const string UnsupportedCodec = "unsupported_codec";
     public const string NoVideoStream = "no_video_stream";

@@ -124,6 +124,13 @@ public sealed partial class ProcessMediaAsset(
             }
         }, ct);
 
+        // MEDIA-6: the presigned PUT stays valid after complete checked the size, so the object may
+        // have been replaced since. Only the declared, checked size is processed.
+        if (new FileInfo(original).Length != asset.SizeBytes)
+        {
+            throw new MediaRejectedException(MediaFailures.SizeMismatch, "The uploaded file changed after the upload was completed.");
+        }
+
         // 1–2. Probe and validate; 3. checksum the original; 4. render.
         Rendered rendered;
         if (asset.Kind == MediaKind.Video)

@@ -28,7 +28,8 @@ builder.Services.AddHangfireServer(options =>
 });
 builder.Services.AddHangfireServer(options =>
 {
-    options.Queues = ["maintenance"];
+    // default: jobs enqueued without a queue attribute.
+    options.Queues = ["maintenance", "default"];
     options.WorkerCount = 1;
 });
 builder.Services.AddSignoraDatabase(builder.Configuration);

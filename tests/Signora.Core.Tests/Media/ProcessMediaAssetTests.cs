@@ -222,6 +222,18 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
     }
 
     [Fact]
+    public async Task Original_replaced_after_complete_fails_as_size_mismatch()
+    {
+        // MEDIA-6: complete checked the declared size; the presigned PUT then replaced the object.
+        var source = Path.Combine(_dir, "replaced.jpg");
+        await MediaFixtures.JpegAsync(source, 640, 480);
+
+        var asset = await ProcessAsync(MediaKind.Image, "image/jpeg", source, declaredSize: new FileInfo(source).Length - 1);
+
+        await AssertFailedAsync(asset, "size_mismatch");
+    }
+
+    [Fact]
     public async Task Missing_original_fails_without_retrying()
     {
         var asset = await ProcessAsync(MediaKind.Image, "image/jpeg", source: null);
@@ -284,10 +296,10 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         return (after, Assert.Single(renditions));
     }
 
-    private async Task<MediaAsset> ProcessAsync(MediaKind kind, string mimeType, string? source, MediaProcessingSettings? settings = null)
+    private async Task<MediaAsset> ProcessAsync(MediaKind kind, string mimeType, string? source, MediaProcessingSettings? settings = null, long? declaredSize = null)
     {
         var tenant = await postgres.TenantAsync();
-        var asset = await AssetAsync(tenant.Organization.Id, kind, mimeType);
+        var asset = await AssetAsync(tenant.Organization.Id, kind, mimeType, declaredSize ?? (source is null ? 1 : new FileInfo(source).Length));
         if (source is not null)
         {
             await garage.Storage.UploadAsync(asset.StorageKey, source, mimeType, Ct);
@@ -310,7 +322,7 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         Assert.False(Directory.Exists(Path.Combine(settings.ScratchPath, asset.Id.ToString())));
     }
 
-    private async Task<MediaAsset> AssetAsync(Guid organizationId, MediaKind kind, string mimeType)
+    private async Task<MediaAsset> AssetAsync(Guid organizationId, MediaKind kind, string mimeType, long sizeBytes = 1)
     {
         var id = Guid.CreateVersion7();
         var asset = new MediaAsset
@@ -320,7 +332,7 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
             Name = "upload",
             OriginalFilename = "upload",
             MimeType = mimeType,
-            SizeBytes = 1,
+            SizeBytes = sizeBytes,
             StorageKey = $"originals/{organizationId}/{id}",
             Status = MediaAssetStatus.Processing,
         };
