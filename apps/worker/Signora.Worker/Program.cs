@@ -1,6 +1,7 @@
 using Hangfire;
 using Hangfire.PostgreSql;
 using Signora.Core.Data;
+using Signora.Core.Media;
 using Signora.Core.Storage;
 using Signora.Worker;
 
@@ -16,10 +17,24 @@ builder.Services.AddHangfire(config => config
     .UseRecommendedSerializerSettings()
     .UsePostgreSqlStorage(
         options => options.UseNpgsqlConnection(connectionString),
-        new PostgreSqlStorageOptions { SchemaName = "hangfire" }));
-builder.Services.AddHangfireServer();
+        // Sliding: a transcode can run for hours (infrastructure.md §4.1), longer than the fixed
+        // 30-minute invisibility timeout, after which another fetch would run the job again.
+        new PostgreSqlStorageOptions { SchemaName = "hangfire", UseSlidingInvisibilityTimeout = true }));
+// One server per queue (infrastructure.md §4.2): media work never delays maintenance, and the other way round.
+builder.Services.AddHangfireServer(options =>
+{
+    options.Queues = ["media"];
+    options.WorkerCount = builder.Configuration.GetValue("Media:WorkerCount", 1);
+});
+builder.Services.AddHangfireServer(options =>
+{
+    // default: jobs enqueued without a queue attribute.
+    options.Queues = ["maintenance", "default"];
+    options.WorkerCount = 1;
+});
 builder.Services.AddSignoraDatabase(builder.Configuration);
 builder.Services.AddSignoraStorage(builder.Configuration, builder.Environment.ContentRootPath);
+builder.Services.AddSingleton(MediaProcessingSettings.From(builder.Configuration));
 builder.Services.AddHostedService<RecurringJobRegistration>();
 
 var host = builder.Build();

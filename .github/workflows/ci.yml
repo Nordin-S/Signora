@@ -51,6 +51,17 @@ jobs:
             exit 1
           fi
 
+      # The media pipeline tests run the real tools (infrastructure.md §4.1, §4: zscale, vips >= 8.15).
+      - name: Install ffmpeg and libvips
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libvips-tools
+          ffmpeg -hide_banner -filters | grep -q zscale
+          # vips --version prints e.g. "vips-8.15.1"; fail below 8.15.
+          version=$(vips --version | sed -E 's/^vips-([0-9]+\.[0-9]+).*/\1/')
+          echo "libvips $version"
+          [ "$(printf '8.15\n%s\n' "$version" | sort -V | head -n1)" = "8.15" ]
+
       # Database tests start PostgreSQL with Testcontainers on the runner's Docker daemon.
       - name: Test
         run: dotnet test --no-build --configuration Release
