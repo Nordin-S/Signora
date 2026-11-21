@@ -22,6 +22,12 @@ run('docker', [
   '-c', `DROP DATABASE IF EXISTS ${database} WITH (FORCE)`,
   '-c', `CREATE DATABASE ${database} OWNER signora_owner`,
 ])
+// As infrastructure/database/init/01-roles.sh does for the signora database: Hangfire (API and
+// worker) installs its tables into a schema signora_app owns.
+run('docker', [
+  ...compose, 'exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-d', database,
+  '-c', 'CREATE SCHEMA hangfire AUTHORIZATION signora_app',
+])
 run('dotnet', ['tool', 'restore'])
 // Against the committed lock files, like CI's .NET job: `dotnet ef` and the API's `dotnet run
 // --no-restore` (playwright.config.ts) build without restoring.

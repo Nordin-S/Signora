@@ -119,11 +119,11 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | ID | STRIDE | Threat | Countermeasure | Status |
 | --- | --- | --- | --- | --- |
 | MEDIA-1 | E, I | A crafted upload exploits FFmpeg or libvips, or uses an FFmpeg playlist demuxer (HLS, concat) to read local files such as `/run/secrets/*` into a rendition, or to fetch internal URLs | Input format and protocol allowlists on every `ffprobe`/`ffmpeg` call, untrusted libvips loaders blocked, worker hardening (infrastructure.md §4.1) | **Gap G9** |
-| MEDIA-2 | I | A presigned URL leaks | 15-minute GET URLs, never stored, never logged with their query (blueprint §6). `ObjectStorage` logs nothing, and its `PresignedUrl` prints itself redacted; an expired URL is refused (tested against Garage) | Covered |
+| MEDIA-2 | I | A presigned URL leaks | 15-minute GET URLs, never stored, never logged with their query (blueprint §6). `ObjectStorage` logs nothing, and its `PresignedUrl` prints itself redacted; an expired URL is refused (tested against Garage). The dashboard's thumbnail and preview 302s bypass the framework's redirect logging (tested at trace level) | Covered |
 | MEDIA-3 | I | A device keeps a media URL after revocation or unassignment | Valid until it expires (≤ 15 min); the content is shown on screens anyway | Accepted (R6) |
 | MEDIA-4 | T | Tampered or truncated file reaches the screen | The device verifies size and SHA-256 before staging; the checksum came from a hash-verified manifest | Covered |
 | MEDIA-5 | E | A manifest value injects mpv options (the per-file option string is comma-separated) or a path (`../`) on the device | The agent and renderer accept only validated values: checksum regex, `fit` enum, `#RRGGBB` colours, numeric durations; file paths come from the checksum, never from the manifest | **Gap G10** |
-| MEDIA-6 | E | An upload is too large or a declared size lies | `complete` checks the object's size; the worker validates duration and pixel count (infrastructure.md §4.1) | Covered |
+| MEDIA-6 | E | An upload is too large or a declared size lies | `uploads` refuses a declared size over `Media:MaxUploadBytes`; `complete` checks the object's size against it and deletes a mismatch (tested against Garage); the worker validates duration and pixel count (infrastructure.md §4.1). The presigned PUT stays valid for its hour, so the object can be replaced after `complete`: the worker checks the downloaded original's size too | Covered |
 
 ### 4.5 Player releases (M6)
 

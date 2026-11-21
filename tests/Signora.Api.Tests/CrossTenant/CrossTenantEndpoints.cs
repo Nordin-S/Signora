@@ -61,6 +61,27 @@ internal static class CrossTenantEndpoints
         new("GET", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}"),
         new("PATCH", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}", Body: _ => new { name = "Taken" }),
         new("DELETE", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}"),
+        new("POST", "/api/v1/media/uploads", _ => "/api/v1/media/uploads", async (response, world, ct) =>
+        {
+            // There is no organization to pass: the asset lands in A, and so does its storage key.
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<StartedUpload>(ct);
+            Assert.NotEqual(world.B.MediaAssetId, body?.Asset.Id);
+            Assert.Contains($"/originals/{world.A.OrganizationId}/", body?.Upload.Url.AbsolutePath, StringComparison.Ordinal);
+        }, _ => new { filename = "a.jpg", mimeType = "image/jpeg", sizeBytes = 10 }),
+        new("POST", "/api/v1/media/{id:guid}/complete", w => $"/api/v1/media/{w.B.MediaAssetId}/complete"),
+        new("GET", "/api/v1/media", _ => "/api/v1/media", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Page>(ct);
+            Assert.Equal([world.A.MediaAssetId], body?.Items.Select(i => i.Id));
+        }),
+        new("GET", "/api/v1/media/{id:guid}", w => $"/api/v1/media/{w.B.MediaAssetId}"),
+        new("PATCH", "/api/v1/media/{id:guid}", w => $"/api/v1/media/{w.B.MediaAssetId}", Body: _ => new { name = "Taken" }),
+        new("DELETE", "/api/v1/media/{id:guid}", w => $"/api/v1/media/{w.B.MediaAssetId}"),
+        new("POST", "/api/v1/media/{id:guid}/reprocess", w => $"/api/v1/media/{w.B.MediaAssetId}/reprocess"),
+        new("GET", "/api/v1/media/{id:guid}/thumbnail", w => $"/api/v1/media/{w.B.MediaAssetId}/thumbnail"),
+        new("GET", "/api/v1/media/{id:guid}/preview", w => $"/api/v1/media/{w.B.MediaAssetId}/preview"),
     ];
 
     public static CrossTenantCase Find(string name) => All.Single(c => c.Name == name);
@@ -72,6 +93,10 @@ internal static class CrossTenantEndpoints
     private sealed record Page(IdOnly[] Items);
 
     private sealed record Problem(Dictionary<string, string[]> Errors);
+
+    private sealed record UploadTarget(Uri Url);
+
+    private sealed record StartedUpload(IdOnly Asset, UploadTarget Upload);
 }
 
 /// <param name="Method">HTTP method.</param>
@@ -91,7 +116,7 @@ internal sealed record CrossTenantCase(
 
 /// <summary>
 /// Two organizations, each with an owner, a pending device and an image advertisement with its
-/// asset, and one open pairing code.
+/// asset (ready, with a thumbnail and a rendition), and one open pairing code.
 /// </summary>
 internal sealed record CrossTenantWorld(CrossTenantWorld.Tenant A, CrossTenantWorld.Tenant B, string PairingCode)
 {

@@ -28,7 +28,7 @@ CREATE ROLE signora_owner LOGIN PASSWORD :'owner_password';
 CREATE ROLE signora_app   LOGIN PASSWORD :'app_password';
 CREATE DATABASE signora OWNER signora_owner;
 \connect signora
-CREATE SCHEMA hangfire AUTHORIZATION signora_app;   -- Hangfire installs its own tables here
+CREATE SCHEMA hangfire AUTHORIZATION signora_app;   -- Hangfire (worker or API, whichever is first) installs its own tables here
 -- In the first migration:
 ALTER DEFAULT PRIVILEGES FOR ROLE signora_owner IN SCHEMA public
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO signora_app;
@@ -591,7 +591,7 @@ Implementation in `Signora.Core` (`Tenancy/`):
 
 ### 4.2 Deletion guards (API, `409 in_use`)
 
-- Media asset: blocked while any advertisement references it, and while it is the organization's fallback (`organization.fallback_asset_id`; that foreign key stays `NO ACTION`, so the purge in §4.3 never meets a deleted fallback). Deleting sets `deleted_at` and hides it everywhere: `MediaAsset` has a second named query filter, `soft_delete` (`deleted_at IS NULL`), next to `tenant`. Only the purge job (§4.3, in `Signora.Core/CrossTenant/`) bypasses it, with `IgnoreQueryFilters(["soft_delete"])`, which keeps the tenant filter.
+- Media asset: blocked while any advertisement references it, and while it is the organization's fallback (`organization.fallback_asset_id`; that foreign key stays `NO ACTION`, so the purge in §4.3 never meets a deleted fallback). Deleting sets `deleted_at` and hides it everywhere: `MediaAsset` has a second named query filter, `soft_delete` (`deleted_at IS NULL`), next to `tenant`. Two jobs in `Signora.Core/CrossTenant/` bypass it: the purge job (§4.3), with `IgnoreQueryFilters(["soft_delete"])`, which keeps the tenant filter, and `PurgeStaleUploads` (§4.1), with `IgnoreQueryFilters()`, because it runs without a tenant across every organization and also purges unfinished uploads that were deleted. The guard runs in one transaction: `DELETE /media/{id}` locks the asset row (`FOR UPDATE`), then checks the references, then sets `deleted_at`. Whatever starts referencing an asset (an advertisement's `media_asset_id`, and the organization's `fallback_asset_id` once it can be set) resolves it with `FOR SHARE` in its own transaction, so either it commits first and the delete sees the reference, or it waits and then finds the asset deleted.
 - Advertisement: blocked while any playlist item references it.
 - Playlist: blocked while any campaign references it.
 - Campaign: blocked while any open `device_deployment` or `device_pending_assignment` points at one of its deployments.

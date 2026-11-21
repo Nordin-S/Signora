@@ -6,6 +6,8 @@ namespace Signora.Core.Storage;
 /// The S3 endpoint and credentials (infrastructure.md §6 and §7): <c>Storage:ServiceUrl</c>,
 /// <c>Storage:Bucket</c>, <c>Storage:AccessKeyId</c>, <c>Storage:SecretAccessKeyFile</c> (the secret
 /// is read from that file, never from configuration) and <c>Storage:ForcePathStyle</c> (default true).
+/// A relative secret file path is resolved against <c>baseDirectory</c>, the host's content root,
+/// so the committed development settings work from any working directory.
 /// </summary>
 internal sealed class StorageSettings
 {
@@ -15,7 +17,7 @@ internal sealed class StorageSettings
     public required string SecretAccessKey { get; init; }
     public bool ForcePathStyle { get; init; } = true;
 
-    public static StorageSettings From(IConfiguration configuration)
+    public static StorageSettings From(IConfiguration configuration, string? baseDirectory = null)
     {
         var serviceUrl = Required(configuration, "Storage:ServiceUrl");
         if (!Uri.TryCreate(serviceUrl, UriKind.Absolute, out var uri)
@@ -28,7 +30,7 @@ internal sealed class StorageSettings
 
         var bucket = Required(configuration, "Storage:Bucket");
         var accessKeyId = Required(configuration, "Storage:AccessKeyId");
-        var secretAccessKey = File.ReadAllText(Required(configuration, "Storage:SecretAccessKeyFile")).Trim();
+        var secretAccessKey = File.ReadAllText(Path.Combine(baseDirectory ?? "", Required(configuration, "Storage:SecretAccessKeyFile"))).Trim();
         if (secretAccessKey.Length == 0)
         {
             throw new InvalidOperationException("Storage:SecretAccessKeyFile is empty.");

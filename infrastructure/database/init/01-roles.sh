@@ -14,7 +14,7 @@ CREATE ROLE signora_owner LOGIN PASSWORD :'owner_password';
 CREATE ROLE signora_app   LOGIN PASSWORD :'app_password';
 CREATE DATABASE signora OWNER signora_owner;
 \connect signora
--- Hangfire creates and upgrades its own tables at worker start, as signora_app, so it
--- owns this schema and nothing else.
+-- Hangfire creates and upgrades its own tables at worker start (or on the API's first
+-- enqueue, if that comes first), as signora_app, so it owns this schema and nothing else.
 CREATE SCHEMA hangfire AUTHORIZATION signora_app;
 SQL

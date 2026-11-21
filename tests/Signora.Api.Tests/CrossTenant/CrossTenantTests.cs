@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Signora.Core.Advertisements;
 using Signora.Core.Devices;
@@ -92,6 +93,9 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
         await using (var db = postgres.CreateContext(seeded.Organization.Id))
         {
             db.AddRange(device, advertisement);
+            // So that thumbnail and preview would redirect, were the asset A's.
+            (await db.MediaAssets.SingleAsync(a => a.Id == asset.Id, TestContext.Current.CancellationToken)).ThumbnailKey =
+                $"thumbnails/{seeded.Organization.Id}/{asset.Id}.webp";
             await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
 

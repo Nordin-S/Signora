@@ -2,14 +2,16 @@ using Amazon.S3;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Signora.Core.Storage;
 
-namespace Signora.Core.Tests.Storage;
+namespace Signora.Testing;
 
 /// <summary>
 /// Garage set up like the dev stack (docker-compose.dev.yml, infrastructure.md §11): single node,
 /// region <c>auto</c>, the access key and bucket created on start. The client is configured through
-/// <c>Storage:*</c>, with the secret from a file, as in production.
+/// <c>Storage:*</c>, with the secret from a file, as in production. Shared source (tests/Shared): the
+/// API tests pass <see cref="Settings"/> to the API they start.
 /// </summary>
 public sealed class GarageFixture : IAsyncLifetime
 {
@@ -66,19 +68,24 @@ public sealed class GarageFixture : IAsyncLifetime
         }
     }
 
-    /// <summary>A client of the same store for another bucket (the caller disposes it).</summary>
-    public ObjectStorage Create(string bucket) => new(StorageSettings.From(Configuration(bucket)));
+    /// <summary>
+    /// A client of the same store for another bucket (the caller disposes it), registered the way
+    /// the apps register it.
+    /// </summary>
+    public ObjectStorage Create(string bucket) =>
+        new ServiceCollection()
+            .AddSignoraStorage(new ConfigurationBuilder().AddInMemoryCollection(Settings(bucket)).Build())
+            .BuildServiceProvider()
+            .GetRequiredService<ObjectStorage>();
 
-    private IConfiguration Configuration(string bucket) =>
-        new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Storage:ServiceUrl"] = $"http://{_container.Hostname}:{_container.GetMappedPublicPort(3900)}",
-                ["Storage:Bucket"] = bucket,
-                ["Storage:AccessKeyId"] = AccessKeyId,
-                ["Storage:SecretAccessKeyFile"] = _secretFile,
-            })
-            .Build();
+    /// <summary>The <c>Storage:*</c> settings of this store.</summary>
+    public Dictionary<string, string?> Settings(string bucket = Bucket) => new()
+    {
+        ["Storage:ServiceUrl"] = $"http://{_container.Hostname}:{_container.GetMappedPublicPort(3900)}",
+        ["Storage:Bucket"] = bucket,
+        ["Storage:AccessKeyId"] = AccessKeyId,
+        ["Storage:SecretAccessKeyFile"] = _secretFile,
+    };
 
     public async ValueTask DisposeAsync()
     {

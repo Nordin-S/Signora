@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Web;
 using Signora.Core.Storage;
+using Signora.Testing;
 
 namespace Signora.Core.Tests.Storage;
 

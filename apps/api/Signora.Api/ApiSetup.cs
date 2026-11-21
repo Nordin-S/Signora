@@ -6,6 +6,7 @@ using Signora.Api.Auth;
 using Signora.Api.Devices;
 using Signora.Api.Errors;
 using Signora.Api.Hosting;
+using Signora.Api.Media;
 using Signora.Api.Organizations;
 using Signora.Core.Audit;
 using Signora.Core.Data;
@@ -38,6 +39,7 @@ internal static class ApiSetup
         builder.Services.AddDeviceRateLimits();
         builder.Services.AddDevices(builder.Configuration);
         builder.Services.AddCheckIn(builder.Configuration);
+        builder.Services.AddMedia(builder.Configuration, builder.Environment);
         // api-spec.md §2: 1 MB on JSON bodies (security.md DEV-7). An endpoint that takes more
         // (/device/v1/logs) raises its own limit.
         builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = MaxRequestBodyBytes);
@@ -125,7 +127,8 @@ internal static class ApiSetup
             .MapMeEndpoints()
             .MapOrganizationEndpoints()
             .MapDeviceEndpoints()
-            .MapAdvertisementEndpoints();
+            .MapAdvertisementEndpoints()
+            .MapMediaEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();
         app.MapDeviceApi()
