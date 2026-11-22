@@ -27,9 +27,9 @@ namespace Signora.Api.Campaigns;
 /// campaign target (a deploy, D10) or revokes it takes the device row first as well, so two writers
 /// of one device queue up and the second sees the first's result; while a device is locked its
 /// target cannot change, so the campaigns it leaves are known. A campaign's own targets change only
-/// under its row lock, except that a revocation removes one. A deploy must also lock the campaign
-/// row (<c>FOR SHARE</c>), after its devices, before it inserts a deployment, so that the delete guard below cannot
-/// miss it. A campaign a device leaves gets a new <c>updated_at</c>, so its ETag changes.
+/// under its row lock, except that a revocation removes one. A deploy (<see cref="DeployEndpoints"/>) locks the
+/// campaign row (<c>FOR UPDATE</c>) after its devices and before it inserts a deployment, so that the delete
+/// guard below cannot miss it. A campaign a device leaves gets a new <c>updated_at</c>, so its ETag changes.
 /// </remarks>
 internal static class CampaignEndpoints
 {
@@ -435,7 +435,7 @@ internal static class CampaignEndpoints
     /// that races waits for this transaction or is seen here. An unknown device, another
     /// organization's and a revoked one are one answer.
     /// </summary>
-    private static async Task LockDevicesAsync(
+    internal static async Task LockDevicesAsync(
         SignoraDbContext db,
         Guid[] deviceIds,
         Dictionary<string, string[]> errors,
@@ -468,7 +468,7 @@ internal static class CampaignEndpoints
     /// The other campaigns that <paramref name="deviceIds"/> target. Read once the devices are locked,
     /// when no one can change that.
     /// </summary>
-    private static Task<List<Guid>> SourcesAsync(SignoraDbContext db, Guid[] deviceIds, Guid campaignId, CancellationToken ct) =>
+    internal static Task<List<Guid>> SourcesAsync(SignoraDbContext db, Guid[] deviceIds, Guid campaignId, CancellationToken ct) =>
         db.CampaignTargets.Where(t => deviceIds.Contains(t.DeviceId) && t.CampaignId != campaignId)
             .Select(t => t.CampaignId).Distinct().ToListAsync(ct);
 
@@ -476,7 +476,7 @@ internal static class CampaignEndpoints
     /// Locks the campaigns (<c>FOR UPDATE</c>, in id order) and returns them tracked. The tenant
     /// filter applies on top of the raw SQL, but only outside it, so the SQL repeats it.
     /// </summary>
-    private static Task<List<Campaign>> LockCampaignsAsync(SignoraDbContext db, IReadOnlyCollection<Guid> ids, CancellationToken ct)
+    internal static Task<List<Campaign>> LockCampaignsAsync(SignoraDbContext db, IReadOnlyCollection<Guid> ids, CancellationToken ct)
     {
         Guid[] all = [.. ids.Distinct()];
         var organizationId = db.Tenant.OrganizationId;
@@ -490,7 +490,7 @@ internal static class CampaignEndpoints
     /// A device of another campaign leaves it for this one (D10), and that campaign gets its own
     /// audit entry. Returns what changed for the audit entry, or null if nothing did.
     /// </summary>
-    private static async Task<Dictionary<string, object?>?> SetTargetsAsync(
+    internal static async Task<Dictionary<string, object?>?> SetTargetsAsync(
         SignoraDbContext db, AuditTrail audit, Campaign campaign, Guid[] desired, TimeProvider time, CancellationToken ct)
     {
         var current = await db.CampaignTargets.Where(t => t.CampaignId == campaign.Id).Select(t => t.DeviceId).ToListAsync(ct);
@@ -543,7 +543,7 @@ internal static class CampaignEndpoints
     }
 
     /// <summary>At most 500 devices (as bulk update); a repeated ID counts once.</summary>
-    private static Guid[] ParseDeviceIds(Guid[] ids, Dictionary<string, string[]> errors)
+    internal static Guid[] ParseDeviceIds(Guid[] ids, Dictionary<string, string[]> errors)
     {
         var distinct = ids.Distinct().ToArray();
         if (distinct.Length > MaxDevices)
@@ -598,9 +598,9 @@ internal static class CampaignEndpoints
             campaign.UpdatedAt);
     }
 
-    private static Guid UserId(HttpContext http) => Guid.Parse(http.User.FindFirst(SignoraClaimTypes.UserId)!.Value);
+    internal static Guid UserId(HttpContext http) => Guid.Parse(http.User.FindFirst(SignoraClaimTypes.UserId)!.Value);
 
-    private static ProblemHttpResult NotFound() => TypedResults.Problem(statusCode: StatusCodes.Status404NotFound);
+    internal static ProblemHttpResult NotFound() => TypedResults.Problem(statusCode: StatusCodes.Status404NotFound);
 
-    private static ProblemHttpResult PreconditionFailed() => TypedResults.Problem(statusCode: StatusCodes.Status412PreconditionFailed);
+    internal static ProblemHttpResult PreconditionFailed() => TypedResults.Problem(statusCode: StatusCodes.Status412PreconditionFailed);
 }

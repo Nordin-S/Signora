@@ -100,6 +100,9 @@ internal static class CrossTenantEndpoints
         new("GET", "/api/v1/campaigns/{id:guid}", w => $"/api/v1/campaigns/{w.B.CampaignId}"),
         new("PATCH", "/api/v1/campaigns/{id:guid}", w => $"/api/v1/campaigns/{w.B.CampaignId}", Body: _ => new { name = "Taken" }),
         new("DELETE", "/api/v1/campaigns/{id:guid}", w => $"/api/v1/campaigns/{w.B.CampaignId}"),
+        // B's campaign, with B's device in the body: nothing is deployed (the device is not touched either).
+        new("POST", "/api/v1/campaigns/{id:guid}/deploy-preview", w => $"/api/v1/campaigns/{w.B.CampaignId}/deploy-preview", Body: w => new { deviceIds = new[] { w.B.DeviceId } }),
+        new("POST", "/api/v1/campaigns/{id:guid}/deploy", w => $"/api/v1/campaigns/{w.B.CampaignId}/deploy", Body: w => new { deviceIds = new[] { w.B.DeviceId } }),
         new("POST", "/api/v1/media/uploads", _ => "/api/v1/media/uploads", async (response, world, ct) =>
         {
             // There is no organization to pass: the asset lands in A, and so does its storage key.
