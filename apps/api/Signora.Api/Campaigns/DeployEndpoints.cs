@@ -41,8 +41,10 @@ internal static class DeployEndpoints
     }
 
     /// <summary>
-    /// What a deploy would change, without writing anything or locking beyond each statement. Honors
-    /// <c>If-Match</c> against the campaign when sent.
+    /// What a deploy would change, without writing anything. Every read runs in one transaction (a
+    /// snapshot, run again on a serialization failure), so the playlist, its advertisements and assets
+    /// are one consistent state even while they are edited. Honors <c>If-Match</c> against the campaign
+    /// when sent, after the device checks (as a deploy does: <c>400</c> before <c>412</c>).
     /// </summary>
     private static async Task<Results<Ok<DeployPreview>, ValidationProblem, ProblemHttpResult>> PreviewAsync(
         Guid id,
@@ -60,22 +62,35 @@ internal static class DeployEndpoints
             return TypedResults.ValidationProblem(errors);
         }
 
+        return await SerializableTransaction.RunAsync(db, c => PreviewOnceAsync(id, requested, db, time, thresholds.Value, http, c), ct);
+    }
+
+    private static async Task<Results<Ok<DeployPreview>, ValidationProblem, ProblemHttpResult>> PreviewOnceAsync(
+        Guid id,
+        Guid[]? requested,
+        SignoraDbContext db,
+        TimeProvider time,
+        DeviceStatusThresholds thresholds,
+        HttpContext http,
+        CancellationToken ct)
+    {
         var campaign = await db.Campaigns.AsNoTracking().SingleOrDefaultAsync(c => c.Id == id, ct);
         if (campaign is null)
         {
             return CampaignEndpoints.NotFound();
         }
 
-        if (!ETags.IfMatchAllows(http, campaign.Version))
-        {
-            return CampaignEndpoints.PreconditionFailed();
-        }
-
+        var errors = new Dictionary<string, string[]>();
         var ids = requested ?? await TargetsAsync(db, id, ct);
-        var selection = await SelectAsync(db, ids, requested is not null, time, thresholds.Value, errors, ct);
+        var selection = await SelectAsync(db, ids, requested is not null, time, thresholds, errors, ct);
         if (errors.Count > 0)
         {
             return TypedResults.ValidationProblem(errors);
+        }
+
+        if (!ETags.IfMatchAllows(http, campaign.Version))
+        {
+            return CampaignEndpoints.PreconditionFailed();
         }
 
         var load = await SnapshotLoader.LoadAsync(db, campaign.PlaylistId, ct);
@@ -186,6 +201,13 @@ internal static class DeployEndpoints
         if (outcome.Queued > 0)
         {
             RotationScheduling.EnqueueOnce(jobs, self: null, loggers.CreateLogger(typeof(DeployEndpoints)));
+        }
+
+        // A deploy that changed the audience gave the campaign a new ETag: say which (xmin changes on every write).
+        var version = await db.Campaigns.AsNoTracking().Where(c => c.Id == id).Select(c => (uint?)c.Version).SingleOrDefaultAsync(ct);
+        if (version is { } etag)
+        {
+            ETags.Set(http, etag);
         }
 
         return TypedResults.Created($"/api/v1/deployments/{outcome.Deployed!.Id}", outcome.Deployed);
@@ -344,7 +366,11 @@ internal static class DeployEndpoints
     private static async Task<Guid[]> TargetsAsync(SignoraDbContext db, Guid campaignId, CancellationToken ct) =>
         [.. await db.CampaignTargets.Where(t => t.CampaignId == campaignId).Select(t => t.DeviceId).OrderBy(d => d).ToListAsync(ct)];
 
-    /// <summary>Per campaign, so the first is 1. Called with the campaign locked, so no one else takes the number.</summary>
+    /// <summary>
+    /// Per campaign, so the first is 1. Uniqueness rests on the <c>(campaign_id, version)</c> unique index
+    /// and the serialization retry (a writer that took the same number fails and starts over), not on the
+    /// campaign lock: a waiter's snapshot can predate the number the lock holder took.
+    /// </summary>
     private static async Task<int> NextVersionAsync(SignoraDbContext db, Guid campaignId, CancellationToken ct) =>
         (await db.Deployments.Where(d => d.CampaignId == campaignId).MaxAsync(d => (int?)d.Version, ct) ?? 0) + 1;
 

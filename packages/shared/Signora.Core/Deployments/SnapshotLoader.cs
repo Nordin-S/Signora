@@ -12,19 +12,17 @@ namespace Signora.Core.Deployments;
 /// </param>
 public sealed record DeployBlocker(string Code, Guid? AdvertisementId = null, Guid? MediaAssetId = null);
 
-/// <summary>A playlist as a deploy sees it. <see cref="Snapshot"/> is null while anything <see cref="Blocking"/> remains.</summary>
+/// <summary>
+/// A playlist as a deploy sees it. <see cref="Snapshot"/> is null while anything <see cref="Blocking"/>
+/// remains. <see cref="TotalDurationSeconds"/> (images' durations plus videos' lengths, rounded to whole
+/// seconds) counts the items that resolved, blocked or not.
+/// </summary>
 public sealed record SnapshotLoad(
     string PlaylistName,
     int ItemCount,
+    int TotalDurationSeconds,
     IReadOnlyList<DeployBlocker> Blocking,
-    DeploymentSnapshot? Snapshot)
-{
-    /// <summary>Images' durations plus videos' lengths rounded to whole seconds.</summary>
-    public int TotalDurationSeconds =>
-        Snapshot is null
-            ? 0
-            : (int)Math.Round(Snapshot.Items.Sum(i => i.DurationSeconds is { } s ? s * 1000L : i.Asset.DurationMs ?? 0) / 1000.0);
-}
+    DeploymentSnapshot? Snapshot);
 
 /// <summary>
 /// Step 1 of the deploy transaction (api-spec.md §4.6): the playlist, its advertisements, their
@@ -49,7 +47,7 @@ public static class SnapshotLoader
             .ToListAsync(ct);
         if (items.Count == 0)
         {
-            return new SnapshotLoad(playlist.Name, 0, [new DeployBlocker("playlist_empty")], null);
+            return new SnapshotLoad(playlist.Name, 0, 0, [new DeployBlocker("playlist_empty")], null);
         }
 
         Guid[] adIds = [.. items.Select(i => i.AdvertisementId).Distinct().Order()];
@@ -121,9 +119,10 @@ public static class SnapshotLoader
                 ad.BackgroundColor));
         }
 
+        var totalSeconds = (int)Math.Round(snapshotItems.Sum(i => i.DurationSeconds is { } s ? s * 1000L : i.Asset.DurationMs ?? 0) / 1000.0);
         if (blocking.Count > 0)
         {
-            return new SnapshotLoad(playlist.Name, items.Count, [.. blocking.Distinct()], null);
+            return new SnapshotLoad(playlist.Name, items.Count, totalSeconds, [.. blocking.Distinct()], null);
         }
 
         // A fallback that is gone or not an image with a rendition means black, as no fallback does.
@@ -137,6 +136,6 @@ public static class SnapshotLoader
         }
 
         var snapshot = new DeploymentSnapshot(new SnapshotDefaults(organization.DefaultFit, organization.DefaultBackgroundColor), fallback, snapshotItems);
-        return new SnapshotLoad(playlist.Name, items.Count, [], snapshot);
+        return new SnapshotLoad(playlist.Name, items.Count, totalSeconds, [], snapshot);
     }
 }

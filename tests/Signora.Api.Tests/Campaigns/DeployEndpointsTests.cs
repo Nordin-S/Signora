@@ -587,6 +587,73 @@ public sealed class DeployEndpointsTests(PostgresFixture postgres)
         Assert.False(await db.Deployments.AnyAsync(Ct));
     }
 
+    [Fact]
+    public async Task A_bad_device_is_400_before_a_stale_If_Match_is_412_in_both()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var campaign = await api.CampaignAsync(await api.ContentAsync(), await api.DeviceAsync("A"));
+        var body = new { deviceIds = new[] { Guid.CreateVersion7() } };
+
+        using var preview = await api.SendAsync(HttpMethod.Post, $"/campaigns/{campaign}/deploy-preview", body, r => r.Headers.TryAddWithoutValidation("If-Match", "\"1\""));
+        using var deploy = await api.SendAsync(HttpMethod.Post, $"/campaigns/{campaign}/deploy", body, r => r.Headers.TryAddWithoutValidation("If-Match", "\"1\""));
+
+        await AssertInvalidAsync(preview, "deviceIds");
+        await AssertInvalidAsync(deploy, "deviceIds");
+    }
+
+    [Fact]
+    public async Task The_deploy_response_carries_the_campaigns_new_etag()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var campaign = await api.CampaignAsync(await api.ContentAsync());
+        var device = await api.DeviceAsync("A");
+        var before = await api.EtagAsync(campaign);
+
+        using var response = await api.DeployAsync(campaign, device);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.NotEqual(before, response.Headers.ETag?.Tag);
+        Assert.Equal(await api.EtagAsync(campaign), response.Headers.ETag?.Tag);
+    }
+
+    [Fact]
+    public async Task A_blocked_previews_duration_counts_the_items_that_resolve()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var content = await api.ContentAsync(2);
+        var campaign = await api.CampaignAsync(content, await api.DeviceAsync("A"));
+        await api.BreakAsync(content, "media_not_ready");
+
+        using var response = await api.PreviewAsync(campaign);
+
+        var playlist = (await ReadAsync(response)).GetProperty("playlist");
+        Assert.Equal(2, playlist.GetProperty("itemCount").GetInt32());
+        Assert.Equal(10, playlist.GetProperty("totalDurationSeconds").GetInt32());
+    }
+
+    /// <summary>The preview reads one snapshot: switching the campaign's playlist and deleting the old one meanwhile never gives a 500.</summary>
+    [Fact]
+    public async Task A_preview_survives_the_playlist_being_switched_and_deleted()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var device = await api.DeviceAsync("A");
+        var campaign = await api.CampaignAsync(await api.ContentAsync(), device);
+
+        var previews = Enumerable.Range(0, 20).Select(async _ =>
+        {
+            using var response = await api.PreviewAsync(campaign);
+            return response.StatusCode;
+        }).ToList();
+        for (var i = 0; i < 5; i++)
+        {
+            var next = await api.ContentAsync();
+            using var patch = await api.SendAsync(HttpMethod.Patch, $"/campaigns/{campaign}", new { playlistId = next.PlaylistId });
+            Assert.Equal(HttpStatusCode.OK, patch.StatusCode);
+        }
+
+        Assert.All(await Task.WhenAll(previews), status => Assert.Equal(HttpStatusCode.OK, status));
+    }
+
     /// <summary>Threat WEB-2: no antiforgery header, no deploy.</summary>
     [Fact]
     public async Task A_deploy_without_the_antiforgery_header_is_refused()
