@@ -15,6 +15,8 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { hasRole, useMe } from '@/lib/session'
+import { DeploymentStatusBadge } from '@/pages/campaigns/DeploymentStatusBadge'
+import { errorLabel, progressLabel, reportedLabel } from '@/pages/campaigns/format'
 
 import { type DeviceDetail, useDevice, useRevokeDevice } from './deviceApi'
 import { DeviceStatusBadge } from './DeviceStatusBadge'
@@ -107,6 +109,8 @@ export function DeviceDetailPage() {
         </DetailCard>
 
         <DisplayCard device={device} />
+
+        <ContentCard device={device} />
 
         {seen && <PlayerCard device={device} />}
         {seen && <HealthCard health={device.health} />}
@@ -262,6 +266,79 @@ function DisplayCard({ device }: { device: DeviceDetail }) {
               `${formatResolution(detected)}${detected.refreshHz != null ? ` @ ${detected.refreshHz} Hz` : ''}`
             }
           />
+        </>
+      )}
+    </DetailCard>
+  )
+}
+
+/**
+ * What the device should play (`desired`) and whether it reports playing it (principle 7,
+ * api-spec.md §4.2). `desired` and `pendingAssignment` come from the server; `reported` and the
+ * error text come from the device and are rendered as plain text.
+ */
+function ContentCard({ device }: { device: DeviceDetail }) {
+  const { desired, pendingAssignment: waiting, reported } = device
+  const progress = desired ? progressLabel(desired.progress) : null
+  return (
+    <DetailCard title="Content">
+      {!desired && !waiting && <p className="text-sm text-muted-foreground sm:col-span-2">Nothing is assigned to this screen yet.</p>}
+      {desired && (
+        <>
+          <Field
+            label="Should play"
+            value={
+              <Link to={`/deployments/${desired.deploymentId}`} className="font-medium underline underline-offset-4">
+                {desired.campaign.name}, version {desired.deploymentVersion}
+              </Link>
+            }
+          />
+          <Field label="Campaign" value={<Link to={`/campaigns/${desired.campaign.id}`} className="underline underline-offset-4">{desired.campaign.name}</Link>} />
+          <Field
+            label="Playlist"
+            value={
+              desired.playlist ? (
+                <Link to={`/playlists/${desired.playlist.id}`} className="underline underline-offset-4">
+                  {desired.playlist.name}
+                </Link>
+              ) : null
+            }
+          />
+          <Field label="Assigned" value={formatDateTime(desired.assignedAt)} />
+          <Field label="Status" value={<DeploymentStatusBadge status={desired.status} />} />
+          {progress && <Field label="Progress" value={progress} />}
+          {desired.error && (
+            <Field
+              label="Error"
+              value={<span className="text-destructive">{errorLabel(desired.error)}</span>}
+            />
+          )}
+          <Field
+            label="Reports"
+            value={reportedLabel(desired.manifestHash, reported?.manifestHash)}
+          />
+        </>
+      )}
+      {waiting && (
+        <>
+          <Field
+            label="Next"
+            value={
+              <Link to={`/deployments/${waiting.deploymentId}`} className="font-medium underline underline-offset-4">
+                Version {waiting.deploymentVersion}
+              </Link>
+            }
+          />
+          <Field
+            label="Next status"
+            value={<DeploymentStatusBadge status={waiting.status === 'failed' ? 'preparing_failed' : waiting.status} />}
+          />
+          {waiting.error && (
+            <Field
+              label="Next error"
+              value={<span className="text-destructive">{errorLabel(waiting.error)}</span>}
+            />
+          )}
         </>
       )}
     </DetailCard>

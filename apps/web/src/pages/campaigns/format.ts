@@ -54,3 +54,31 @@ export function blockerFix(
       return { to: `/campaigns/${campaign.id}/edit`, label: 'Choose screens' }
   }
 }
+
+/** `code: message`, or the code alone. The message is device-supplied: render it as text only. */
+export function errorLabel(error: { code: string; message: string | null } | null) {
+  if (!error) return null
+  return error.message ? `${error.code}: ${error.message}` : error.code
+}
+
+/** Whether a screen plays the manifest in question; `null` hash means there is none to compare (still preparing). */
+export function reportedLabel(manifestHash: string | null, reportedHash: string | null | undefined) {
+  if (manifestHash === null) return null
+  if (!reportedHash) return 'Nothing reported yet'
+  return reportedHash === manifestHash ? 'Playing this version' : 'Playing another version'
+}
+
+/** "12 MB of 48 MB · 2 of 4 files", or null when nothing was reported. */
+export function progressLabel(
+  progress: { bytesDone: number | null; bytesTotal: number | null; filesDone: number | null; filesTotal: number | null } | null,
+) {
+  if (!progress) return null
+  const parts: string[] = []
+  if (progress.bytesDone != null && progress.bytesTotal != null) {
+    parts.push(`${formatBytes(progress.bytesDone) ?? '0 MB'} of ${formatBytes(progress.bytesTotal) ?? '0 MB'}`)
+  }
+  if (progress.filesDone != null && progress.filesTotal != null) {
+    parts.push(`${progress.filesDone} of ${progress.filesTotal} files`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : null
+}

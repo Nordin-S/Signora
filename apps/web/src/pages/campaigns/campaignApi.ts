@@ -170,6 +170,8 @@ export function useDeploy(id: string) {
         // Not refetched here: that would change the open preview's key before the page navigates away.
         queryClient.invalidateQueries({ queryKey: ['campaigns', 'detail'], refetchType: 'none' }),
         queryClient.invalidateQueries({ queryKey: ['devices'] }),
+        // Deployment pages carry the campaign's ETag, which a deploy may change.
+        queryClient.invalidateQueries({ queryKey: ['deployments'] }),
       ]),
   })
 }
