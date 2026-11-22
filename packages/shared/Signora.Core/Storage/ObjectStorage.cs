@@ -125,32 +125,56 @@ public sealed class ObjectStorage : IDisposable
     public void Dispose() => _client.Dispose();
 
     /// <remarks>
-    /// The SDK signs with its own (skew-corrected) clock, so the lifetime is counted from that
-    /// clock, and <see cref="PresignedUrl.ExpiresAt"/> is read back from what was signed:
+    /// The SDK counts <c>X-Amz-Expires</c> from its per-endpoint clock, which it corrects by the
+    /// skew it learns from the store's <c>Date</c> headers. Those have whole seconds, so that clock
+    /// can be a second or so behind <see cref="AWSSDKUtils.CorrectedUtcNow"/>, and the signed
+    /// lifetime longer than asked (#100). An overshoot is therefore signed again, shortened by the
+    /// excess, so the signed lifetime never exceeds <paramref name="lifetime"/> (blueprint principle
+    /// 2). A lifetime that comes out short is kept: lengthening it would only move the overshoot
+    /// into <see cref="PresignedUrl.ExpiresAt"/>, which is read back from what was signed:
     /// <c>X-Amz-Date</c> plus <c>X-Amz-Expires</c>.
     /// </remarks>
     private async Task<PresignedUrl> PresignAsync(GetPreSignedUrlRequest request, TimeSpan lifetime)
     {
         request.BucketName = _bucket;
         request.Protocol = _protocol;
-        // X-Amz-Date has whole seconds, and the SDK rounds the difference: start from a whole second.
+        // X-Amz-Date has whole seconds, and the SDK rounds the difference: start from a whole second
+        // and sign a whole number of seconds.
+        var wanted = (long)Math.Floor(lifetime.TotalSeconds);
         var now = AWSSDKUtils.CorrectedUtcNow;
-        request.Expires = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)) + lifetime;
-        var url = new Uri(await _client.GetPreSignedURLAsync(request));
-        return new PresignedUrl(url, SignedExpiry(url));
+        request.Expires = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)).AddSeconds(wanted);
+        for (var attempt = 1; ; attempt++)
+        {
+            var url = new Uri(await _client.GetPreSignedURLAsync(request));
+            var excess = SignedSeconds(url) - wanted;
+            if (excess <= 0)
+            {
+                return new PresignedUrl(url, SignedExpiry(url));
+            }
+
+            // Two corrections settle any skew that holds still; one that keeps moving is a fault.
+            if (attempt == 3)
+            {
+                throw new InvalidOperationException($"The presigned URL kept coming out longer than {wanted} s.");
+            }
+
+            request.Expires = request.Expires.Value.AddSeconds(-excess);
+        }
     }
+
+    private static long SignedSeconds(Uri url) => long.Parse(
+        HttpUtility.ParseQueryString(url.Query)["X-Amz-Expires"]
+            ?? throw new InvalidOperationException("The presigned URL has no X-Amz-Expires."),
+        CultureInfo.InvariantCulture);
 
     internal static DateTimeOffset SignedExpiry(Uri url)
     {
-        var query = HttpUtility.ParseQueryString(url.Query);
         var signedAt = DateTimeOffset.ParseExact(
-            query["X-Amz-Date"] ?? throw new InvalidOperationException("The presigned URL has no X-Amz-Date."),
+            HttpUtility.ParseQueryString(url.Query)["X-Amz-Date"]
+                ?? throw new InvalidOperationException("The presigned URL has no X-Amz-Date."),
             "yyyyMMdd'T'HHmmss'Z'",
             CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
-        var seconds = long.Parse(
-            query["X-Amz-Expires"] ?? throw new InvalidOperationException("The presigned URL has no X-Amz-Expires."),
-            CultureInfo.InvariantCulture);
-        return signedAt.AddSeconds(seconds);
+        return signedAt.AddSeconds(SignedSeconds(url));
     }
 }
