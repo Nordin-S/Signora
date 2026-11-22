@@ -19,10 +19,15 @@ export interface StoredDeployment {
 
 const detailKey = (id: string) => ['deployments', 'detail', id] as const
 
-/** Whether some screen is still on its way: preparing, waiting, downloading or staged. */
+const onTheWay: string[] = ['preparing', 'pending', 'downloading', 'staged']
+
+/**
+ * Whether some screen is still on its way: preparing, waiting, downloading or staged. A screen
+ * that is offline is not counted, so a dead one does not keep the page polling; it shows when
+ * the page is refetched (focus, reconnect).
+ */
 export function hasPending(deployment: DeploymentStatus) {
-  const s = deployment.summary
-  return s.preparing + s.pending + s.downloading + s.staged > 0
+  return deployment.devices.some((d) => onTheWay.includes(d.status) && d.device.status !== 'offline' && d.device.status !== 'revoked')
 }
 
 /** `GET /api/v1/deployments/{id}`, polled every 3 s only while a screen is still pending. */
@@ -66,6 +71,8 @@ export function useRedeploy(id: string) {
       // Devices move between campaigns and get a new desired state.
       return Promise.all([
         queryClient.invalidateQueries({ queryKey: ['campaigns'] }),
+        // Other deployments of the campaign carry its ETag, which has changed.
+        queryClient.invalidateQueries({ queryKey: ['deployments'] }),
         queryClient.invalidateQueries({ queryKey: ['devices'] }),
       ])
     },

@@ -161,7 +161,7 @@ function History({ campaign }: { campaign: CampaignDetail }) {
                   · {formatDateTime(d.createdAt)} · {d.itemCount} {d.itemCount === 1 ? 'item' : 'items'} · {sizeLabel(d.totalBytes)} ·{' '}
                   {screensLabel(d.targetDeviceCount)}
                 </span>
-                <span className="mt-1 block font-medium underline underline-offset-4">Status and redeploy</span>
+                <span className="mt-1 block font-medium underline underline-offset-4">Status</span>
               </Link>
             </li>
           ))}

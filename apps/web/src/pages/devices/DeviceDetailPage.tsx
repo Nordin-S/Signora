@@ -16,7 +16,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { hasRole, useMe } from '@/lib/session'
 import { DeploymentStatusBadge } from '@/pages/campaigns/DeploymentStatusBadge'
-import { progressLabel } from '@/pages/campaigns/format'
+import { errorLabel, progressLabel, reportedLabel } from '@/pages/campaigns/format'
 
 import { type DeviceDetail, useDevice, useRevokeDevice } from './deviceApi'
 import { DeviceStatusBadge } from './DeviceStatusBadge'
@@ -280,7 +280,6 @@ function DisplayCard({ device }: { device: DeviceDetail }) {
 function ContentCard({ device }: { device: DeviceDetail }) {
   const { desired, pendingAssignment: waiting, reported } = device
   const progress = desired ? progressLabel(desired.progress) : null
-  const inSync = desired && reported?.manifestHash ? reported.manifestHash === desired.manifestHash : null
   return (
     <DetailCard title="Content">
       {!desired && !waiting && <p className="text-sm text-muted-foreground sm:col-span-2">Nothing is assigned to this screen yet.</p>}
@@ -311,12 +310,12 @@ function ContentCard({ device }: { device: DeviceDetail }) {
           {desired.error && (
             <Field
               label="Error"
-              value={<span className="text-destructive">{desired.error.message ? `${desired.error.code}: ${desired.error.message}` : desired.error.code}</span>}
+              value={<span className="text-destructive">{errorLabel(desired.error)}</span>}
             />
           )}
           <Field
             label="Reports"
-            value={inSync === null ? 'Nothing reported yet' : inSync ? 'Playing this version' : 'Playing another version'}
+            value={reportedLabel(desired.manifestHash, reported?.manifestHash)}
           />
         </>
       )}
@@ -337,7 +336,7 @@ function ContentCard({ device }: { device: DeviceDetail }) {
           {waiting.error && (
             <Field
               label="Next error"
-              value={<span className="text-destructive">{waiting.error.message ? `${waiting.error.code}: ${waiting.error.message}` : waiting.error.code}</span>}
+              value={<span className="text-destructive">{errorLabel(waiting.error)}</span>}
             />
           )}
         </>

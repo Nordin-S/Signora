@@ -79,11 +79,14 @@ function stubApi(handlers: Record<string, Handler>, me: Me = owner) {
 const path = `/api/v1/deployments/${deploymentId}`
 
 describe('hasPending', () => {
-  it('is true only while a screen is on its way', () => {
-    expect(hasPending(deployment())).toBe(false)
-    expect(hasPending(deployment({ summary: { ...counts, downloading: 1 } }))).toBe(true)
-    expect(hasPending(deployment({ summary: { ...counts, preparing: 1 } }))).toBe(true)
-    expect(hasPending(deployment({ summary: { ...counts, failed: 1, preparingFailed: 1 } }))).toBe(false)
+  it('is true only while an online screen is on its way', () => {
+    const base = deployment()
+    const row = (status: string, device: string) => ({ ...base.devices[0]!, status: status as never, device: { ...base.devices[0]!.device, status: device as never } })
+    expect(hasPending(deployment({ devices: [row('active', 'online')] }))).toBe(false)
+    expect(hasPending(deployment({ devices: [row('downloading', 'online')] }))).toBe(true)
+    expect(hasPending(deployment({ devices: [row('preparing', 'degraded')] }))).toBe(true)
+    expect(hasPending(deployment({ devices: [row('downloading', 'offline')] }))).toBe(false)
+    expect(hasPending(deployment({ devices: [row('failed', 'online')] }))).toBe(false)
   })
 })
 

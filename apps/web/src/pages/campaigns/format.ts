@@ -55,6 +55,19 @@ export function blockerFix(
   }
 }
 
+/** `code: message`, or the code alone. The message is device-supplied: render it as text only. */
+export function errorLabel(error: { code: string; message: string | null } | null) {
+  if (!error) return null
+  return error.message ? `${error.code}: ${error.message}` : error.code
+}
+
+/** Whether a screen plays the manifest in question; `null` hash means there is none to compare (still preparing). */
+export function reportedLabel(manifestHash: string | null, reportedHash: string | null | undefined) {
+  if (manifestHash === null) return null
+  if (!reportedHash) return 'Nothing reported yet'
+  return reportedHash === manifestHash ? 'Playing this version' : 'Playing another version'
+}
+
 /** "12 MB of 48 MB · 2 of 4 files", or null when nothing was reported. */
 export function progressLabel(
   progress: { bytesDone: number | null; bytesTotal: number | null; filesDone: number | null; filesTotal: number | null } | null,

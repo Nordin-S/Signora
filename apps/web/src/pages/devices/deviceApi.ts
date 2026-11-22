@@ -6,6 +6,7 @@ import { pollInterval } from '@/pages/media/mediaApi'
 /** The device list and detail payloads (api-spec.md §4.2). */
 export type DeviceListItem = Schemas['DeviceListItem']
 export type DeviceDetail = Schemas['DeviceDetail']
+export type DeviceList = Schemas['DeviceList']
 export type DeviceStatus = Schemas['DeviceStatus']
 export type Fit = Schemas['Fit']
 
@@ -78,7 +79,8 @@ export function useDevice(id: string, { live = true } = {}) {
       const moving =
         device?.pendingAssignment?.status === 'preparing' ||
         (device?.desired != null && ['pending', 'downloading', 'staged'].includes(device.desired.status))
-      return live && moving ? pollInterval : false
+      // An offline device is not polled: it may never check in.
+      return live && moving && device?.status !== 'offline' ? pollInterval : false
     },
     queryFn: async () => {
       const { data, response } = await api.GET('/api/v1/devices/{id}', { params: { path: { id } } })

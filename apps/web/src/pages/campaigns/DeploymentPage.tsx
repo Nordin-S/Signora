@@ -1,3 +1,4 @@
+import { type InfiniteData, useQueryClient } from '@tanstack/react-query'
 import { Rocket } from 'lucide-react'
 import { useState } from 'react'
 import { Link, useParams } from 'react-router'
@@ -18,6 +19,7 @@ import { hasRole, useMe } from '@/lib/session'
 import { StaleWarning } from '@/pages/devices/DeviceDetailPage'
 import { BackLink } from '@/pages/devices/DeviceFormPage'
 import { DeviceStatusBadge } from '@/pages/devices/DeviceStatusBadge'
+import type { DeviceList } from '@/pages/devices/deviceApi'
 import { formatDateTime } from '@/pages/devices/format'
 
 import { CampaignError } from './campaignApi'
@@ -31,7 +33,7 @@ import {
   useRedeploy,
 } from './deploymentApi'
 import { DeploymentStatusBadge } from './DeploymentStatusBadge'
-import { progressLabel, screensLabel, sizeLabel, skippedLabels } from './format'
+import { errorLabel, progressLabel, reportedLabel, screensLabel, sizeLabel, skippedLabels } from './format'
 
 /** `/deployments/:id`: what each screen should play and what it reports (api-spec.md §4.6, sync-protocol.md §9). */
 export function DeploymentPage() {
@@ -139,17 +141,8 @@ function Summary({ deployment }: { deployment: DeploymentStatus }) {
   )
 }
 
-/** What the screen reports playing, compared with this deployment's manifest. */
-function reportedLabel(row: DeploymentDeviceRow) {
-  if (row.manifestHash === null) return null
-  if (row.reportedManifestHash === null) return 'Nothing reported yet'
-  return row.reportedManifestHash === row.manifestHash ? 'Playing this version' : 'Playing another version'
-}
-
-function errorText(row: DeploymentDeviceRow) {
-  if (!row.error) return null
-  return row.error.message ? `${row.error.code}: ${row.error.message}` : row.error.code
-}
+const reportsOf = (row: DeploymentDeviceRow) => reportedLabel(row.manifestHash, row.reportedManifestHash)
+const errorOf = (row: DeploymentDeviceRow) => errorLabel(row.error)
 
 /** The status of a row: a superseded one also says what it had reached. */
 function RowStatus({ row }: { row: DeploymentDeviceRow }) {
@@ -198,16 +191,16 @@ function Screens({ rows }: { rows: DeploymentDeviceRow[] }) {
                       <dd className="wrap-anywhere">{progressLabel(r.progress)}</dd>
                     </>
                   )}
-                  {reportedLabel(r) && (
+                  {reportsOf(r) && (
                     <>
                       <dt className="text-muted-foreground">Reports</dt>
-                      <dd>{reportedLabel(r)}</dd>
+                      <dd>{reportsOf(r)}</dd>
                     </>
                   )}
-                  {errorText(r) && (
+                  {errorOf(r) && (
                     <>
                       <dt className="text-muted-foreground">Error</dt>
-                      <dd className="wrap-anywhere text-destructive">{errorText(r)}</dd>
+                      <dd className="wrap-anywhere text-destructive">{errorOf(r)}</dd>
                     </>
                   )}
                 </dl>
@@ -238,8 +231,8 @@ function Screens({ rows }: { rows: DeploymentDeviceRow[] }) {
                       <RowStatus row={r} />
                     </TableCell>
                     <TableCell className="whitespace-normal wrap-anywhere">{progressLabel(r.progress)}</TableCell>
-                    <TableCell className="whitespace-normal">{reportedLabel(r)}</TableCell>
-                    <TableCell className="max-w-64 whitespace-normal wrap-anywhere text-destructive">{errorText(r)}</TableCell>
+                    <TableCell className="whitespace-normal">{reportsOf(r)}</TableCell>
+                    <TableCell className="max-w-64 whitespace-normal wrap-anywhere text-destructive">{errorOf(r)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -269,17 +262,22 @@ function redeployProblem(error: CampaignError | null) {
 function Redeploy({ id, stored, onRefresh }: { id: string; stored: StoredDeployment; onRefresh: () => void }) {
   const { data: me } = useMe()
   const redeploy = useRedeploy(id)
+  const queryClient = useQueryClient()
   const [mode, setMode] = useState<'original' | 'chosen'>('original')
   const [chosen, setChosen] = useState<string[]>([])
   const [open, setOpen] = useState(false)
   const { deployment } = stored
   if (!me || !hasRole(me.role, 'administrator')) return null
 
-  const count = mode === 'original' ? deployment.summary.total : chosen.length
+  const count = mode === 'original' ? null : chosen.length
   const failure = redeploy.error instanceof CampaignError ? redeploy.error : null
   const changed = failure?.status === 412
   const skipped = redeploy.data?.result.skipped ?? []
+  // Names from this deployment's rows and from the screens the picker loaded.
   const names = new Map(deployment.devices.map((d) => [d.device.id, d.device.name]))
+  for (const [, data] of queryClient.getQueriesData<InfiniteData<DeviceList>>({ queryKey: ['devices', 'list'] })) {
+    for (const item of data?.pages.flatMap((page) => page.items) ?? []) names.set(item.id, item.name)
+  }
 
   function confirm() {
     redeploy.mutateAsync({ deviceIds: mode === 'original' ? null : chosen, etag: stored.etag }).then(
@@ -301,7 +299,7 @@ function Redeploy({ id, stored, onRefresh }: { id: string; stored: StoredDeploym
         <legend className="sr-only">Screens to deploy to</legend>
         <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border bg-card p-3 has-[:checked]:border-primary has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
           <input type="radio" name="redeploy-mode" className="size-5" checked={mode === 'original'} onChange={() => setMode('original')} />
-          <span>Its own screens ({deployment.summary.total})</span>
+          <span>Its own screens</span>
         </label>
         <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg border bg-card p-3 has-[:checked]:border-primary has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring">
           <input type="radio" name="redeploy-mode" className="size-5" checked={mode === 'chosen'} onChange={() => setMode('chosen')} />
@@ -321,7 +319,7 @@ function Redeploy({ id, stored, onRefresh }: { id: string; stored: StoredDeploym
             <ul className="mt-1 list-disc pl-5 text-muted-foreground">
               {skipped.map((s) => (
                 <li key={s.deviceId} className="wrap-anywhere">
-                  {names.get(s.deviceId) ?? s.deviceId} was skipped: {skippedLabels[s.reason] ?? s.reason}
+                  {names.get(s.deviceId) ?? 'A screen'} was skipped: {skippedLabels[s.reason] ?? s.reason}
                 </li>
               ))}
             </ul>
@@ -365,7 +363,7 @@ function Redeploy({ id, stored, onRefresh }: { id: string; stored: StoredDeploym
           <AlertDialogHeader>
             <AlertDialogTitle>Deploy version {deployment.version} again?</AlertDialogTitle>
             <AlertDialogDescription>
-              {screensLabel(count)} will play version {deployment.version} of {deployment.campaign.name}, replacing what they should play now.
+              {count === null ? 'Its own screens' : screensLabel(count)} will play version {deployment.version} of {deployment.campaign.name}, replacing what they should play now.
               {mode === 'chosen' && ' Screens in another campaign move to this one.'}
             </AlertDialogDescription>
           </AlertDialogHeader>
