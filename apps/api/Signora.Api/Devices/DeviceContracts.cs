@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Signora.Api.Campaigns;
 using Signora.Core.Devices;
 using Signora.Core.Organizations;
 
@@ -25,9 +26,11 @@ internal sealed record DeviceDetail(
     DeviceHealth? Health,
     DevicePlayer? Player,
     DeviceInventory? Inventory,
+    CampaignRef? Campaign,
     DateTimeOffset CreatedAt)
 {
-    public static DeviceDetail From(DeviceWithStatus row)
+    /// <param name="campaign">The campaign the device is a target of (D10), if any.</param>
+    public static DeviceDetail From(DeviceWithStatus row, CampaignRef? campaign)
     {
         var (d, s) = (row.Device, row.State);
         return new(
@@ -48,6 +51,7 @@ internal sealed record DeviceDetail(
             DeviceHealth.From(s),
             DevicePlayer.From(s),
             DeviceJson.Parse<DeviceInventory>(s?.Inventory),
+            campaign,
             d.CreatedAt);
     }
 

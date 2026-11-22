@@ -102,7 +102,14 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
             await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
 
+        var campaign = new Signora.Core.Deployments.Campaign { Name = "Campaign", PlaylistId = playlist.Id };
+        await using (var db = postgres.CreateContext(seeded.Organization.Id))
+        {
+            db.Campaigns.Add(campaign);
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+
         return new CrossTenantWorld.Tenant(
-            seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id, asset.Id, advertisement.Id, playlist.Id);
+            seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id, asset.Id, advertisement.Id, playlist.Id, campaign.Id);
     }
 }

@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Signora.Api.Advertisements;
 using Signora.Api.Auth;
+using Signora.Api.Campaigns;
 using Signora.Api.Devices;
 using Signora.Api.Errors;
 using Signora.Api.Hosting;
@@ -130,6 +131,7 @@ internal static class ApiSetup
             .MapDeviceEndpoints()
             .MapAdvertisementEndpoints()
             .MapPlaylistEndpoints()
+            .MapCampaignEndpoints()
             .MapMediaEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();
