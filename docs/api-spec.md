@@ -363,19 +363,27 @@ Campaign CRUD (M3, before deploy):
 
 // POST /api/v1/campaigns/{id}/deploy
 { "deviceIds": ["0193...", "0193..."] }
-// 201 → Deployment status (below)
+// 201 → the new deployment (below)
 // 409 deploy_blocked { blocking: [...] }   playlist empty, ad disabled, media not ready, or rotation-0 rendition missing
 //                                          (missing rotated renditions never block: those devices wait, D26)
 ```
+
+Both bodies are optional (no body is `{ "deviceIds": null }`). `deviceIds` is at most 500 devices; every one must be a device of this organization (`400 validation_failed` on `deviceIds` otherwise, the same for an unknown ID and another organization's). A revoked device or one that is not activated yet is not an error: it is listed in `skipped` (`device_revoked`, `device_not_activated`) and left alone, also in its campaign. A device named here that targets another campaign moves to this one (D10). Both honor `If-Match` against the campaign's ETag when sent (`412` on a mismatch only): "deploy what I saw".
+
+- `blocking` entries are `{ code, advertisementId, mediaAssetId }` (`null` where it does not apply), one per distinct problem. Codes: `playlist_empty`, `advertisement_disabled`, `media_not_ready`, `rendition_missing` (the rotation-0 file), `advertisement_invalid` (an image advertisement without a duration; a manifest may only hold validated values, security.md MEDIA-5) and `no_devices` (nothing is left to deploy to after skipping). A preview with something blocking answers `200` with `blocking` filled and `changes` empty; the deploy answers `409 deploy_blocked` with the same list and writes nothing.
+- `downloadBytesEstimate` is the sum of the distinct files of the device's manifest, so what it downloads with an empty cache (an upper bound), and `null` while `preparing`.
+- The `201` body is `{ id, version, campaign: { id, name }, createdAt, itemCount, totalBytes, assignedDeviceIds, preparingDeviceIds, skipped }` with `Location: /api/v1/deployments/{id}`: the devices that got a manifest and a pending desired state, those that wait for rotated renditions, and those skipped. `GET /deployments/{id}` (below) is the full status. `totalBytes` is the sum of the distinct rotation-0 files of the items and the fallback.
 
 **Deploy transaction** (single DB transaction, `SERIALIZABLE` retry on conflict):
 
 1. Load the playlist → items → advertisements → assets → renditions. Fail with `deploy_blocked` if the playlist is empty, any ad is disabled, or any asset is not `ready`.
 2. Build `snapshot`, insert `deployment` (`version = max + 1`).
 3. For each target device (activated and not revoked), delete its `device_pending_assignment`, then resolve the display (sync-protocol.md §6.3), serialize the manifest, hash it, and upsert `deployment_manifest`. If a rotated rendition is missing, upsert `device_pending_assignment` and queue the missing `rotated_rendition` rows instead (database-schema.md §2.6.1).
-4. Supersede the open `device_deployment` rows of the devices that got a manifest and insert new `pending` rows. After commit, enqueue `ProcessRotations` if rows were queued.
-5. Move those devices into this campaign's targets (removing them from others).
-6. Write an audit entry (`deployment.published`, with device IDs and versions).
+4. Supersede the open `device_deployment` rows of the devices that got a manifest and insert new `pending` rows. After commit, enqueue `ProcessRotations` if rows were queued (through `RotationScheduling`, so at most one job waits or runs).
+5. Move those devices (the ones that got a manifest and the ones that wait) into this campaign's targets (removing them from others); a campaign that gains or loses a device gets a new ETag, and one a device leaves its own `campaign.updated` audit entry.
+6. Write an audit entry (`deployment.published`, with the version, the device IDs that were assigned, waiting and skipped, and the target changes).
+
+The transaction runs `SERIALIZABLE`. On a serialization failure or a deadlock (40001, 40P01) the **whole body** runs again in a new transaction, every read and check included (up to 5 attempts), so a retry sees what the conflicting writer committed. Locks, in the order of database-schema.md §4.2: the devices, then the campaigns, then the playlist, advertisements and assets. `version = max + 1` is taken with the campaign locked.
 
 Devices pick up the change at their next check-in (≤ 30 s).
 

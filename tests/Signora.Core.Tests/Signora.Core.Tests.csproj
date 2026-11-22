@@ -6,6 +6,9 @@
     <PackageReference Include="Microsoft.Extensions.Configuration" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="Deployments/Golden/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../packages/shared/Signora.Core/Signora.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Signora.Core.Deployments;
 
 namespace Signora.Api.Errors;
 
@@ -39,6 +40,17 @@ internal static class Problems
             {
                 ["code"] = "in_use",
                 ["references"] = referenceIds.Select(id => new { type = referenceType, id }).ToList(),
+            });
+
+    /// <summary><c>409 deploy_blocked</c> (api-spec.md §4.6): <c>blocking</c> lists what stops the deploy.</summary>
+    public static ProblemHttpResult DeployBlocked(IReadOnlyList<DeployBlocker> blocking) =>
+        TypedResults.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            detail: "The campaign cannot be deployed as it is.",
+            extensions: new Dictionary<string, object?>
+            {
+                ["code"] = "deploy_blocked",
+                ["blocking"] = blocking,
             });
 
     public static void Customize(ProblemDetailsContext context)
