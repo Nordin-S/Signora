@@ -473,6 +473,65 @@
         }
       }
     },
+    "/api/v1/devices/bulk-update": {
+      "post": {
+        "tags": [
+          "DeviceEndpoints"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkUpdateDevicesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpValidationProblemDetails"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkUpdateResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/devices/claim": {
       "post": {
         "tags": [
@@ -3277,6 +3336,85 @@
           },
           "media": {
             "type": "string"
+          }
+        }
+      },
+      "BulkDeviceChanges": {
+        "type": "object",
+        "properties": {
+          "location": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "rotation": {
+            "type": [
+              "null",
+              "integer"
+            ],
+            "format": "int32"
+          },
+          "defaultFit": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Fit"
+              }
+            ]
+          },
+          "any": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BulkUpdateDevicesRequest": {
+        "type": "object",
+        "properties": {
+          "deviceIds": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "changes": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BulkDeviceChanges"
+              }
+            ]
+          }
+        }
+      },
+      "BulkUpdateResult": {
+        "required": [
+          "updatedDeviceIds",
+          "preparingDeviceIds"
+        ],
+        "type": "object",
+        "properties": {
+          "updatedDeviceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "preparingDeviceIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
           }
         }
       },

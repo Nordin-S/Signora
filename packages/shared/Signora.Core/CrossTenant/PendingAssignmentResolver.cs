@@ -155,7 +155,12 @@ public sealed partial class PendingAssignmentResolver(
         return outcome;
     }
 
-    private async Task<PendingResolution> ResolveOnceAsync(SignoraDbContext db, Guid organizationId, Guid deviceId, CancellationToken ct)
+    /// <summary>
+    /// One attempt, in the caller's transaction: <see cref="ResolveAsync"/> runs it in its own, and a
+    /// display change (api-spec.md §4.2) runs it in the transaction that changed the device, which must be
+    /// <c>SERIALIZABLE</c> and have saved its own changes. The caller has not locked the pending row (this does).
+    /// </summary>
+    public async Task<PendingResolution> ResolveOnceAsync(SignoraDbContext db, Guid organizationId, Guid deviceId, CancellationToken ct)
     {
         // Device first, then its pending row: the deploy's order. The SQL repeats the tenant filter,
         // which EF applies only outside raw SQL.

@@ -240,6 +240,52 @@ internal sealed class UpdateDeviceRequest
 }
 
 /// <summary>
+/// <c>POST /api/v1/devices/bulk-update</c> (api-spec.md §4.2): the same change for up to 500 devices,
+/// all or none.
+/// </summary>
+internal sealed class BulkUpdateDevicesRequest
+{
+    public Guid[]? DeviceIds { get; set; }
+    public BulkDeviceChanges? Changes { get; set; }
+}
+
+/// <summary>The fields a bulk update can change: only the ones sent, and <c>null</c> clears a nullable one.</summary>
+internal sealed class BulkDeviceChanges
+{
+    private readonly HashSet<string> _sent = [];
+
+    public string? Location { get; set { field = value; _sent.Add(nameof(Location)); } }
+    public int? Rotation { get; set { field = value; _sent.Add(nameof(Rotation)); } }
+    public Fit? DefaultFit { get; set { field = value; _sent.Add(nameof(DefaultFit)); } }
+
+    public bool Any => _sent.Count > 0;
+
+    public UpdateDeviceRequest ToUpdate()
+    {
+        var update = new UpdateDeviceRequest();
+        if (_sent.Contains(nameof(Location)))
+        {
+            update.Location = Location;
+        }
+
+        if (_sent.Contains(nameof(Rotation)))
+        {
+            update.Rotation = Rotation;
+        }
+
+        if (_sent.Contains(nameof(DefaultFit)))
+        {
+            update.DefaultFit = DefaultFit;
+        }
+
+        return update;
+    }
+}
+
+/// <summary>The devices a bulk update changed, and those of them whose new assignment waits for renditions.</summary>
+internal sealed record BulkUpdateResult(IReadOnlyList<Guid> UpdatedDeviceIds, IReadOnlyList<Guid> PreparingDeviceIds);
+
+/// <summary>
 /// <c>POST /api/v1/devices/claim</c>. With <see cref="DeviceId"/>, claims into that pending or revoked
 /// device and leaves its settings as they are; without, creates a device from the other fields.
 /// </summary>

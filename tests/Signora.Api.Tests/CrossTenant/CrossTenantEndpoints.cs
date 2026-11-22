@@ -49,6 +49,13 @@ internal static class CrossTenantEndpoints
         }, _ => new { name = "Created by A" }),
         new("GET", "/api/v1/devices/{id:guid}", w => $"/api/v1/devices/{w.B.DeviceId}"),
         new("PATCH", "/api/v1/devices/{id:guid}", w => $"/api/v1/devices/{w.B.DeviceId}", Body: _ => new { name = "Taken" }),
+        // B's device among A's: unknown, so the whole request is refused and nothing changes.
+        new("POST", "/api/v1/devices/bulk-update", _ => "/api/v1/devices/bulk-update", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Problem>(ct);
+            Assert.Equal(["deviceIds"], body?.Errors.Keys);
+        }, w => new { deviceIds = new[] { w.A.DeviceId, w.B.DeviceId }, changes = new { location = "Taken" } }),
         // B's pending device with a valid open code: the device is not found, the code stays open.
         new("POST", "/api/v1/devices/claim", _ => "/api/v1/devices/claim", Body: w => new { code = w.PairingCode, deviceId = w.B.DeviceId }),
         new("POST", "/api/v1/devices/{id:guid}/revoke", w => $"/api/v1/devices/{w.B.DeviceId}/revoke"),
