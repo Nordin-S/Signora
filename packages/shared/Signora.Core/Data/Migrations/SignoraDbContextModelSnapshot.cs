@@ -178,6 +178,338 @@ namespace Signora.Core.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Signora.Core.Deployments.Campaign", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<Guid>("PlaylistId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("playlist_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("campaign_pkey");
+
+                    b.ToTable("campaign", null, t =>
+                        {
+                            t.HasCheckConstraint("campaign_name_check", "length(name) BETWEEN 1 AND 200");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.CampaignTarget", b =>
+                {
+                    b.Property<Guid>("CampaignId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("campaign_id");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<DateTimeOffset>("AddedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("added_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.HasKey("CampaignId", "DeviceId")
+                        .HasName("campaign_target_pkey");
+
+                    b.HasIndex("DeviceId")
+                        .IsUnique()
+                        .HasDatabaseName("campaign_target_device_key");
+
+                    b.ToTable("campaign_target", (string)null);
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.Deployment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<Guid>("CampaignId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("campaign_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<int>("ItemCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("item_count");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<Guid>("PlaylistId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("playlist_id");
+
+                    b.Property<string>("Snapshot")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("snapshot");
+
+                    b.PrimitiveCollection<Guid[]>("TargetDeviceIds")
+                        .IsRequired()
+                        .HasColumnType("uuid[]")
+                        .HasColumnName("target_device_ids");
+
+                    b.Property<long>("TotalBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("total_bytes");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("deployment_pkey");
+
+                    b.HasIndex("CampaignId", "Version")
+                        .IsUnique()
+                        .HasDatabaseName("deployment_campaign_id_version_key");
+
+                    b.HasIndex("OrganizationId", "CreatedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("deployment_org_created_idx");
+
+                    b.ToTable("deployment", (string)null);
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.DeploymentManifest", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("content_hash");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("DeploymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deployment_id");
+
+                    b.Property<string>("ManifestJson")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("manifest_json");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.HasKey("Id")
+                        .HasName("deployment_manifest_pkey");
+
+                    b.HasIndex("DeploymentId", "ContentHash")
+                        .IsUnique()
+                        .HasDatabaseName("deployment_manifest_deployment_id_content_hash_key");
+
+                    b.ToTable("deployment_manifest", null, t =>
+                        {
+                            t.HasCheckConstraint("deployment_manifest_content_hash_check", "content_hash ~ '^[0-9a-f]{64}$'");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.DeviceDeployment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<DateTimeOffset?>("ActivatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("activated_at");
+
+                    b.Property<DateTimeOffset>("AssignedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("assigned_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("AssignedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("assigned_by");
+
+                    b.Property<long?>("BytesDone")
+                        .HasColumnType("bigint")
+                        .HasColumnName("bytes_done");
+
+                    b.Property<long?>("BytesTotal")
+                        .HasColumnType("bigint")
+                        .HasColumnName("bytes_total");
+
+                    b.Property<Guid>("DeploymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deployment_id");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<string>("ErrorCode")
+                        .HasColumnType("text")
+                        .HasColumnName("error_code");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasColumnType("text")
+                        .HasColumnName("error_message");
+
+                    b.Property<int?>("FilesDone")
+                        .HasColumnType("integer")
+                        .HasColumnName("files_done");
+
+                    b.Property<int?>("FilesTotal")
+                        .HasColumnType("integer")
+                        .HasColumnName("files_total");
+
+                    b.Property<Guid>("ManifestId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("manifest_id");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasColumnName("status")
+                        .HasDefaultValueSql("'pending'");
+
+                    b.Property<DateTimeOffset>("StatusAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("status_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<DateTimeOffset?>("SupersededAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("superseded_at");
+
+                    b.HasKey("Id")
+                        .HasName("device_deployment_pkey");
+
+                    b.HasIndex("DeploymentId")
+                        .HasDatabaseName("device_deployment_deployment_idx");
+
+                    b.HasIndex("DeviceId")
+                        .IsUnique()
+                        .HasDatabaseName("device_deployment_open_key")
+                        .HasFilter("superseded_at IS NULL");
+
+                    b.ToTable("device_deployment", null, t =>
+                        {
+                            t.HasCheckConstraint("device_deployment_status_check", "status IN ('pending','downloading','staged','active','failed')");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.DevicePendingAssignment", b =>
+                {
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<DateTimeOffset>("AssignedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("assigned_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("AssignedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("assigned_by");
+
+                    b.Property<Guid>("DeploymentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deployment_id");
+
+                    b.Property<string>("ErrorCode")
+                        .HasColumnType("text")
+                        .HasColumnName("error_code");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasColumnName("status")
+                        .HasDefaultValueSql("'preparing'");
+
+                    b.HasKey("DeviceId")
+                        .HasName("device_pending_assignment_pkey");
+
+                    b.HasIndex("DeploymentId")
+                        .HasDatabaseName("device_pending_assignment_deployment_idx");
+
+                    b.ToTable("device_pending_assignment", null, t =>
+                        {
+                            t.HasCheckConstraint("device_pending_assignment_status_check", "status IN ('preparing','failed')");
+                        });
+                });
+
             modelBuilder.Entity("Signora.Core.Devices.Device", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1216,6 +1548,97 @@ namespace Signora.Core.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Signora.Core.Playlists.Playlist", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("name");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("playlist_pkey");
+
+                    b.HasIndex("OrganizationId", "Name")
+                        .HasDatabaseName("playlist_org_name_idx");
+
+                    b.ToTable("playlist", null, t =>
+                        {
+                            t.HasCheckConstraint("playlist_name_check", "length(name) BETWEEN 1 AND 200");
+                        });
+                });
+
+            modelBuilder.Entity("Signora.Core.Playlists.PlaylistItem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<Guid>("AdvertisementId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("advertisement_id");
+
+                    b.Property<int?>("DurationSecondsOverride")
+                        .HasColumnType("integer")
+                        .HasColumnName("duration_seconds_override");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<Guid>("PlaylistId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("playlist_id");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer")
+                        .HasColumnName("position");
+
+                    b.HasKey("Id")
+                        .HasName("playlist_item_pkey");
+
+                    b.HasIndex("AdvertisementId")
+                        .HasDatabaseName("playlist_item_ad_idx");
+
+                    b.ToTable("playlist_item", null, t =>
+                        {
+                            t.HasCheckConstraint("playlist_item_duration_seconds_override_check", "duration_seconds_override BETWEEN 1 AND 3600");
+
+                            t.HasCheckConstraint("playlist_item_position_check", "position >= 0");
+                        });
+                });
+
             modelBuilder.Entity("Signora.Core.Advertisements.Advertisement", b =>
                 {
                     b.HasOne("Signora.Core.Organizations.AppUser", null)
@@ -1246,6 +1669,160 @@ namespace Signora.Core.Data.Migrations
                         .HasForeignKey("OrganizationId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("audit_log_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.Campaign", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("campaign_created_by_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("campaign_organization_id_fkey");
+
+                    b.HasOne("Signora.Core.Playlists.Playlist", null)
+                        .WithMany()
+                        .HasForeignKey("PlaylistId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("campaign_playlist_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.CampaignTarget", b =>
+                {
+                    b.HasOne("Signora.Core.Deployments.Campaign", null)
+                        .WithMany()
+                        .HasForeignKey("CampaignId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("campaign_target_campaign_id_fkey");
+
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("campaign_target_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("campaign_target_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.Deployment", b =>
+                {
+                    b.HasOne("Signora.Core.Deployments.Campaign", null)
+                        .WithMany()
+                        .HasForeignKey("CampaignId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("deployment_campaign_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("deployment_created_by_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("deployment_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.DeploymentManifest", b =>
+                {
+                    b.HasOne("Signora.Core.Deployments.Deployment", null)
+                        .WithMany()
+                        .HasForeignKey("DeploymentId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("deployment_manifest_deployment_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("deployment_manifest_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.DeviceDeployment", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_deployment_assigned_by_fkey");
+
+                    b.HasOne("Signora.Core.Deployments.Deployment", null)
+                        .WithMany()
+                        .HasForeignKey("DeploymentId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_deployment_deployment_id_fkey");
+
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("device_deployment_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Deployments.DeploymentManifest", null)
+                        .WithMany()
+                        .HasForeignKey("ManifestId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_deployment_manifest_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_deployment_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Deployments.DevicePendingAssignment", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("AssignedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_pending_assignment_assigned_by_fkey");
+
+                    b.HasOne("Signora.Core.Deployments.Deployment", null)
+                        .WithMany()
+                        .HasForeignKey("DeploymentId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_pending_assignment_deployment_id_fkey");
+
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithOne()
+                        .HasForeignKey("Signora.Core.Deployments.DevicePendingAssignment", "DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("device_pending_assignment_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_pending_assignment_organization_id_fkey");
                 });
 
             modelBuilder.Entity("Signora.Core.Devices.Device", b =>
@@ -1451,6 +2028,46 @@ namespace Signora.Core.Data.Migrations
                         .HasForeignKey("FallbackAssetId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .HasConstraintName("organization_fallback_asset_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Playlists.Playlist", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("playlist_created_by_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("playlist_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Playlists.PlaylistItem", b =>
+                {
+                    b.HasOne("Signora.Core.Advertisements.Advertisement", null)
+                        .WithMany()
+                        .HasForeignKey("AdvertisementId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("playlist_item_advertisement_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("playlist_item_organization_id_fkey");
+
+                    b.HasOne("Signora.Core.Playlists.Playlist", null)
+                        .WithMany()
+                        .HasForeignKey("PlaylistId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("playlist_item_playlist_id_fkey");
                 });
 #pragma warning restore 612, 618
         }

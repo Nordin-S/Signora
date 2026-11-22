@@ -3,9 +3,11 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Signora.Core.Advertisements;
 using Signora.Core.Audit;
+using Signora.Core.Deployments;
 using Signora.Core.Devices;
 using Signora.Core.Media;
 using Signora.Core.Organizations;
+using Signora.Core.Playlists;
 using Signora.Core.Tenancy;
 
 namespace Signora.Core.Data;
@@ -49,6 +51,14 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<MediaRendition> MediaRenditions => Set<MediaRendition>();
     public DbSet<RotatedRendition> RotatedRenditions => Set<RotatedRendition>();
     public DbSet<Advertisement> Advertisements => Set<Advertisement>();
+    public DbSet<Playlist> Playlists => Set<Playlist>();
+    public DbSet<PlaylistItem> PlaylistItems => Set<PlaylistItem>();
+    public DbSet<Campaign> Campaigns => Set<Campaign>();
+    public DbSet<CampaignTarget> CampaignTargets => Set<CampaignTarget>();
+    public DbSet<Deployment> Deployments => Set<Deployment>();
+    public DbSet<DeploymentManifest> DeploymentManifests => Set<DeploymentManifest>();
+    public DbSet<DeviceDeployment> DeviceDeployments => Set<DeviceDeployment>();
+    public DbSet<DevicePendingAssignment> DevicePendingAssignments => Set<DevicePendingAssignment>();
 
     /// <summary>
     /// No automatic index per foreign key: every index is declared, named and justified by a query
