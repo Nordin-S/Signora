@@ -13,6 +13,8 @@ import { DeviceListPage } from '@/pages/devices/DeviceListPage'
 import { MediaDetailPage } from '@/pages/media/MediaDetailPage'
 import { MediaListPage } from '@/pages/media/MediaListPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
+import { NewPlaylistPage, PlaylistPage } from '@/pages/playlists/PlaylistEditorPage'
+import { PlaylistListPage } from '@/pages/playlists/PlaylistListPage'
 import { SettingsPage } from '@/pages/settings/SettingsPage'
 import { SectionPage } from '@/pages/SectionPage'
 
@@ -21,6 +23,7 @@ const sectionsWithPages = new Set([
   '/devices',
   '/media',
   '/advertisements',
+  '/playlists',
   '/settings',
 ])
 
@@ -50,6 +53,9 @@ export const routes: RouteObject[] = [
           { path: 'advertisements', element: <AdvertisementListPage /> },
           { path: 'advertisements/new', element: <NewAdvertisementPage /> },
           { path: 'advertisements/:id', element: <AdvertisementPage /> },
+          { path: 'playlists', element: <PlaylistListPage /> },
+          { path: 'playlists/new', element: <NewPlaylistPage /> },
+          { path: 'playlists/:id', element: <PlaylistPage /> },
           { path: 'settings', element: <SettingsPage /> },
           { path: 'media', element: <MediaListPage /> },
           { path: 'media/:id', element: <MediaDetailPage /> },
