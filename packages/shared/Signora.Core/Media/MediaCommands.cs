@@ -21,8 +21,8 @@ internal static class MediaCommands
     /// <summary>Before every <c>-i</c>: the MP4/MOV demuxer (<c>mov</c>) is the only allowed container.</summary>
     public static readonly string[] InputWhitelist = ["-protocol_whitelist", "file", "-format_whitelist", "mov"];
 
-    /// <summary>4× the source duration plus 10 minutes.</summary>
-    public static TimeSpan TranscodeTimeout(TimeSpan duration) => (4 * duration) + TimeSpan.FromMinutes(10);
+    /// <summary>8× the source duration plus 10 minutes.</summary>
+    public static TimeSpan TranscodeTimeout(TimeSpan duration) => (8 * duration) + TimeSpan.FromMinutes(10);
 
     public static List<string> Ffprobe(string input) =>
         ["-v", "error", .. InputWhitelist, "-show_streams", "-show_format", "-of", "json", "-i", input];

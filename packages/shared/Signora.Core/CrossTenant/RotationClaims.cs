@@ -23,7 +23,7 @@ public static class RotationClaims
     /// <summary>
     /// <c>processing</c> rows whose claim is older than their timeout plus <see cref="ExpiryMargin"/>
     /// (a dead worker) go back to <c>queued</c>, or fail as <c>worker_crashed</c> after their third
-    /// claim. The timeout is the render's (<see cref="MediaCommands"/>): 4× the base rendition's
+    /// claim. The timeout is the render's (<see cref="MediaCommands"/>): 8× the base rendition's
     /// duration plus 10 minutes for video, 2 minutes for an image (or a base rendition that is gone,
     /// which fails at once).
     /// </summary>
@@ -39,7 +39,7 @@ public static class RotationClaims
               claimed_at = NULL
             WHERE r.status = 'processing'
               AND r.claimed_at < {cutoff} - COALESCE(
-                (SELECT 4 * max(m.duration_ms) * interval '1 millisecond' + interval '10 minutes'
+                (SELECT 8 * max(m.duration_ms) * interval '1 millisecond' + interval '10 minutes'
                  FROM media_rendition m
                  WHERE m.organization_id = r.organization_id AND m.checksum_sha256 = r.base_checksum
                    AND m.duration_ms IS NOT NULL),
