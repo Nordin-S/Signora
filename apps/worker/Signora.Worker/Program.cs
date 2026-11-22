@@ -1,5 +1,6 @@
 using Hangfire;
 using Hangfire.PostgreSql;
+using Signora.Core.CrossTenant;
 using Signora.Core.Data;
 using Signora.Core.Media;
 using Signora.Core.Storage;
@@ -33,6 +34,7 @@ builder.Services.AddHangfireServer(options =>
     options.WorkerCount = 1;
 });
 builder.Services.AddSignoraDatabase(builder.Configuration);
+builder.Services.AddScoped<PendingAssignmentResolver>();
 builder.Services.AddSignoraStorage(builder.Configuration, builder.Environment.ContentRootPath);
 builder.Services.AddSingleton(MediaProcessingSettings.From(builder.Configuration));
 builder.Services.AddHostedService<RecurringJobRegistration>();

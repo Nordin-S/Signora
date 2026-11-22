@@ -4,6 +4,7 @@ using Signora.Core.CrossTenant;
 using Signora.Core.Data;
 using Signora.Core.Media;
 using Signora.Core.Organizations;
+using Signora.Core.Tests.CrossTenant;
 using Signora.Testing;
 
 namespace Signora.Core.Tests.Media;
@@ -318,6 +319,32 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
         Assert.NotNull(claimed.ClaimedAt);
     }
 
+    [Fact]
+    public async Task The_tick_and_a_claiming_run_resolve_pending_assignments()
+    {
+        var organizationId = await OrganizationAsync();
+        var rendition = await ImageRenditionAsync(organizationId, 320, 180);
+        var device = await PendingAssignmentResolverTests.DeviceAsync(_database, organizationId, 90);
+        var (deployment, _) = await PendingAssignmentResolverTests.DeploymentAsync(_database, organizationId, checksums: [rendition.ChecksumSha256]);
+        await PendingAssignmentResolverTests.PendingAsync(_database, organizationId, device, deployment);
+
+        // Nothing is ready yet: the tick leaves the row, and queues the missing rendition.
+        await TickAsync();
+        await using (var db = Context(organizationId))
+        {
+            Assert.Single(await db.DevicePendingAssignments.ToListAsync(Ct));
+            Assert.Equal(RotationStatus.Queued, (await db.RotatedRenditions.SingleAsync(Ct)).Status);
+        }
+
+        // The run renders it and resolves the row.
+        await RunAsync();
+        await using (var db = Context(organizationId))
+        {
+            Assert.Empty(await db.DevicePendingAssignments.ToListAsync(Ct));
+            Assert.Equal(deployment.Id, (await db.DeviceDeployments.SingleAsync(Ct)).DeploymentId);
+        }
+    }
+
     /// <summary>One run, as Hangfire would run job <paramref name="jobId"/> (fetched: processing).</summary>
     private async Task RunAsync(string? jobId = null, CancellationToken? ct = null)
     {
@@ -328,7 +355,7 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
         }
 
         await using var db = Context();
-        var job = new ProcessRotations(db, db.Tenant, garage.Storage, new MediaProcessingSettings { ScratchPath = Scratch }, _jobs.Client, TimeProvider.System, NullLogger<ProcessRotations>.Instance)
+        var job = new ProcessRotations(db, db.Tenant, garage.Storage, new MediaProcessingSettings { ScratchPath = Scratch }, _jobs.Client, Resolver(), TimeProvider.System, NullLogger<ProcessRotations>.Instance)
         {
             RetryDelays = [TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero],
         };
@@ -347,7 +374,14 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
     private async Task TickAsync()
     {
         await using var db = Context();
-        await new ScheduleRotations(db, _jobs.Client, TimeProvider.System, NullLogger<ScheduleRotations>.Instance).RunAsync(Ct);
+        await new ScheduleRotations(db, _jobs.Client, Resolver(), TimeProvider.System, NullLogger<ScheduleRotations>.Instance).RunAsync(Ct);
+    }
+
+    private PendingAssignmentResolver Resolver()
+    {
+        var options = new DbContextOptionsBuilder<SignoraDbContext>();
+        DatabaseSetup.Configure(options, _database, new TimestampInterceptor(TimeProvider.System));
+        return new PendingAssignmentResolver(options.Options, TimeProvider.System, NullLogger<PendingAssignmentResolver>.Instance);
     }
 
     private SignoraDbContext Context(Guid? organizationId = null) => PostgresFixture.CreateContext(_database, organizationId);
