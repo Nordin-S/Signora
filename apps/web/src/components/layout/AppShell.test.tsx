@@ -1,6 +1,6 @@
 import { fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { navItems } from '@/app/navigation'
 import { owner, renderApp, stubMe } from '@/test/render'
@@ -38,6 +38,13 @@ describe('AppShell', () => {
   })
 
   it('navigates from the More sheet and closes it', async () => {
+    // Playlists is a real page now: it lists from the API.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: Request) =>
+        Response.json(new URL(request.url).pathname === '/api/v1/me' ? owner : { items: [], nextCursor: null }),
+      ),
+    )
     const router = await renderAt('/')
     await userEvent.click(within(navs().bottomBar).getByRole('button', { name: 'More' }))
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('link', { name: 'Playlists' }))

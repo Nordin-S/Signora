@@ -1,4 +1,4 @@
-import { useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 
 import { cn } from '@/lib/utils'
 import { fitLabels } from '@/pages/devices/format'
@@ -39,6 +39,8 @@ export function ScreenPreview({
   fitInherited,
   backgroundInherited,
   defaultsNote = null,
+  playback,
+  mediaKey,
 }: {
   media: PreviewMedia | null
   fit: Fit
@@ -47,6 +49,13 @@ export function ScreenPreview({
   backgroundInherited: boolean
   /** Why an inherited fit or background may not be the organization's (still loading, or failed). */
   defaultsNote?: string | null
+  /**
+   * Opt in (the playlist preview): a video is played and paused by `playing`, once through and
+   * without its own controls, instead of looping with controls as in the advertisement editor.
+   */
+  playback?: { playing: boolean }
+  /** Restarts the media when it changes, though the media is the same (default: the media's ID). */
+  mediaKey?: string
 }) {
   const [orientation, setOrientation] = useState<Orientation>('landscape')
 
@@ -91,7 +100,7 @@ export function ScreenPreview({
           style={{ backgroundColor: background }}
         >
           {media ? (
-            <PreviewContent key={media.id} media={media} fit={fit} orientation={orientation} />
+            <PreviewContent key={mediaKey ?? media.id} media={media} fit={fit} orientation={orientation} playback={playback} />
           ) : (
             <p className="absolute inset-0 grid place-items-center p-4 text-center text-sm text-neutral-300">
               Choose media to preview it.
@@ -116,8 +125,25 @@ export function ScreenPreview({
   )
 }
 
-function PreviewContent({ media, fit, orientation }: { media: PreviewMedia; fit: Fit; orientation: Orientation }) {
+function PreviewContent({
+  media,
+  fit,
+  orientation,
+  playback,
+}: {
+  media: PreviewMedia
+  fit: Fit
+  orientation: Orientation
+  playback?: { playing: boolean }
+}) {
   const [failed, setFailed] = useState(false)
+  const video = useRef<HTMLVideoElement>(null)
+  const playing = playback?.playing
+  useEffect(() => {
+    if (playing === undefined || !video.current) return
+    if (playing) void video.current.play?.()?.catch(() => {})
+    else video.current.pause()
+  }, [playing])
   const style = contentStyle(media, fit, orientation)
   const className = cn(
     'absolute',
@@ -140,11 +166,12 @@ function PreviewContent({ media, fit, orientation }: { media: PreviewMedia; fit:
       aria-label="Video preview"
       className={className}
       style={style}
+      ref={video}
       muted
-      loop
-      autoPlay
       playsInline
-      controls
+      loop={!playback}
+      autoPlay={!playback}
+      controls={!playback}
       onError={() => setFailed(true)}
     />
   ) : (
