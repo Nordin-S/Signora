@@ -68,8 +68,8 @@ function EditCampaign({ id }: { id: string }) {
   }
   return (
     <CampaignForm
-      // The form is filled once, from the version it was keyed by.
-      key={`${id}:${generation}:${query.data.etag}`}
+      // Filled once, with the ETag it came with; a newer version shows as 412 on save, never as a reset form.
+      key={`${id}:${generation}`}
       stored={query.data}
       onReload={async () => {
         await query.refetch()
@@ -240,7 +240,7 @@ function PlaylistSelect({
         aria-describedby={invalid ? 'campaign-playlist-error' : undefined}
         onChange={(e) => onChange(e.target.value)}
       >
-        <option value="">{list.isError ? 'Playlists could not be loaded' : options.length === 0 && !list.data ? 'Loading playlists…' : 'Choose a playlist'}</option>
+        <option value="">{list.isError && !list.data ? 'Playlists could not be loaded' : options.length === 0 && !list.data ? 'Loading playlists…' : 'Choose a playlist'}</option>
         {options.map((p) => (
           <option key={p.id} value={p.id}>
             {p.name}
@@ -257,6 +257,11 @@ function PlaylistSelect({
         >
           {list.isFetchingNextPage ? 'Loading…' : 'Load more playlists'}
         </Button>
+      )}
+      {list.isError && list.data && (
+        <p role="alert" className="text-sm text-destructive">
+          More playlists could not be loaded.
+        </p>
       )}
       {list.isError && !list.data && (
         <Button type="button" variant="outline" className="min-h-11 w-full px-4 sm:w-fit" onClick={() => void list.refetch()}>

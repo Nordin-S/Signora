@@ -150,7 +150,7 @@ export function useDeployPreview(id: string, etag: string | null, enabled: boole
   })
 }
 
-/** `POST /api/v1/campaigns/{id}/deploy` (Admin+): "deploy what I saw", with the same `If-Match` as the preview. */
+/** `POST /api/v1/campaigns/{id}/deploy` (Admin+): with the same `If-Match` as the preview (it guards the campaign row, not the playlist's content). */
 export function useDeploy(id: string) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -166,7 +166,9 @@ export function useDeploy(id: string) {
     // A deploy moves devices between campaigns and sets what they should play.
     onSuccess: () =>
       Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['campaigns'] }),
+        queryClient.invalidateQueries({ queryKey: listKey }),
+        // Not refetched here: that would change the open preview's key before the page navigates away.
+        queryClient.invalidateQueries({ queryKey: ['campaigns', 'detail'], refetchType: 'none' }),
         queryClient.invalidateQueries({ queryKey: ['devices'] }),
       ]),
   })

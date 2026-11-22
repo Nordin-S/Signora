@@ -101,7 +101,7 @@ export function CampaignDetailPage() {
         </p>
       )}
       {query.isError && <StaleWarning onRetry={() => void query.refetch()} />}
-      {!canWrite && <p className="mt-2 text-sm text-muted-foreground">Only administrators and owners can change or deploy campaigns.</p>}
+      {me && !canWrite && <p className="mt-2 text-sm text-muted-foreground">Only administrators and owners can change or deploy campaigns.</p>}
 
       <Targets campaign={campaign} />
       <History campaign={campaign} />

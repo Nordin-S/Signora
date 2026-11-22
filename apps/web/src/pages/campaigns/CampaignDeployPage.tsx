@@ -24,8 +24,10 @@ import { blockerFix, blockerLabel, screensLabel, skippedLabels } from './format'
 
 /**
  * `/campaigns/:id/deploy` (Admin+): the preview of what a deploy changes, then the confirmation
- * (product-spec §9). Preview and deploy carry the campaign's ETag ("deploy what I saw"): a
- * campaign edited meanwhile is a `412`, and the page reloads it and previews again.
+ * (product-spec §9). Preview and deploy carry the campaign's ETag: a campaign (name,
+ * playlist or screens) edited meanwhile is a `412`, and the page reloads it and previews again.
+ * The ETag does not cover edits inside the playlist, so the deploy uses the playlist as it is
+ * when confirmed, which can differ from the preview.
  */
 export function CampaignDeployPage() {
   const { id = '' } = useParams()
@@ -67,9 +69,9 @@ function DeployFlow({ id }: { id: string }) {
 
   async function reload() {
     deploy.reset()
-    await campaign.refetch()
-    // The new ETag is a new preview key; the same ETag (nothing changed) previews again.
-    await preview.refetch()
+    const result = await campaign.refetch()
+    // A new ETag is a new preview key and fetches on its own; the same one previews again.
+    if (result.data?.etag === etag) await preview.refetch()
   }
 
   function confirm() {

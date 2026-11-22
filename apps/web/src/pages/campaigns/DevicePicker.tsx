@@ -57,14 +57,16 @@ export function DevicePicker({
           onChange={(e) => setTyped(e.target.value)}
         />
       </search>
-      <p role="status" className="text-sm font-medium">
-        {screensLabel(selected.length)} selected
+      <div className="flex flex-wrap items-center gap-2">
+        <p role="status" className="text-sm font-medium">
+          {screensLabel(selected.length)} selected
+        </p>
         {selected.length > 0 && !disabled && (
-          <Button type="button" variant="link" className="ml-2 min-h-11 px-2" onClick={() => onChange([])}>
+          <Button type="button" variant="link" className="min-h-11 px-2" onClick={() => onChange([])}>
             Clear selection
           </Button>
         )}
-      </p>
+      </div>
       {!devices.data && !devices.isError ? (
         <p role="status" className="text-muted-foreground">
           Loading screens…
