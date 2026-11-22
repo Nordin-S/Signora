@@ -133,10 +133,10 @@ public sealed partial class ProcessMediaAsset(
             rendered = await RenderImageAsync(original, scratch, ct);
         }
 
-        var originalChecksum = await Sha256Async(original, ct);
+        var originalChecksum = await MediaJob.Sha256Async(original, ct);
 
         // 5. Hash the outputs, upload, record.
-        var checksum = await Sha256Async(rendered.Path, ct);
+        var checksum = await MediaJob.Sha256Async(rendered.Path, ct);
         var size = new FileInfo(rendered.Path).Length;
         var renditionKey = $"renditions/{asset.OrganizationId}/{checksum}.{rendered.Extension}";
         var thumbnailKey = $"thumbnails/{asset.OrganizationId}/{asset.Id}.webp";
@@ -154,7 +154,7 @@ public sealed partial class ProcessMediaAsset(
         LogReady(logger, asset.Id, rendered.Profile);
         if (queuedRotations > 0)
         {
-            ProcessRotations.Enqueue(jobs, logger);
+            RotationScheduling.EnqueueOnce(jobs, self: null, logger);
         }
     }
 
@@ -438,8 +438,6 @@ public sealed partial class ProcessMediaAsset(
 
     private Task<T> RetryAsync<T>(Func<Task<T>> operation, CancellationToken ct) =>
         MediaJob.RetryAsync(operation, RetryDelays, time, logger, ct);
-
-    private static Task<string> Sha256Async(string path, CancellationToken ct) => MediaJob.Sha256Async(path, ct);
 
     private static int Milliseconds(TimeSpan duration) => (int)Math.Round(duration.TotalMilliseconds);
 

@@ -18,7 +18,10 @@ namespace Signora.Core.Tests.Media;
 public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixture garage) : IClassFixture<GarageFixture>, IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("signora-media-test-").FullName;
-    private readonly RecordingJobClient _jobs = new();
+    private TestJobs? _jobs;
+
+    /// <summary>Hangfire storage of this test's own, created on first use.</summary>
+    private TestJobs Jobs => _jobs ??= TestJobs.Create(postgres);
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -401,7 +404,7 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         // Not 0, not the revoked device's 180, not another organization's.
         Assert.Equal([(short)90, (short)270], rows.Select(r => r.Rotation));
         Assert.All(rows, r => Assert.Equal(RotationStatus.Queued, r.Status));
-        Assert.Equal(nameof(ProcessRotations), Assert.Single(_jobs.Jobs).Type.Name);
+        Assert.Single(Jobs.Rotations());
     }
 
     [Fact]
@@ -413,7 +416,7 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         var (asset, rendition) = await ProcessReadyAsync(MediaKind.Image, "image/jpeg", source);
 
         Assert.Empty(await RotationsAsync(asset.OrganizationId, rendition.ChecksumSha256));
-        Assert.Empty(_jobs.Jobs);
+        Assert.Empty(Jobs.Rotations());
     }
 
     [Fact]
@@ -453,7 +456,8 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         Assert.Null(rows[0].FailureCode);
         Assert.Equal(RotationStatus.Ready, rows[1].Status);
         Assert.Equal(rotated, rows[1].ChecksumSha256);
-        Assert.Equal(2, _jobs.Jobs.Count);
+        // The first run's ProcessRotations still waits, so the second enqueues none (infrastructure.md §4.2).
+        Assert.Single(Jobs.Rotations());
     }
 
     /// <summary>Uploads <paramref name="source"/> as a new asset, runs the job and expects it ready with one rendition.</summary>
@@ -484,7 +488,7 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
     {
         await Task.Yield();
         await using var db = postgres.CreateContext();
-        var job = new ProcessMediaAsset(db, db.Tenant, storage ?? garage.Storage, settings, _jobs, TimeProvider.System, NullLogger<ProcessMediaAsset>.Instance)
+        var job = new ProcessMediaAsset(db, db.Tenant, storage ?? garage.Storage, settings, Jobs.Client, TimeProvider.System, NullLogger<ProcessMediaAsset>.Instance)
         {
             RetryDelays = [TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero],
         };

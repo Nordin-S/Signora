@@ -2,6 +2,7 @@
   <Import Project="../Shared/Postgres.props" />
   <Import Project="../Shared/Garage.props" />
   <ItemGroup>
+    <PackageReference Include="Hangfire.PostgreSql" />
     <PackageReference Include="Microsoft.Extensions.Configuration" />
   </ItemGroup>
   <ItemGroup>

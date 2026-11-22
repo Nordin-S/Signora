@@ -108,10 +108,10 @@ internal static class MediaFixtures
     /// A black H.264 video with a tone and a red square in its top-left corner, as a rotation-0
     /// rendition: yuv420p in MP4, AAC audio.
     /// </summary>
-    public static Task MarkedVideoAsync(string path, int width, int height) =>
+    public static Task MarkedVideoAsync(string path, int width, int height, int seconds = 1) =>
         FfmpegAsync(
-            "-f", "lavfi", "-i", $"color=c=black:s={width}x{height}:r=25:d=1",
-            "-f", "lavfi", "-i", "sine=d=1",
+            "-f", "lavfi", "-i", $"color=c=black:s={width}x{height}:r=25:d={seconds}",
+            "-f", "lavfi", "-i", $"sine=d={seconds}",
             "-vf", $"drawbox=x=0:y=0:w={Mark}:h={Mark}:color=red:t=fill,format=yuv420p",
             "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
             path);

@@ -1,4 +1,3 @@
-using Hangfire.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Signora.Core.CrossTenant;
@@ -17,14 +16,18 @@ namespace Signora.Core.Tests.Media;
 public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixture garage) : IClassFixture<GarageFixture>, IAsyncLifetime
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("signora-rotation-test-").FullName;
-    private readonly RecordingJobClient _jobs = new();
     private string _database = null!;
+    private TestJobs _jobs = null!;
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private string Scratch => Path.Combine(_dir, "scratch");
 
-    public async ValueTask InitializeAsync() => _database = await postgres.CreateDatabaseAsync();
+    public async ValueTask InitializeAsync()
+    {
+        _database = await postgres.CreateDatabaseAsync();
+        _jobs = TestJobs.Create(postgres, _database);
+    }
 
     public ValueTask DisposeAsync()
     {
@@ -104,32 +107,94 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
     }
 
     [Fact]
-    public async Task One_row_per_run_oldest_first_and_the_next_run_is_enqueued_while_rows_are_queued()
+    public async Task One_row_per_run_oldest_first_and_the_run_enqueues_one_successor_while_rows_are_queued()
     {
         var organizationId = await OrganizationAsync();
         var rendition = await ImageRenditionAsync(organizationId, 320, 180);
         var first = await QueueAsync(organizationId, rendition.ChecksumSha256, 90);
         var second = await QueueAsync(organizationId, rendition.ChecksumSha256, 270);
+        await TickAsync();
+        var run = Assert.Single(_jobs.Rotations());
 
-        await RunAsync();
+        await RunAsync(run);
 
         Assert.Equal(RotationStatus.Ready, (await LoadAsync(first)).Status);
         Assert.Equal(RotationStatus.Queued, (await LoadAsync(second)).Status);
-        Assert.Equal(nameof(ProcessRotations), Assert.Single(_jobs.Jobs).Type.Name);
+        // The run's own processing state does not hold its successor back.
+        var successor = Assert.Single(_jobs.Rotations());
+        Assert.NotEqual(run, successor);
+        _jobs.Finish(run);
 
-        await RunAsync();
+        await RunAsync(successor);
 
         Assert.Equal(RotationStatus.Ready, (await LoadAsync(second)).Status);
-        // Nothing is left, so the chain ends; the minutely run carries on.
-        Assert.Single(_jobs.Jobs);
+        // Nothing is left, so the chain ends; the minutely tick carries on.
+        Assert.Empty(_jobs.Rotations());
+    }
+
+    [Fact]
+    public async Task At_most_one_run_is_waiting_or_running()
+    {
+        var organizationId = await OrganizationAsync();
+        await QueueAsync(organizationId, Seed.Checksum(), 90);
+        var logger = NullLogger.Instance;
+
+        // Ticks and uploads that queued rows all ask; only the first enqueues.
+        Assert.True(RotationScheduling.EnqueueOnce(_jobs.Client, null, logger));
+        await TickAsync();
+        Assert.False(RotationScheduling.EnqueueOnce(_jobs.Client, null, logger));
+        var run = Assert.Single(_jobs.Rotations());
+
+        // Still none while it runs, except the run's own successor.
+        _jobs.Start(run);
+        await TickAsync();
+        Assert.Empty(_jobs.Rotations());
+        Assert.True(RotationScheduling.EnqueueOnce(_jobs.Client, run, logger));
+        var successor = Assert.Single(_jobs.Rotations());
+        Assert.False(RotationScheduling.EnqueueOnce(_jobs.Client, run, logger));
+
+        // Once nothing waits or runs, the tick enqueues again.
+        _jobs.Start(successor);
+        _jobs.Finish(successor);
+        _jobs.Finish(run);
+        await TickAsync();
+        Assert.Single(_jobs.Rotations());
     }
 
     [Fact]
     public async Task A_run_with_nothing_queued_does_nothing()
     {
+        await TickAsync();
+        Assert.Empty(_jobs.Rotations());
+
         await RunAsync();
 
-        Assert.Empty(_jobs.Jobs);
+        Assert.Empty(_jobs.Rotations());
+    }
+
+    [Fact]
+    public async Task Worker_shutdown_during_a_render_gives_the_row_back_unspent()
+    {
+        var organizationId = await OrganizationAsync();
+        // Long enough to be mid-render when the token is cancelled.
+        var (rendition, _) = await VideoRenditionAsync(organizationId, 1920, 1080, seconds: 5);
+        var row = await QueueAsync(organizationId, rendition.ChecksumSha256, 90);
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+
+        var run = RunAsync(ct: stopping.Token);
+        while (!Directory.Exists(Scratch) || !Directory.EnumerateFileSystemEntries(Scratch).Any())
+        {
+            Assert.False(run.IsCompleted);
+            await Task.Delay(10, Ct);
+        }
+
+        await stopping.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+
+        var after = await LoadAsync(row);
+        Assert.Equal(RotationStatus.Queued, after.Status);
+        Assert.Null(after.ClaimedAt);
+        Assert.Equal(0, after.Attempts);
     }
 
     [Fact]
@@ -160,15 +225,35 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
     }
 
     [Fact]
+    public async Task Base_image_that_is_not_what_its_row_says_fails_as_unsupported_format()
+    {
+        // A WebP passes the upload allowlist's signature check, but no image_1080p rendition is one.
+        var organizationId = await OrganizationAsync();
+        var jpeg = Path.Combine(_dir, "mark.jpg");
+        await MediaFixtures.MarkedImageAsync(jpeg, 320, 180);
+        var webp = Path.Combine(_dir, "mark.webp");
+        var convert = await ExternalTool.RunAsync("vips", ["copy", jpeg, webp], TimeSpan.FromMinutes(1), Ct);
+        Assert.True(convert.ExitCode == 0, convert.Stderr);
+        var rendition = await RenditionAsync(organizationId, MediaKind.Image, RenditionProfile.Image_1080p, "image/jpeg", "jpg", webp, 320, 180, null);
+        var row = await QueueAsync(organizationId, rendition.ChecksumSha256, 90);
+
+        await RunAsync();
+
+        await AssertFailedAsync(row, "unsupported_format");
+    }
+
+    [Fact]
     public async Task Expired_claim_is_queued_again_and_a_live_one_is_left_alone()
     {
         var organizationId = await OrganizationAsync();
         var rendition = await ImageRenditionAsync(organizationId, 320, 180);
-        // Image: a 2-minute timeout plus 5 minutes.
-        var expired = await QueueAsync(organizationId, rendition.ChecksumSha256, 90, RotationStatus.Processing, TimeSpan.FromMinutes(8), attempts: 1);
-        var live = await QueueAsync(organizationId, rendition.ChecksumSha256, 180, RotationStatus.Processing, TimeSpan.FromMinutes(6), attempts: 1);
+        // Image: a 2-minute timeout plus the margin (5 minutes and two rounds of storage retries).
+        var threshold = TimeSpan.FromMinutes(2) + RotationClaims.ExpiryMargin;
+        var expired = await QueueAsync(organizationId, rendition.ChecksumSha256, 90, RotationStatus.Processing, threshold + TimeSpan.FromSeconds(30), attempts: 1);
+        var live = await QueueAsync(organizationId, rendition.ChecksumSha256, 180, RotationStatus.Processing, threshold - TimeSpan.FromSeconds(30), attempts: 1);
 
-        await RunAsync();
+        await TickAsync();
+        await RunAsync(Assert.Single(_jobs.Rotations()));
 
         var ready = await ReadyAsync(expired);
         Assert.Equal(2, ready.Attempts);
@@ -178,13 +263,14 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
     }
 
     [Fact]
-    public async Task Video_claim_expires_after_four_times_its_duration_plus_fifteen_minutes()
+    public async Task Video_claim_expires_after_four_times_its_duration_plus_ten_minutes_and_the_margin()
     {
         var organizationId = await OrganizationAsync();
         var (rendition, _) = await VideoRenditionAsync(organizationId, 320, 180);
-        // 1 s of video: 4 s + 10 min + 5 min.
-        var live = await QueueAsync(organizationId, rendition.ChecksumSha256, 90, RotationStatus.Processing, TimeSpan.FromMinutes(15), attempts: 1);
-        var expired = await QueueAsync(organizationId, rendition.ChecksumSha256, 180, RotationStatus.Processing, TimeSpan.FromMinutes(15.2), attempts: 1);
+        // 1 s of video: 4 s + 10 min + the margin.
+        var threshold = TimeSpan.FromSeconds(4) + TimeSpan.FromMinutes(10) + RotationClaims.ExpiryMargin;
+        var live = await QueueAsync(organizationId, rendition.ChecksumSha256, 90, RotationStatus.Processing, threshold - TimeSpan.FromSeconds(10), attempts: 1);
+        var expired = await QueueAsync(organizationId, rendition.ChecksumSha256, 180, RotationStatus.Processing, threshold + TimeSpan.FromSeconds(10), attempts: 1);
 
         await using (var db = Context())
         {
@@ -202,13 +288,13 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
     {
         var organizationId = await OrganizationAsync();
         var rendition = await ImageRenditionAsync(organizationId, 320, 180);
-        var row = await QueueAsync(organizationId, rendition.ChecksumSha256, 90, RotationStatus.Processing, TimeSpan.FromMinutes(8), attempts: 3);
+        var row = await QueueAsync(organizationId, rendition.ChecksumSha256, 90, RotationStatus.Processing, TimeSpan.FromMinutes(20), attempts: 3);
 
-        await RunAsync();
+        await TickAsync();
 
         var failed = await AssertFailedAsync(row, "worker_crashed");
         Assert.Equal(3, failed.Attempts);
-        Assert.Empty(_jobs.Jobs);
+        Assert.Empty(_jobs.Rotations());
     }
 
     [Fact]
@@ -224,7 +310,7 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
         await holder.Database.ExecuteSqlAsync($"SELECT 1 FROM rotated_rendition WHERE id = {locked.Id} FOR UPDATE", Ct);
 
         await using var db = Context();
-        var claimed = await RotationClaims.ClaimNextAsync(db, DateTimeOffset.UtcNow, Ct);
+        var claimed = await RotationClaims.ClaimNextAsync(db, TimeProvider.System, Ct);
 
         Assert.Equal(next.Id, claimed?.Id);
         Assert.Equal(RotationStatus.Processing, claimed!.Status);
@@ -232,17 +318,36 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
         Assert.NotNull(claimed.ClaimedAt);
     }
 
-    private async Task RunAsync()
+    /// <summary>One run, as Hangfire would run job <paramref name="jobId"/> (fetched: processing).</summary>
+    private async Task RunAsync(string? jobId = null, CancellationToken? ct = null)
     {
+        await Task.Yield();
+        if (jobId is not null)
+        {
+            _jobs.Start(jobId);
+        }
+
         await using var db = Context();
-        var job = new ProcessRotations(db, db.Tenant, garage.Storage, new MediaProcessingSettings { ScratchPath = Scratch }, _jobs, TimeProvider.System, NullLogger<ProcessRotations>.Instance)
+        var job = new ProcessRotations(db, db.Tenant, garage.Storage, new MediaProcessingSettings { ScratchPath = Scratch }, _jobs.Client, TimeProvider.System, NullLogger<ProcessRotations>.Instance)
         {
             RetryDelays = [TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero],
         };
-        await job.RunAsync(Ct);
+        try
+        {
+            await job.ProcessNextAsync(jobId, ct ?? Ct);
+        }
+        finally
+        {
+            // The run's scratch directory goes, whatever the outcome.
+            Assert.False(Directory.Exists(Scratch) && Directory.EnumerateFileSystemEntries(Scratch).Any());
+        }
+    }
 
-        // The run's scratch directory goes, whatever the outcome.
-        Assert.False(Directory.Exists(Scratch) && Directory.EnumerateFileSystemEntries(Scratch).Any());
+    /// <summary>The minutely <see cref="ScheduleRotations"/> tick.</summary>
+    private async Task TickAsync()
+    {
+        await using var db = Context();
+        await new ScheduleRotations(db, _jobs.Client, TimeProvider.System, NullLogger<ScheduleRotations>.Instance).RunAsync(Ct);
     }
 
     private SignoraDbContext Context(Guid? organizationId = null) => PostgresFixture.CreateContext(_database, organizationId);
@@ -256,11 +361,11 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
         return organization.Id;
     }
 
-    private async Task<(MediaRendition Rendition, string Source)> VideoRenditionAsync(Guid organizationId, int width, int height)
+    private async Task<(MediaRendition Rendition, string Source)> VideoRenditionAsync(Guid organizationId, int width, int height, int seconds = 1)
     {
         var source = Path.Combine(_dir, $"base-{Guid.CreateVersion7():N}.mp4");
-        await MediaFixtures.MarkedVideoAsync(source, width, height);
-        return (await RenditionAsync(organizationId, MediaKind.Video, RenditionProfile.H264_1080p30, "video/mp4", "mp4", source, width, height, 1000), source);
+        await MediaFixtures.MarkedVideoAsync(source, width, height, seconds);
+        return (await RenditionAsync(organizationId, MediaKind.Video, RenditionProfile.H264_1080p30, "video/mp4", "mp4", source, width, height, seconds * 1000), source);
     }
 
     private async Task<MediaRendition> ImageRenditionAsync(Guid organizationId, int width, int height, bool alpha = false)
@@ -386,33 +491,4 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
         Assert.True(run.ExitCode == 0, run.Stderr);
         return ImageProbe.Parse(run.Stdout);
     }
-}
-
-/// <summary>Records the jobs a job enqueues, instead of writing them to Hangfire's storage.</summary>
-internal sealed class RecordingJobClient : Hangfire.IBackgroundJobClient
-{
-    private readonly List<Job> _jobs = [];
-
-    public IReadOnlyList<Job> Jobs
-    {
-        get
-        {
-            lock (_jobs)
-            {
-                return [.. _jobs];
-            }
-        }
-    }
-
-    public string Create(Job job, Hangfire.States.IState state)
-    {
-        lock (_jobs)
-        {
-            _jobs.Add(job);
-        }
-
-        return Guid.CreateVersion7().ToString();
-    }
-
-    public bool ChangeState(string jobId, Hangfire.States.IState state, string expectedState) => true;
 }

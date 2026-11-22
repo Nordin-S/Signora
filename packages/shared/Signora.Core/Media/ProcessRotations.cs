@@ -1,6 +1,7 @@
 using System.Net;
 using Amazon.S3;
 using Hangfire;
+using Hangfire.Server;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Signora.Core.CrossTenant;
@@ -11,11 +12,14 @@ using Signora.Core.Tenancy;
 namespace Signora.Core.Media;
 
 /// <summary>
-/// Worker job on the <c>media</c> queue (D26, infrastructure.md §4.2): every minute, and enqueued
-/// after a commit that queued <c>rotated_rendition</c> rows. A run requeues expired claims, claims
-/// the oldest queued row of any organization, renders it from the rotation-0 rendition outside any
+/// Worker job on the <c>media</c> queue (D26, infrastructure.md §4.2). At most one is waiting or
+/// running (<see cref="RotationScheduling"/>): enqueued by <see cref="ScheduleRotations"/> every
+/// minute and after a commit that queued <c>rotated_rendition</c> rows. A run claims the oldest
+/// queued row of any organization, renders it from the rotation-0 rendition outside any
 /// transaction, and marks it <c>ready</c>, or <c>failed</c> with a <c>failure_code</c>. One row per
-/// run, so uploads interleave with a backlog; the run enqueues the next while rows are queued.
+/// run: it enqueues its successor last, behind the uploads enqueued meanwhile, so they interleave
+/// with a backlog. Concurrent runs would still be safe (<c>SKIP LOCKED</c>, and every write is
+/// guarded by the run's claim).
 /// <para>
 /// The base rendition is the worker's own output, but it is opened with the same hardening as an
 /// original (security.md MEDIA-1): the format whitelists, the image signature and loader checks,
@@ -24,7 +28,6 @@ namespace Signora.Core.Media;
 /// </summary>
 [Queue("media")]
 [AutomaticRetry(Attempts = 0)]
-[DisableConcurrentExecution(timeoutInSeconds: 60)]
 public sealed partial class ProcessRotations(
     SignoraDbContext db,
     TenantContext tenant,
@@ -34,45 +37,28 @@ public sealed partial class ProcessRotations(
     TimeProvider time,
     ILogger<ProcessRotations> logger)
 {
-    public const string JobId = nameof(ProcessRotations);
-    public const string Cron = "* * * * *";
-
     /// <summary>Waits before each retry of a storage or database operation.</summary>
     internal IReadOnlyList<TimeSpan> RetryDelays { get; init; } = MediaJob.DefaultRetryDelays;
 
-    public async Task RunAsync(CancellationToken ct)
+    /// <summary>Hangfire passes <paramref name="context"/>: the run's job id tells its successor guard who it is.</summary>
+    public Task RunAsync(PerformContext? context, CancellationToken ct) => ProcessNextAsync(context?.BackgroundJob.Id, ct);
+
+    /// <summary>One run, as the job with id <paramref name="jobId"/> (null: not run by Hangfire).</summary>
+    internal async Task ProcessNextAsync(string? jobId, CancellationToken ct)
     {
-        var now = time.GetUtcNow();
-        var requeued = await RetryAsync(() => RotationClaims.RequeueExpiredAsync(db, now, ct), ct);
-        if (requeued > 0)
+        var row = await RetryAsync(() => RotationClaims.ClaimNextAsync(db, time, ct), ct);
+        if (row is null)
         {
-            LogRequeued(logger, requeued);
+            return;
         }
 
-        var row = await RetryAsync(() => RotationClaims.ClaimNextAsync(db, now, ct), ct);
-        if (row is not null)
-        {
-            await ProcessAsync(row, ct);
-        }
+        await ProcessAsync(row, ct);
 
-        // Pending assignments (database-schema.md §2.6.1) are resolved here on every run once
-        // deployments exist (M3).
-        if (row is not null && await RetryAsync(() => RotationClaims.AnyQueuedAsync(db, ct), ct))
+        // Pending assignments (database-schema.md §2.6.1) are resolved here, and on every
+        // ScheduleRotations tick, once deployments exist (M3).
+        if (await RetryAsync(() => RotationClaims.AnyQueuedAsync(db, ct), ct))
         {
-            Enqueue(jobs, logger);
-        }
-    }
-
-    /// <summary>Enqueues a run after a commit that queued rows. A failure is logged: the minutely run catches up.</summary>
-    public static void Enqueue(IBackgroundJobClient jobs, ILogger logger)
-    {
-        try
-        {
-            jobs.Enqueue<ProcessRotations>(job => job.RunAsync(CancellationToken.None));
-        }
-        catch (Exception e)
-        {
-            LogEnqueueFailed(logger, e);
+            RotationScheduling.EnqueueOnce(jobs, jobId, logger);
         }
     }
 
@@ -84,6 +70,20 @@ public sealed partial class ProcessRotations(
         {
             Directory.CreateDirectory(scratch);
             await RenderAsync(row, scratch, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // The worker is shutting down: give the row back without spending its claim.
+            LogReleased(logger, row.Id);
+            await RetryAsync(
+                () => Claimed(row).ExecuteUpdateAsync(
+                    s => s
+                        .SetProperty(r => r.Status, RotationStatus.Queued)
+                        .SetProperty(r => r.ClaimedAt, (DateTimeOffset?)null)
+                        .SetProperty(r => r.Attempts, r => r.Attempts - 1),
+                    CancellationToken.None),
+                CancellationToken.None);
+            throw;
         }
         catch (MediaRejectedException e)
         {
@@ -149,7 +149,7 @@ public sealed partial class ProcessRotations(
 
         var rendered = baseRendition.Profile == RenditionProfile.H264_1080p30
             ? await RotateVideoAsync(input, scratch, row.Rotation, ct)
-            : await RotateImageAsync(input, scratch, baseRendition.MimeType == "image/png", row.Rotation, ct);
+            : await RotateImageAsync(input, scratch, baseRendition.MimeType, row.Rotation, ct);
 
         var checksum = await MediaJob.Sha256Async(rendered.Path, ct);
         var size = new FileInfo(rendered.Path).Length;
@@ -216,15 +216,18 @@ public sealed partial class ProcessRotations(
         return new Rotated(output, "mp4", result.Width, result.Height);
     }
 
-    private async Task<Rotated> RotateImageAsync(string input, string scratch, bool alpha, short rotation, CancellationToken ct)
+    private async Task<Rotated> RotateImageAsync(string input, string scratch, string mimeType, short rotation, CancellationToken ct)
     {
-        if (!await ImageSignature.IsAllowedAsync(input, ct))
+        // An image_1080p rendition is a JPEG, or a PNG for alpha, never anything else the upload
+        // allowlist admits (WebP): the file must be what its row says, checked before anything
+        // decodes it.
+        var alpha = mimeType == "image/png";
+        if (!await ImageSignature.IsAllowedAsync(input, ct)
+            || (string?)(await ImageHeaderAsync(input, ct)).Trimmed["vips-loader"] != (alpha ? "pngload" : "jpegload"))
         {
             throw new MediaRejectedException(MediaFailures.UnsupportedFormat, "The rendition is not a JPEG or PNG image.");
         }
 
-        // Checks the loader before anything decodes the file.
-        await ImageHeaderAsync(input, ct);
         var extension = alpha ? "png" : "jpg";
         var output = Path.Combine(scratch, "rotated." + extension);
         var run = await ExternalTool.RunAsync(
@@ -292,9 +295,6 @@ public sealed partial class ProcessRotations(
 
     private sealed record Rotated(string Path, string Extension, int Width, int Height);
 
-    [LoggerMessage(LogLevel.Information, "Requeued {Rows} rotated renditions whose claim expired")]
-    private static partial void LogRequeued(ILogger logger, int rows);
-
     [LoggerMessage(LogLevel.Information, "Rotated rendition {RowId} ready ({Rotation}°)")]
     private static partial void LogReady(ILogger logger, Guid rowId, short rotation);
 
@@ -310,6 +310,6 @@ public sealed partial class ProcessRotations(
     [LoggerMessage(LogLevel.Information, "Rotated rendition {RowId} was requeued or purged while it was rendered")]
     private static partial void LogClaimLost(ILogger logger, Guid rowId);
 
-    [LoggerMessage(LogLevel.Error, "Enqueueing ProcessRotations failed; the minutely run picks the rows up")]
-    private static partial void LogEnqueueFailed(ILogger logger, Exception exception);
+    [LoggerMessage(LogLevel.Information, "Rotated rendition {RowId} queued again: the worker is stopping")]
+    private static partial void LogReleased(ILogger logger, Guid rowId);
 }

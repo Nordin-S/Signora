@@ -14,13 +14,23 @@ public static class RotationClaims
     public const int MaxClaims = 3;
 
     /// <summary>
-    /// <c>processing</c> rows whose claim is older than their timeout plus 5 minutes (a dead worker)
-    /// go back to <c>queued</c>, or fail as <c>worker_crashed</c> after their third claim. The timeout
-    /// is the render's (<see cref="MediaCommands"/>): 4× the base rendition's duration plus 10 minutes
-    /// for video, 2 minutes for an image (or a base rendition that is gone, which fails at once).
+    /// Beyond the render's timeout, a live claim may take 5 minutes plus the storage retries of its
+    /// download and its upload (<see cref="MediaJob.DefaultRetryDelays"/> each).
     /// </summary>
-    public static Task<int> RequeueExpiredAsync(SignoraDbContext db, DateTimeOffset now, CancellationToken ct) =>
-        db.Database.ExecuteSqlAsync(
+    public static readonly TimeSpan ExpiryMargin =
+        TimeSpan.FromMinutes(5) + (2 * MediaJob.DefaultRetryDelays.Aggregate(TimeSpan.Zero, (sum, d) => sum + d));
+
+    /// <summary>
+    /// <c>processing</c> rows whose claim is older than their timeout plus <see cref="ExpiryMargin"/>
+    /// (a dead worker) go back to <c>queued</c>, or fail as <c>worker_crashed</c> after their third
+    /// claim. The timeout is the render's (<see cref="MediaCommands"/>): 4× the base rendition's
+    /// duration plus 10 minutes for video, 2 minutes for an image (or a base rendition that is gone,
+    /// which fails at once).
+    /// </summary>
+    public static Task<int> RequeueExpiredAsync(SignoraDbContext db, DateTimeOffset now, CancellationToken ct)
+    {
+        var cutoff = now - ExpiryMargin;
+        return db.Database.ExecuteSqlAsync(
             $"""
             UPDATE rotated_rendition r SET
               status = CASE WHEN r.attempts >= {MaxClaims} THEN 'failed' ELSE 'queued' END,
@@ -28,7 +38,7 @@ public static class RotationClaims
               completed_at = CASE WHEN r.attempts >= {MaxClaims} THEN {now} END,
               claimed_at = NULL
             WHERE r.status = 'processing'
-              AND r.claimed_at < {now} - interval '5 minutes' - COALESCE(
+              AND r.claimed_at < {cutoff} - COALESCE(
                 (SELECT 4 * max(m.duration_ms) * interval '1 millisecond' + interval '10 minutes'
                  FROM media_rendition m
                  WHERE m.organization_id = r.organization_id AND m.checksum_sha256 = r.base_checksum
@@ -36,13 +46,14 @@ public static class RotationClaims
                 interval '2 minutes')
             """,
             ct);
+    }
 
     /// <summary>
     /// Claims the oldest <c>queued</c> row of any organization in a short transaction: <c>FOR UPDATE
     /// SKIP LOCKED</c>, then <c>processing</c>, <c>claimed_at</c> and one more attempt. Null when
-    /// nothing is queued.
+    /// nothing is queued. The claim time is read once the row is locked.
     /// </summary>
-    public static async Task<RotatedRendition?> ClaimNextAsync(SignoraDbContext db, DateTimeOffset now, CancellationToken ct)
+    public static async Task<RotatedRendition?> ClaimNextAsync(SignoraDbContext db, TimeProvider time, CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
         var ids = await db.Database
@@ -59,6 +70,7 @@ public static class RotationClaims
             return null;
         }
 
+        var now = time.GetUtcNow();
         await db.RotatedRenditions.IgnoreQueryFilters()
             .Where(r => r.Id == id)
             .ExecuteUpdateAsync(
