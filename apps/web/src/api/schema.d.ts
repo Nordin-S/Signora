@@ -440,6 +440,72 @@ export interface paths {
         };
         trace?: never;
     };
+    "/api/v1/devices/bulk-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["BulkUpdateDevicesRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["BulkUpdateResult"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/claim": {
         parameters: {
             query?: never;
@@ -2970,6 +3036,20 @@ export interface components {
             deviceCount: number;
             screen: string;
             media: string;
+        };
+        BulkDeviceChanges: {
+            location?: null | string;
+            /** Format: int32 */
+            rotation?: null | number;
+            defaultFit?: null | components["schemas"]["Fit"];
+        };
+        BulkUpdateDevicesRequest: {
+            deviceIds?: null | string[];
+            changes?: null | components["schemas"]["BulkDeviceChanges"];
+        };
+        BulkUpdateResult: {
+            updatedDeviceIds: string[];
+            preparingDeviceIds: string[];
         };
         CampaignDetail: {
             /** Format: uuid */

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Hangfire;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -11,7 +12,9 @@ using Signora.Core.Audit;
 using Signora.Core.Auth;
 using Signora.Core.CrossTenant;
 using Signora.Core.Data;
+using Signora.Core.Deployments;
 using Signora.Core.Devices;
+using Signora.Core.Media;
 using Signora.Core.Organizations;
 
 namespace Signora.Api.Devices;
@@ -30,6 +33,7 @@ internal static class DeviceEndpoints
     {
         services.AddOptions<DeviceStatusThresholds>().Bind(configuration.GetSection(DeviceStatusThresholds.Section));
         services.AddScoped<ClaimablePairings>();
+        services.AddScoped<PendingAssignmentResolver>();
         services.AddClaimRateLimit();
         return services;
     }
@@ -42,6 +46,7 @@ internal static class DeviceEndpoints
         api.MapPatch("/devices/{id:guid}", UpdateAsync).RequireMinimumRole(Role.Administrator)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status412PreconditionFailed);
+        api.MapPost("/devices/bulk-update", BulkUpdateAsync).RequireMinimumRole(Role.Administrator);
         api.MapPost("/devices/claim", ClaimAsync).RequireMinimumRole(Role.Administrator)
             .RequireRateLimiting(ClaimRateLimit.Policy)
             .ProducesProblem(StatusCodes.Status404NotFound)
@@ -167,54 +172,258 @@ internal static class DeviceEndpoints
     }
 
     /// <summary>
-    /// Honors <c>If-Match</c> when sent (api-spec.md §2). A display change will re-resolve the desired
-    /// manifest (D7) once deployments exist.
+    /// Honors <c>If-Match</c> when sent (api-spec.md §2). The device is locked, so the check and the write
+    /// see the same row. A display change re-resolves the desired manifest in the same
+    /// <c>SERIALIZABLE</c> transaction (D7, <see cref="DisplayChange"/>); without a deployment only the device changes.
     /// </summary>
     private static async Task<Results<Ok<DeviceDetail>, ValidationProblem, ProblemHttpResult>> UpdateAsync(
         Guid id,
         UpdateDeviceRequest request,
         SignoraDbContext db,
         AuditTrail audit,
+        PendingAssignmentResolver resolver,
         TimeProvider time,
         IOptions<DeviceStatusThresholds> thresholds,
+        IBackgroundJobClient jobs,
+        ILoggerFactory loggers,
         HttpContext http,
         CancellationToken ct)
     {
-        var device = await db.Devices.SingleOrDefaultAsync(d => d.Id == id, ct);
-        if (device is null)
+        var userId = UserId(http);
+        var outcome = await SerializableTransaction.RunAsync(
+            db,
+            c => UpdateOnceAsync(id, request, userId, db, audit, resolver, http, c),
+            ct,
+            alsoRetry: DeploymentAssignment.IsKeyRace);
+        if (outcome.NotFound)
         {
             return NotFound();
         }
 
-        if (!ETags.IfMatchAllows(http, device.Version))
+        if (outcome.PreconditionFailed)
         {
             return PreconditionFailed();
         }
 
+        if (outcome.Errors is not null)
+        {
+            return TypedResults.ValidationProblem(outcome.Errors);
+        }
+
+        EnqueueRotations(jobs, loggers, outcome.Queued);
+        var row = (await FindRowAsync(db, id, time, thresholds.Value, ct))!;
+        ETags.Set(http, row.Device.Version);
+        return TypedResults.Ok(DeviceDetail.From(row, await LinksAsync(db, id, ct)));
+    }
+
+    private static async Task<UpdateOutcome> UpdateOnceAsync(
+        Guid id,
+        UpdateDeviceRequest request,
+        Guid userId,
+        SignoraDbContext db,
+        AuditTrail audit,
+        PendingAssignmentResolver resolver,
+        HttpContext http,
+        CancellationToken ct)
+    {
+        // Locked until commit: the version checked is the version written.
+        var device = (await LockDevicesAsync(db, [id], ct)).SingleOrDefault();
+        if (device is null)
+        {
+            return new UpdateOutcome { NotFound = true };
+        }
+
+        if (!ETags.IfMatchAllows(http, device.Version))
+        {
+            return new UpdateOutcome { PreconditionFailed = true };
+        }
+
         var errors = new Dictionary<string, string[]>();
+        var before = DisplayChange.Display(device);
         Apply(request, device, errors);
+        if (errors.Count > 0)
+        {
+            return new UpdateOutcome { Errors = errors };
+        }
+
+        if (!db.ChangeTracker.HasChanges())
+        {
+            return new UpdateOutcome();
+        }
+
+        audit.Record("device.updated", device);
+        await db.SaveChangesAsync(ct);
+        var queued = 0;
+        if (DisplayChange.Display(device) != before)
+        {
+            queued = (await DisplayChange.ReresolveAsync(db, resolver, userId, device, ct))?.Queued ?? 0;
+        }
+
+        return new UpdateOutcome { Queued = queued };
+    }
+
+    /// <summary>
+    /// The same change for several devices (api-spec.md §4.2): every device must exist and every field be
+    /// valid, and then all are changed in one transaction, audited once; a display change re-resolves each
+    /// device as in PATCH. Another organization's device is an unknown one. Revoked devices change too, as in
+    /// PATCH: they have no deployment to re-resolve.
+    /// </summary>
+    private static async Task<Results<Ok<BulkUpdateResult>, ValidationProblem>> BulkUpdateAsync(
+        BulkUpdateDevicesRequest request,
+        SignoraDbContext db,
+        AuditTrail audit,
+        PendingAssignmentResolver resolver,
+        IBackgroundJobClient jobs,
+        ILoggerFactory loggers,
+        HttpContext http,
+        CancellationToken ct)
+    {
+        var errors = new Dictionary<string, string[]>();
+        var ids = request.DeviceIds is { Length: > 0 } ? CampaignEndpoints.ParseDeviceIds(request.DeviceIds, errors) : [];
+        if (ids.Length == 0)
+        {
+            errors.TryAdd("deviceIds", ["Required."]);
+        }
+
+        if (request.Changes is not { Any: true })
+        {
+            errors["changes"] = ["At least one of location, rotation and defaultFit."];
+        }
+        else
+        {
+            // The rules do not depend on the device: check them once, before any lock.
+            Apply(request.Changes.ToUpdate(), new Device { Name = "" }, errors);
+        }
+
         if (errors.Count > 0)
         {
             return TypedResults.ValidationProblem(errors);
         }
 
-        if (db.ChangeTracker.HasChanges())
+        var userId = UserId(http);
+        var update = request.Changes!.ToUpdate();
+        var outcome = await SerializableTransaction.RunAsync(
+            db,
+            c => BulkUpdateOnceAsync(ids, update, userId, db, audit, resolver, c),
+            ct,
+            alsoRetry: DeploymentAssignment.IsKeyRace);
+        if (outcome.Errors is not null)
         {
-            audit.Record("device.updated", device);
-            try
+            return TypedResults.ValidationProblem(outcome.Errors);
+        }
+
+        EnqueueRotations(jobs, loggers, outcome.Queued);
+        return TypedResults.Ok(outcome.Result!);
+    }
+
+    private static async Task<BulkOutcome> BulkUpdateOnceAsync(
+        Guid[] ids,
+        UpdateDeviceRequest update,
+        Guid userId,
+        SignoraDbContext db,
+        AuditTrail audit,
+        PendingAssignmentResolver resolver,
+        CancellationToken ct)
+    {
+        // Every device, locked in id order, before anything is read or written.
+        var devices = await LockDevicesAsync(db, ids, ct);
+        if (devices.Count != ids.Length)
+        {
+            return new BulkOutcome { Errors = new() { ["deviceIds"] = ["Every device must exist."] } };
+        }
+
+        var displayChanged = new List<Device>();
+        var changed = new List<Guid>();
+        foreach (var device in devices)
+        {
+            var before = DisplayChange.Display(device);
+            Apply(update, device, []);
+            if (db.Entry(device).State == EntityState.Modified)
             {
-                await db.SaveChangesAsync(ct);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                // Changed by someone else since it was read.
-                return PreconditionFailed();
+                changed.Add(device.Id);
+                if (DisplayChange.Display(device) != before)
+                {
+                    displayChanged.Add(device);
+                }
             }
         }
 
-        var row = (await FindRowAsync(db, id, time, thresholds.Value, ct))!;
-        ETags.Set(http, row.Device.Version);
-        return TypedResults.Ok(DeviceDetail.From(row, await LinksAsync(db, id, ct)));
+        if (changed.Count == 0)
+        {
+            return new BulkOutcome { Result = new BulkUpdateResult([], []) };
+        }
+
+        await db.SaveChangesAsync(ct);
+        var preparing = new List<Guid>();
+        var queued = 0;
+        foreach (var device in displayChanged)
+        {
+            if (await DisplayChange.ReresolveAsync(db, resolver, userId, device, ct) is { } result)
+            {
+                queued += result.Queued;
+                if (result.Preparing)
+                {
+                    preparing.Add(device.Id);
+                }
+            }
+        }
+
+        // Every device got the same value, so any one of them names it.
+        var details = new Dictionary<string, object?> { ["deviceIds"] = changed, ["preparingDeviceIds"] = preparing };
+        if (update.Sent(nameof(update.Location)))
+        {
+            details["location"] = devices[0].Location;
+        }
+
+        if (update.Sent(nameof(update.Rotation)))
+        {
+            details["rotation"] = devices[0].Rotation;
+        }
+
+        if (update.Sent(nameof(update.DefaultFit)))
+        {
+            details["defaultFit"] = devices[0].DefaultFit is { } fit ? JsonNamingPolicy.SnakeCaseLower.ConvertName(fit.ToString()) : null;
+        }
+
+        audit.Record("device.bulk_updated", "device", null, details);
+        await db.SaveChangesAsync(ct);
+        return new BulkOutcome { Result = new BulkUpdateResult(changed, preparing), Queued = queued };
+    }
+
+    /// <summary>
+    /// The devices, tracked and locked (<c>FOR UPDATE</c>, in id order: the first lock of database-schema.md §4.2).
+    /// The tenant filter applies only outside raw SQL, so the SQL repeats it. xmin is a system column, so * leaves it out.
+    /// </summary>
+    private static Task<List<Device>> LockDevicesAsync(SignoraDbContext db, Guid[] ids, CancellationToken ct)
+    {
+        var organizationId = db.Tenant.OrganizationId;
+        return db.Devices
+            .FromSql($"SELECT *, xmin FROM device WHERE id = ANY({ids}) AND organization_id = {organizationId} ORDER BY id FOR UPDATE")
+            .ToListAsync(ct);
+    }
+
+    /// <summary>After the commit: the rows are the queue, so a lost enqueue only delays ScheduleRotations' tick.</summary>
+    private static void EnqueueRotations(IBackgroundJobClient jobs, ILoggerFactory loggers, int queued)
+    {
+        if (queued > 0)
+        {
+            RotationScheduling.EnqueueOnce(jobs, self: null, loggers.CreateLogger(typeof(DeviceEndpoints)));
+        }
+    }
+
+    private sealed class UpdateOutcome
+    {
+        public bool NotFound { get; init; }
+        public bool PreconditionFailed { get; init; }
+        public Dictionary<string, string[]>? Errors { get; init; }
+        public int Queued { get; init; }
+    }
+
+    private sealed class BulkOutcome
+    {
+        public Dictionary<string, string[]>? Errors { get; init; }
+        public BulkUpdateResult? Result { get; init; }
+        public int Queued { get; init; }
     }
 
     /// <summary>
@@ -354,8 +563,8 @@ internal static class DeviceEndpoints
     /// database-schema.md §2.2, in one transaction: the device and its active credential are revoked
     /// and its access tokens deleted, so its next request is <c>401</c> and its next token attempt
     /// <c>403 device_revoked</c> (security.md TOK-6). Revoking a revoked device changes nothing.
-    /// It is also removed from its campaign's targets. Superseding its open deployment and deleting its
-    /// pending assignment join this transaction (#93).
+    /// It is also removed from its campaign's targets, its open <c>device_deployment</c> is superseded and
+    /// its pending assignment deleted.
     /// </summary>
     private static async Task<Results<Ok<DeviceDetail>, ProblemHttpResult>> RevokeAsync(
         Guid id,
@@ -372,7 +581,7 @@ internal static class DeviceEndpoints
             // concurrent PATCH cannot change the row between this read and the save. The tenant
             // filter still applies on top of the raw SQL. xmin is a system column, so * leaves it out.
             var device = await db.Devices
-                .FromSql($"SELECT *, xmin FROM device WHERE id = {id} FOR UPDATE")
+                .FromSql($"SELECT *, xmin FROM device WHERE id = {id} AND organization_id = {db.Tenant.OrganizationId} FOR UPDATE")
                 .SingleOrDefaultAsync(ct);
             if (device is null)
             {
@@ -407,9 +616,30 @@ internal static class DeviceEndpoints
                     .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, now.ToUniversalTime()), ct);
             }
 
-            audit.Record("device.revoked", device, campaignIds.Count == 0
-                ? null
-                : new Dictionary<string, object?> { ["removedFromCampaignIds"] = campaignIds });
+            // No deployment is wanted of a revoked device: its open row becomes history (the device is
+            // locked, so no deploy or resolver can add one meanwhile) and a waiting assignment ends.
+            var superseded = await db.DeviceDeployments
+                .Where(dd => dd.DeviceId == id && dd.SupersededAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(dd => dd.SupersededAt, now.ToUniversalTime()), ct);
+            var pendingDeleted = await db.DevicePendingAssignments.Where(p => p.DeviceId == id).ExecuteDeleteAsync(ct);
+
+            var details = new Dictionary<string, object?>();
+            if (campaignIds.Count > 0)
+            {
+                details["removedFromCampaignIds"] = campaignIds;
+            }
+
+            if (superseded > 0)
+            {
+                details["supersededDeployment"] = true;
+            }
+
+            if (pendingDeleted > 0)
+            {
+                details["removedPendingAssignment"] = true;
+            }
+
+            audit.Record("device.revoked", device, details.Count == 0 ? null : details);
             await db.SaveChangesAsync(ct);
             await db.DeviceAccessTokens.Where(t => t.DeviceId == id).ExecuteDeleteAsync(ct);
             await transaction.CommitAsync(ct);
@@ -508,10 +738,15 @@ internal static class DeviceEndpoints
     {
         if (request.Sent(nameof(request.Name)))
         {
+            // Length as PostgreSQL's length() counts it, in code points; \0 is not valid in its text.
             var name = request.Name?.Trim();
-            if (string.IsNullOrEmpty(name) || name.Length > 100)
+            if (string.IsNullOrEmpty(name) || name.EnumerateRunes().Count() > 100)
             {
                 errors["name"] = ["Required, at most 100 characters."];
+            }
+            else if (name.Any(char.IsControl))
+            {
+                errors["name"] = ["No control characters."];
             }
             else
             {
@@ -522,9 +757,13 @@ internal static class DeviceEndpoints
         if (request.Sent(nameof(request.Location)))
         {
             var location = request.Location?.Trim();
-            if (location?.Length > 200)
+            if (location?.EnumerateRunes().Count() > 200)
             {
                 errors["location"] = ["At most 200 characters."];
+            }
+            else if (location?.Any(char.IsControl) == true)
+            {
+                errors["location"] = ["No control characters."];
             }
             else
             {
