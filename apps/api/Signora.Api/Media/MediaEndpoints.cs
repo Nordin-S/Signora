@@ -1,4 +1,3 @@
-using System.Buffers.Text;
 using System.Text.Json;
 using Hangfire;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -230,7 +229,7 @@ internal static partial class MediaEndpoints
             errors["q"] = ["No control characters."];
         }
 
-        var after = cursor is null ? null : ListCursor.Parse(cursor);
+        var after = cursor is null ? null : TimeCursor.Parse(cursor);
         if (cursor is not null && after is null)
         {
             errors["cursor"] = ["Not a cursor from this list."];
@@ -260,13 +259,14 @@ internal static partial class MediaEndpoints
 
         if (after is not null)
         {
-            query = query.Where(a => a.CreatedAt < after.CreatedAt
-                || (a.CreatedAt == after.CreatedAt && a.Id.CompareTo(after.Id) < 0));
+            var at = after.At;
+            query = query.Where(a => a.CreatedAt < at
+                || (a.CreatedAt == at && a.Id.CompareTo(after.Id) < 0));
         }
 
         var rows = await query.OrderByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id).Take(size + 1).ToListAsync(ct);
         var page = rows.Take(size).ToList();
-        var next = rows.Count > size ? new ListCursor(page[^1].CreatedAt, page[^1].Id).Encode() : null;
+        var next = rows.Count > size ? TimeCursor.For(page[^1].CreatedAt, page[^1].Id).Encode() : null;
         return TypedResults.Ok(new MediaList(await DetailsAsync(db, page, ct), next));
     }
 
@@ -577,24 +577,6 @@ internal static partial class MediaEndpoints
         extensions ??= [];
         extensions["code"] = code;
         return TypedResults.Problem(statusCode: status, detail: detail, extensions: extensions);
-    }
-
-    /// <summary>The opaque list cursor: the last item's sort key, <c>(createdAt, id)</c>, as base64url JSON.</summary>
-    private sealed record ListCursor(DateTimeOffset CreatedAt, Guid Id)
-    {
-        public string Encode() => Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(this));
-
-        public static ListCursor? Parse(string cursor)
-        {
-            try
-            {
-                return JsonSerializer.Deserialize<ListCursor>(Base64Url.DecodeFromChars(cursor)) is { Id: var id } parsed && id != Guid.Empty ? parsed : null;
-            }
-            catch (Exception e) when (e is FormatException or JsonException)
-            {
-                return null;
-            }
-        }
     }
 }
 

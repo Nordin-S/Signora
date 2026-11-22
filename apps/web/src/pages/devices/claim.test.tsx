@@ -32,6 +32,8 @@ function detail(overrides: Partial<DeviceDetail> = {}): DeviceDetail {
     player: null,
     inventory: null,
     campaign: null,
+    desired: null,
+    pendingAssignment: null,
     createdAt: '2026-11-01T08:00:00.000Z',
     ...overrides,
   }

@@ -750,7 +750,7 @@ public sealed class DeployEndpointsTests(PostgresFixture postgres)
     }
 
     /// <summary>A playlist with its advertisements, their assets and renditions.</summary>
-    private sealed record Content(
+    internal sealed record Content(
         Guid PlaylistId,
         IReadOnlyList<Advertisement> Ads,
         IReadOnlyList<MediaAsset> Assets,
@@ -763,7 +763,7 @@ public sealed class DeployEndpointsTests(PostgresFixture postgres)
     /// the storage's locks and hash, so a stand-in client would not do. The API builds its own client
     /// on it: a client made outside a host would pick up Hangfire's static logger of a host that is gone.
     /// </summary>
-    private sealed class TestJobs
+    internal sealed class TestJobs
     {
         private TestJobs(PostgreSqlStorage storage) => Storage = storage;
 
@@ -786,7 +786,7 @@ public sealed class DeployEndpointsTests(PostgresFixture postgres)
             Storage.GetMonitoringApi().EnqueuedJobs("media", 0, 1000).Count(j => j.Value.Job?.Type == typeof(ProcessRotations));
     }
 
-    private sealed class Api(WebApplication app, PostgresFixture postgres, SeededTenant tenant, TestJobs jobs) : IAsyncDisposable
+    internal sealed class Api(WebApplication app, PostgresFixture postgres, SeededTenant tenant, TestJobs jobs) : IAsyncDisposable
     {
         private readonly HttpClient _client = app.GetTestClient();
 

@@ -1,14 +1,15 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Signora.Api.Campaigns;
+using Signora.Core.Deployments;
 using Signora.Core.Devices;
 using Signora.Core.Organizations;
 
 namespace Signora.Api.Devices;
 
-// Shapes of api-spec.md §4.2. Fields of the spec's device detail that need tables of later
-// milestones (desired, reported.inSync and currentAdvertisement, player.targetVersion) are added
-// with those tables.
+// Shapes of api-spec.md §4.2. Fields of the spec's device detail that are not here yet
+// (reported.inSync and currentAdvertisement, player.targetVersion) are added with what they need.
+// desired and pendingAssignment are on the detail only; the list does not carry them yet.
 
 internal sealed record Resolution(int Width, int Height);
 
@@ -27,10 +28,12 @@ internal sealed record DeviceDetail(
     DevicePlayer? Player,
     DeviceInventory? Inventory,
     CampaignRef? Campaign,
+    DeviceDesired? Desired,
+    DevicePendingInfo? PendingAssignment,
     DateTimeOffset CreatedAt)
 {
-    /// <param name="campaign">The campaign the device is a target of (D10), if any.</param>
-    public static DeviceDetail From(DeviceWithStatus row, CampaignRef? campaign)
+    /// <param name="links">The campaign the device is a target of (D10), its desired state and a waiting assignment.</param>
+    public static DeviceDetail From(DeviceWithStatus row, DeviceLinks links)
     {
         var (d, s) = (row.Device, row.State);
         return new(
@@ -51,7 +54,9 @@ internal sealed record DeviceDetail(
             DeviceHealth.From(s),
             DevicePlayer.From(s),
             DeviceJson.Parse<DeviceInventory>(s?.Inventory),
-            campaign,
+            links.Campaign,
+            links.Desired,
+            links.Pending,
             d.CreatedAt);
     }
 
@@ -64,6 +69,32 @@ internal sealed record DeviceDetail(
         return new Resolution(width, height);
     }
 }
+
+internal sealed record DeviceLinks(CampaignRef? Campaign, DeviceDesired? Desired, DevicePendingInfo? Pending);
+
+internal sealed record DesiredProgress(long? BytesDone, long? BytesTotal, int? FilesDone, int? FilesTotal);
+
+internal sealed record DesiredError(string Code, string? Message);
+
+/// <summary>The device's open <c>device_deployment</c> row: what it should play (api-spec.md §4.2). <c>Playlist</c> is null if the playlist was deleted since.</summary>
+internal sealed record DeviceDesired(
+    Guid DeploymentId,
+    int DeploymentVersion,
+    CampaignRef Campaign,
+    PlaylistRef? Playlist,
+    string ManifestHash,
+    DateTimeOffset AssignedAt,
+    DeviceDeploymentStatus Status,
+    DesiredProgress? Progress,
+    DesiredError? Error);
+
+/// <summary>An assignment waiting for rotated renditions (D26); the device keeps playing its desired state meanwhile.</summary>
+internal sealed record DevicePendingInfo(
+    Guid DeploymentId,
+    int DeploymentVersion,
+    PendingAssignmentStatus Status,
+    DesiredError? Error,
+    DateTimeOffset AssignedAt);
 
 /// <summary>A device in the list: the detail without <c>inventory</c> and <c>display.detected</c>.</summary>
 internal sealed record DeviceListItem(

@@ -163,7 +163,7 @@ internal static class DeviceEndpoints
         }
 
         ETags.Set(http, detail.Device.Version);
-        return TypedResults.Ok(DeviceDetail.From(detail, await CampaignOfAsync(db, id, ct)));
+        return TypedResults.Ok(DeviceDetail.From(detail, await LinksAsync(db, id, ct)));
     }
 
     /// <summary>
@@ -214,7 +214,7 @@ internal static class DeviceEndpoints
 
         var row = (await FindRowAsync(db, id, time, thresholds.Value, ct))!;
         ETags.Set(http, row.Device.Version);
-        return TypedResults.Ok(DeviceDetail.From(row, await CampaignOfAsync(db, id, ct)));
+        return TypedResults.Ok(DeviceDetail.From(row, await LinksAsync(db, id, ct)));
     }
 
     /// <summary>
@@ -424,14 +424,63 @@ internal static class DeviceEndpoints
 
     private static async Task<DeviceDetail?> FindAsync(
         SignoraDbContext db, Guid id, TimeProvider time, DeviceStatusThresholds thresholds, CancellationToken ct) =>
-        await FindRowAsync(db, id, time, thresholds, ct) is { } row ? DeviceDetail.From(row, await CampaignOfAsync(db, id, ct)) : null;
+        await FindRowAsync(db, id, time, thresholds, ct) is { } row ? DeviceDetail.From(row, await LinksAsync(db, id, ct)) : null;
 
-    /// <summary>The campaign the device targets (D10), or null.</summary>
-    private static Task<CampaignRef?> CampaignOfAsync(SignoraDbContext db, Guid deviceId, CancellationToken ct) =>
-        db.CampaignTargets.AsNoTracking()
+    /// <summary>The campaign the device targets (D10), its desired state (open row) and a waiting assignment.</summary>
+    private static async Task<DeviceLinks> LinksAsync(SignoraDbContext db, Guid deviceId, CancellationToken ct)
+    {
+        var campaign = await db.CampaignTargets.AsNoTracking()
             .Where(t => t.DeviceId == deviceId)
             .Join(db.Campaigns.AsNoTracking(), t => t.CampaignId, c => c.Id, (t, c) => new CampaignRef(c.Id, c.Name))
             .SingleOrDefaultAsync(ct);
+        var open = await (
+            from dd in db.DeviceDeployments.AsNoTracking()
+            where dd.DeviceId == deviceId && dd.SupersededAt == null
+            join d in db.Deployments.AsNoTracking() on dd.DeploymentId equals d.Id
+            join c in db.Campaigns.AsNoTracking() on d.CampaignId equals c.Id
+            join m in db.DeploymentManifests.AsNoTracking() on dd.ManifestId equals m.Id
+            select new
+            {
+                Row = dd,
+                d.Version,
+                Campaign = new CampaignRef(c.Id, c.Name),
+                d.PlaylistId,
+                m.ContentHash,
+            })
+            .SingleOrDefaultAsync(ct);
+        DeviceDesired? desired = null;
+        if (open is not null)
+        {
+            var playlist = await db.Playlists.AsNoTracking().Where(p => p.Id == open.PlaylistId)
+                .Select(p => new PlaylistRef(p.Id, p.Name)).SingleOrDefaultAsync(ct);
+            var row = open.Row;
+            desired = new DeviceDesired(
+                row.DeploymentId,
+                open.Version,
+                open.Campaign,
+                playlist,
+                "sha256:" + open.ContentHash,
+                row.AssignedAt,
+                row.Status,
+                row.BytesDone is null && row.BytesTotal is null && row.FilesDone is null && row.FilesTotal is null
+                    ? null
+                    : new DesiredProgress(row.BytesDone, row.BytesTotal, row.FilesDone, row.FilesTotal),
+                row.ErrorCode is null ? null : new DesiredError(row.ErrorCode, row.ErrorMessage));
+        }
+
+        var pending = await (
+            from p in db.DevicePendingAssignments.AsNoTracking()
+            where p.DeviceId == deviceId
+            join d in db.Deployments.AsNoTracking() on p.DeploymentId equals d.Id
+            select new DevicePendingInfo(
+                p.DeploymentId,
+                d.Version,
+                p.Status,
+                p.ErrorCode == null ? null : new DesiredError(p.ErrorCode, null),
+                p.AssignedAt))
+            .SingleOrDefaultAsync(ct);
+        return new DeviceLinks(campaign, desired, pending);
+    }
 
     /// <summary>A pending device from <paramref name="request"/>, or null with <paramref name="errors"/> filled.</summary>
     private static Device? NewDevice(CreateDeviceRequest request, Guid userId, Dictionary<string, string[]> errors)

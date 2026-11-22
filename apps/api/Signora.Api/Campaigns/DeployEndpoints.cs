@@ -176,7 +176,7 @@ internal static class DeployEndpoints
             db,
             c => DeployOnceAsync(id, requested, userId, db, audit, time, thresholds.Value, http, c),
             ct,
-            alsoRetry: e => SerializableTransaction.IsUniqueViolationOn(e, VersionKey));
+            alsoRetry: e => SerializableTransaction.IsUniqueViolationOn(e, VersionKey) || DeploymentAssignment.IsKeyRace(e));
 
         if (outcome.NotFound)
         {
@@ -282,75 +282,24 @@ internal static class DeployEndpoints
         // The manifests carry the deployment's created_at, which the save stamps: save it first.
         await db.SaveChangesAsync(ct);
 
-        var plans = await DevicePlanner.PlanAsync(db, deployment, snapshot, selection.Deployable.Select(d => (d.Device, d.State)).ToList(), ct);
-
-        // One manifest row per distinct display (D7); devices with the same bytes share it.
-        var manifests = plans.Where(p => !p.Preparing)
-            .Select(p => p.Manifest!)
-            .DistinctBy(m => m.ContentHash)
-            .ToDictionary(
-                m => m.ContentHash,
-                m => new DeploymentManifest { DeploymentId = deployment.Id, ContentHash = m.ContentHash, ManifestJson = m.Json });
-        db.DeploymentManifests.AddRange(manifests.Values);
-
-        // Step 3: a device's earlier wait ends with this assignment, whichever way it goes.
-        await db.DevicePendingAssignments.Where(p => deployableIds.Contains(p.DeviceId)).ExecuteDeleteAsync(ct);
-
-        var now = time.GetUtcNow().ToUniversalTime();
-        var queued = 0;
-        var preparing = plans.Where(p => p.Preparing).ToList();
-        foreach (var plan in preparing)
-        {
-            db.DevicePendingAssignments.Add(new DevicePendingAssignment { DeviceId = plan.Device.Id, DeploymentId = deployment.Id, AssignedBy = userId });
-        }
-
-        foreach (var (checksum, rotation) in preparing.SelectMany(p => p.Missing.Select(m => (m, p.Device.Rotation))).Distinct())
-        {
-            queued += await RotationQueueing.QueueAsync(db, checksum, [rotation], ct);
-        }
-
-        // Step 4: the devices that got a manifest replace their open row with a pending one.
-        var assigned = plans.Where(p => !p.Preparing).ToList();
-        Guid[] assignedIds = [.. assigned.Select(p => p.Device.Id).Order()];
-        await db.DeviceDeployments
-            .Where(dd => assignedIds.Contains(dd.DeviceId) && dd.SupersededAt == null)
-            .ExecuteUpdateAsync(s => s.SetProperty(dd => dd.SupersededAt, now), ct);
-        foreach (var plan in assigned)
-        {
-            db.DeviceDeployments.Add(new DeviceDeployment
-            {
-                DeviceId = plan.Device.Id,
-                DeploymentId = deployment.Id,
-                ManifestId = manifests[plan.Manifest!.ContentHash].Id,
-                AssignedBy = userId,
-            });
-        }
-
-        // Step 5 (D10): the devices join this campaign's audience and leave any other's.
-        var current = await TargetsAsync(db, id, ct);
-        var targets = await CampaignEndpoints.SetTargetsAsync(db, audit, campaign, [.. current.Union(deployableIds)], time, ct);
-        if (targets is not null)
-        {
-            // The ETag is the campaign row's version: a change of audience must move it.
-            db.Entry(campaign).Property(c => c.UpdatedAt).IsModified = true;
-        }
+        var assignment = await DeploymentAssignment.AssignAsync(db, audit, time, userId, deployment, snapshot, campaign, selection.Deployable, ct);
 
         // Step 6.
         audit.Record("deployment.published", deployment, new Dictionary<string, object?>
         {
             ["campaignId"] = id,
             ["version"] = deployment.Version,
-            ["deviceIds"] = assignedIds,
-            ["preparingDeviceIds"] = preparing.Select(p => p.Device.Id).Order().ToList(),
+            ["deviceIds"] = assignment.AssignedDeviceIds,
+            ["preparingDeviceIds"] = assignment.PreparingDeviceIds,
             ["skipped"] = selection.Skipped,
-            ["manifests"] = manifests.Count,
-            ["targets"] = targets,
+            ["manifests"] = assignment.Manifests,
+            ["targets"] = assignment.Targets,
         });
         await db.SaveChangesAsync(ct);
 
         return new DeployOutcome
         {
-            Queued = queued,
+            Queued = assignment.Queued,
             Deployed = new DeployResult(
                 deployment.Id,
                 deployment.Version,
@@ -358,13 +307,13 @@ internal static class DeployEndpoints
                 deployment.CreatedAt,
                 deployment.ItemCount,
                 deployment.TotalBytes,
-                assignedIds,
-                [.. preparing.Select(p => p.Device.Id).Order()],
+                assignment.AssignedDeviceIds,
+                assignment.PreparingDeviceIds,
                 selection.Skipped),
         };
     }
 
-    private static async Task<Guid[]> TargetsAsync(SignoraDbContext db, Guid campaignId, CancellationToken ct) =>
+    internal static async Task<Guid[]> TargetsAsync(SignoraDbContext db, Guid campaignId, CancellationToken ct) =>
         [.. await db.CampaignTargets.Where(t => t.CampaignId == campaignId).Select(t => t.DeviceId).OrderBy(d => d).ToListAsync(ct)];
 
     /// <summary>
@@ -387,7 +336,7 @@ internal static class DeployEndpoints
     /// skipped and the rest can be deployed to. A requested ID that is no device of this organization
     /// is <c>400</c>, the same for an unknown and another organization's.
     /// </summary>
-    private static async Task<DeviceSelection> SelectAsync(
+    internal static async Task<DeviceSelection> SelectAsync(
         SignoraDbContext db,
         Guid[] ids,
         bool requested,
@@ -413,7 +362,7 @@ internal static class DeployEndpoints
         return new DeviceSelection(deployable, skipped);
     }
 
-    private sealed record DeviceSelection(IReadOnlyList<DeviceWithStatus> Deployable, IReadOnlyList<SkippedDevice> Skipped);
+    internal sealed record DeviceSelection(IReadOnlyList<DeviceWithStatus> Deployable, IReadOnlyList<SkippedDevice> Skipped);
 
     /// <summary>What one attempt decided: a refusal (the first that is set) or the new deployment.</summary>
     private sealed class DeployOutcome

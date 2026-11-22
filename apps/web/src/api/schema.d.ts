@@ -1774,6 +1774,231 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/deployments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: {
+                    campaignId?: string;
+                    limit?: number;
+                    cursor?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeploymentList"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/deployments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DeploymentStatus"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/deployments/{id}/redeploy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": null | components["schemas"]["RedeployRequest"];
+                };
+            };
+            responses: {
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["RedeployResult"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Not Found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Precondition Failed */
+                412: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/media/uploads": {
         parameters: {
             query?: never;
@@ -2920,10 +3145,103 @@ export interface components {
             preparingDeviceIds: string[];
             skipped: components["schemas"]["SkippedDevice"][];
         };
+        DeploymentCreator: {
+            /** Format: uuid */
+            id: string;
+            email: string;
+        };
+        DeploymentDevice: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            status: components["schemas"]["DeviceStatus"];
+        };
+        DeploymentDeviceCounts: {
+            /** Format: int32 */
+            total: number;
+            /** Format: int32 */
+            preparing: number;
+            /** Format: int32 */
+            preparingFailed: number;
+            /** Format: int32 */
+            pending: number;
+            /** Format: int32 */
+            downloading: number;
+            /** Format: int32 */
+            staged: number;
+            /** Format: int32 */
+            active: number;
+            /** Format: int32 */
+            failed: number;
+            /** Format: int32 */
+            superseded: number;
+        };
+        DeploymentDeviceRow: {
+            device: components["schemas"]["DeploymentDevice"];
+            manifestHash: null | string;
+            status: components["schemas"]["DeploymentDeviceStatus"];
+            lastStatus: null | components["schemas"]["DeviceDeploymentStatus"];
+            progress: null | components["schemas"]["DeploymentProgress"];
+            error: null | components["schemas"]["DeploymentError"];
+            reportedManifestHash: null | string;
+            /** Format: date-time */
+            activatedAt: null | string;
+        };
+        /** @enum {unknown} */
+        DeploymentDeviceStatus: "preparing" | "preparing_failed" | "pending" | "downloading" | "staged" | "active" | "failed" | "superseded";
+        DeploymentError: {
+            code: string;
+            message: null | string;
+        };
+        DeploymentList: {
+            items: components["schemas"]["DeploymentListItem"][];
+            nextCursor: null | string;
+        };
+        DeploymentListItem: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            version: number;
+            campaign: components["schemas"]["CampaignRef"];
+            /** Format: int32 */
+            itemCount: number;
+            /** Format: int64 */
+            totalBytes: number;
+            /** Format: int32 */
+            targetDeviceCount: number;
+            /** Format: date-time */
+            createdAt: string;
+        };
+        DeploymentProgress: {
+            /** Format: int64 */
+            bytesDone: null | number;
+            /** Format: int64 */
+            bytesTotal: null | number;
+            /** Format: int32 */
+            filesDone: null | number;
+            /** Format: int32 */
+            filesTotal: null | number;
+        };
         DeploymentRef: {
             /** Format: uuid */
             deploymentId: string;
             manifestHash: string;
+        };
+        DeploymentStatus: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            version: number;
+            campaign: components["schemas"]["CampaignRef"];
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: null | components["schemas"]["DeploymentCreator"];
+            /** Format: int32 */
+            itemCount: number;
+            /** Format: int64 */
+            totalBytes: number;
+            summary: components["schemas"]["DeploymentDeviceCounts"];
+            devices: components["schemas"]["DeploymentDeviceRow"][];
         };
         DeploymentSummary: {
             /** Format: uuid */
@@ -2938,6 +3256,20 @@ export interface components {
             targetDeviceCount: number;
             /** Format: date-time */
             createdAt: string;
+        };
+        DesiredError: {
+            code: string;
+            message: null | string;
+        };
+        DesiredProgress: {
+            /** Format: int64 */
+            bytesDone: null | number;
+            /** Format: int64 */
+            bytesTotal: null | number;
+            /** Format: int32 */
+            filesDone: null | number;
+            /** Format: int32 */
+            filesTotal: null | number;
         };
         DetectedDisplay: {
             connected: null | boolean;
@@ -2963,6 +3295,22 @@ export interface components {
             type: string;
             payload: components["schemas"]["JsonElement"];
         };
+        /** @enum {unknown} */
+        DeviceDeploymentStatus: "pending" | "downloading" | "staged" | "active" | "failed";
+        DeviceDesired: {
+            /** Format: uuid */
+            deploymentId: string;
+            /** Format: int32 */
+            deploymentVersion: number;
+            campaign: components["schemas"]["CampaignRef"];
+            playlist: null | components["schemas"]["PlaylistRef"];
+            manifestHash: string;
+            /** Format: date-time */
+            assignedAt: string;
+            status: components["schemas"]["DeviceDeploymentStatus"];
+            progress: null | components["schemas"]["DesiredProgress"];
+            error: null | components["schemas"]["DesiredError"];
+        };
         DeviceDetail: {
             /** Format: uuid */
             id: string;
@@ -2981,6 +3329,8 @@ export interface components {
             player: null | components["schemas"]["DevicePlayer"];
             inventory: null | components["schemas"]["DeviceInventory"];
             campaign: null | components["schemas"]["CampaignRef"];
+            desired: null | components["schemas"]["DeviceDesired"];
+            pendingAssignment: null | components["schemas"]["DevicePendingInfo"];
             /** Format: date-time */
             createdAt: string;
         };
@@ -3068,6 +3418,16 @@ export interface components {
             wifiSsid: null | string;
             /** Format: int32 */
             signalDbm: null | number;
+        };
+        DevicePendingInfo: {
+            /** Format: uuid */
+            deploymentId: string;
+            /** Format: int32 */
+            deploymentVersion: number;
+            status: components["schemas"]["PendingAssignmentStatus"];
+            error: null | components["schemas"]["DesiredError"];
+            /** Format: date-time */
+            assignedAt: string;
         };
         DevicePlayer: {
             version: null | string;
@@ -3231,6 +3591,8 @@ export interface components {
             pollIntervalSeconds: number;
             claimUrl: string;
         };
+        /** @enum {unknown} */
+        PendingAssignmentStatus: "preparing" | "failed";
         PlaybackErrorReport: {
             code: null | string;
             /** Format: date-time */
@@ -3346,6 +3708,26 @@ export interface components {
             code: string;
             /** @description Trace ID, as in the JSON logs. */
             traceId: string;
+        };
+        RedeployRequest: {
+            deviceIds: null | string[];
+        };
+        RedeployResult: {
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            version: number;
+            campaign: components["schemas"]["CampaignRef"];
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: null | components["schemas"]["DeploymentCreator"];
+            /** Format: int32 */
+            itemCount: number;
+            /** Format: int64 */
+            totalBytes: number;
+            summary: components["schemas"]["DeploymentDeviceCounts"];
+            devices: components["schemas"]["DeploymentDeviceRow"][];
+            skipped: components["schemas"]["SkippedDevice"][];
         };
         /** @enum {unknown} */
         RenditionProfile: "h264_1080p30" | "image_1080p";
