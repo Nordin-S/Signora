@@ -127,35 +127,39 @@ public sealed class ObjectStorage : IDisposable
     /// <remarks>
     /// The SDK counts <c>X-Amz-Expires</c> from its per-endpoint clock, which it corrects by the
     /// skew it learns from the store's <c>Date</c> headers. Those have whole seconds, so that clock
-    /// can be a second or so off <see cref="AWSSDKUtils.CorrectedUtcNow"/>, and the signed lifetime
-    /// longer than asked (#100). The signed lifetime is therefore checked and, when it is off,
-    /// signed again shifted by the difference, so it does not exceed <paramref name="lifetime"/>
-    /// (blueprint principle 2) while that skew holds still. <see cref="PresignedUrl.ExpiresAt"/> is read back from what was
-    /// signed: <c>X-Amz-Date</c> plus <c>X-Amz-Expires</c>.
+    /// can be a second or so behind <see cref="AWSSDKUtils.CorrectedUtcNow"/>, and the signed
+    /// lifetime longer than asked (#100). An overshoot is therefore signed again, shortened by the
+    /// excess, so the signed lifetime never exceeds <paramref name="lifetime"/> (blueprint principle
+    /// 2). A lifetime that comes out short is kept: lengthening it would only move the overshoot
+    /// into <see cref="PresignedUrl.ExpiresAt"/>, which is read back from what was signed:
+    /// <c>X-Amz-Date</c> plus <c>X-Amz-Expires</c>.
     /// </remarks>
     private async Task<PresignedUrl> PresignAsync(GetPreSignedUrlRequest request, TimeSpan lifetime)
     {
         request.BucketName = _bucket;
         request.Protocol = _protocol;
-        // X-Amz-Date has whole seconds, and the SDK rounds the difference: start from a whole second.
+        // X-Amz-Date has whole seconds, and the SDK rounds the difference: start from a whole second
+        // and sign a whole number of seconds.
+        var wanted = (long)Math.Floor(lifetime.TotalSeconds);
         var now = AWSSDKUtils.CorrectedUtcNow;
-        request.Expires = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)) + lifetime;
-        var wanted = (long)lifetime.TotalSeconds;
-        var url = new Uri(await _client.GetPreSignedURLAsync(request));
-        // Rounding alone gives wanted - 1 or wanted; anything else is the clock difference above.
-        for (var attempt = 0; attempt < 2; attempt++)
+        request.Expires = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond)).AddSeconds(wanted);
+        for (var attempt = 1; ; attempt++)
         {
+            var url = new Uri(await _client.GetPreSignedURLAsync(request));
             var excess = SignedSeconds(url) - wanted;
-            if (excess is 0 or -1)
+            if (excess <= 0)
             {
-                break;
+                return new PresignedUrl(url, SignedExpiry(url));
+            }
+
+            // Two corrections settle any skew that holds still; one that keeps moving is a fault.
+            if (attempt == 3)
+            {
+                throw new InvalidOperationException($"The presigned URL kept coming out longer than {wanted} s.");
             }
 
             request.Expires = request.Expires.Value.AddSeconds(-excess);
-            url = new Uri(await _client.GetPreSignedURLAsync(request));
         }
-
-        return new PresignedUrl(url, SignedExpiry(url));
     }
 
     private static long SignedSeconds(Uri url) => long.Parse(
