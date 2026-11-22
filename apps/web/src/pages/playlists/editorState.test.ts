@@ -8,8 +8,10 @@ import {
   emptyState,
   formatTotal,
   fromPlaylist,
+  hasInvalidOverride,
   isDirty,
   moveItem,
+  parseOverride,
   moveItemByKey,
   nameError,
   removeItem,
@@ -106,22 +108,40 @@ describe('adding, removing and reordering', () => {
 })
 
 describe('duration overrides', () => {
-  it('applies to images only and within 1 to 3600', () => {
+  it('keeps what was typed, for images only', () => {
     const state = addAdvertisements(emptyState(), [image, video])
     const [img, vid] = state.items
-    expect(setOverride(state, img.key, 20).items[0].override).toBe(20)
-    expect(setOverride(state, vid.key, 20)).toEqual(state)
-    expect(setOverride(state, img.key, 0)).toBe(state)
-    expect(setOverride(state, img.key, 3601)).toBe(state)
-    expect(setOverride(state, img.key, 2.5)).toBe(state)
-    expect(setOverride(setOverride(state, img.key, 20), img.key, null).items[0].override).toBeNull()
+    expect(setOverride(state, img.key, '20').items[0].overrideText).toBe('20')
+    expect(setOverride(state, img.key, '4000').items[0].overrideText).toBe('4000')
+    expect(setOverride(state, img.key, '2.5').items[0].overrideText).toBe('2.5')
+    expect(setOverride(state, vid.key, '20')).toEqual(state)
+  })
+
+  it('accepts whole seconds from 1 to 3600, or nothing', () => {
+    expect(parseOverride('')).toEqual({ value: null, error: null })
+    expect(parseOverride(' 20 ')).toEqual({ value: 20, error: null })
+    expect(parseOverride('3600').value).toBe(3600)
+    for (const bad of ['0', '3601', '4000', '2.5', '1e3', '-5', 'abc', '+5', '0x10', '1 0']) {
+      expect(parseOverride(bad).error, bad).toMatch(/1 to 3600/)
+    }
+  })
+
+  it('flags an invalid override, which blocks nothing in the request but is reported', () => {
+    let state = addAdvertisements(emptyState(), [image, video])
+    expect(hasInvalidOverride(state.items)).toBe(false)
+    state = setOverride(state, state.items[0].key, '4000')
+    expect(hasInvalidOverride(state.items)).toBe(true)
+    // An invalid text is never sent as a number.
+    expect(toRequest(state).items?.[0]?.durationSecondsOverride).toBeNull()
+    expect(hasInvalidOverride(setOverride(state, state.items[0].key, '30').items)).toBe(false)
   })
 
   it('makes the list dirty, and an override survives a reorder with its item', () => {
     const state = fromPlaylist(stored())
-    const changed = setOverride(state, state.items[0].key, 30)
+    const changed = setOverride(state, state.items[0].key, '30')
     expect(isDirty(changed)).toBe(true)
-    expect(moveItem(changed, 0, 1).items[1].override).toBe(30)
+    expect(moveItem(changed, 0, 1).items[1].overrideText).toBe('30')
+    expect(isDirty(setOverride(state, state.items[0].key, ' 20 '))).toBe(false)
   })
 })
 
@@ -130,7 +150,7 @@ describe('durations', () => {
     const state = addAdvertisements(emptyState(), [image, video])
     const [img, vid] = state.items
     expect(effectiveSeconds(img, state.picked)).toBe(15)
-    expect(effectiveSeconds(setOverride(state, img.key, 20).items[0], state.picked)).toBe(20)
+    expect(effectiveSeconds(setOverride(state, img.key, '20').items[0], state.picked)).toBe(20)
     expect(effectiveSeconds(vid, state.picked)).toBe(21)
   })
 
@@ -197,7 +217,7 @@ describe('the save request', () => {
   })
 
   it('a saved response becomes the new baseline', () => {
-    const edited = setOverride(fromPlaylist(stored()), 'item-0', 30)
+    const edited = setOverride(fromPlaylist(stored()), 'item-0', '30')
     expect(isDirty(edited)).toBe(true)
     const savedResponse = stored()
     savedResponse.items[1].durationSecondsOverride = 30

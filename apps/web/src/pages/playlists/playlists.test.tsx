@@ -181,6 +181,56 @@ describe('playlist editor', () => {
     expect(screen.queryByText('Someone else changed this playlist while you were editing it.')).not.toBeInTheDocument()
   })
 
+  it('locks the form while a save is in flight, so no edit is lost and Save is not sent twice', async () => {
+    let release: (response: Response) => void = () => {}
+    const fetchMock = stubApi({
+      [`GET ${path}`]: () => json(playlist(), 200, { ETag: '"5"' }),
+      [`PUT ${path}`]: () => new Promise<Response>((resolve) => (release = resolve)),
+    })
+    renderApp(`/playlists/${playlistId}`)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: 'Move item 1 down' }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('button', { name: 'Saving…' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Move item 2 up' })).toBeDisabled()
+    expect(screen.getByLabelText('Name')).toBeDisabled()
+    expect(screen.getByLabelText(/Duration \(s\)/)).toBeDisabled()
+
+    release(json(playlist({ items: playlist().items.toReversed() }), 200, { ETag: '"6"' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    expect(callsTo(fetchMock, 'PUT', path)).toHaveLength(1)
+    expect(screen.getByLabelText('Name')).toBeEnabled()
+  })
+
+  it('shows an invalid duration where it is typed and blocks Save until it is fixed', async () => {
+    const fetchMock = stubApi({
+      [`GET ${path}`]: () => json(playlist(), 200, { ETag: '"5"' }),
+      [`PUT ${path}`]: () => json(playlist(), 200, { ETag: '"6"' }),
+    })
+    renderApp(`/playlists/${playlistId}`)
+    const user = userEvent.setup()
+
+    const duration = await screen.findByLabelText(/Duration \(s\)/)
+    await user.type(duration, '4000')
+    // Kept as typed, not clamped or dropped.
+    expect(duration).toHaveValue('4000')
+    expect(duration).toHaveAccessibleDescription(/whole seconds from 1 to 3600/)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+
+    await user.clear(duration)
+    await user.type(duration, '2.5')
+    expect(duration).toHaveValue('2.5')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+
+    await user.clear(duration)
+    await user.type(duration, '40')
+    expect(duration).not.toHaveAccessibleDescription(/whole seconds/)
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    expect((await callsTo(fetchMock, 'PUT', path)[0].json()).items[0].durationSecondsOverride).toBe(40)
+  })
+
   it('shows the API message next to an item', async () => {
     stubApi({
       [`GET ${path}`]: () => json(playlist(), 200, { ETag: '"5"' }),

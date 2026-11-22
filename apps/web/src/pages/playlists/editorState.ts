@@ -20,8 +20,8 @@ export interface EditorItem {
   name: string
   kind: MediaKind
   enabled: boolean
-  /** Image items only; `null` plays the advertisement's own duration. */
-  override: number | null
+  /** What the user typed in the duration field, as typed; `''` plays the advertisement's own duration. Image items only. */
+  overrideText: string
   /** What the server said this item plays for when the list was loaded; `null` when unknown. */
   serverSeconds: number | null
 }
@@ -61,14 +61,14 @@ export function fromPlaylist(playlist: PlaylistDetail): EditorState {
       name: item.advertisement.name,
       kind: item.advertisement.kind,
       enabled: item.advertisement.enabled,
-      override: item.advertisement.kind === 'image' ? item.durationSecondsOverride : null,
+      overrideText: item.advertisement.kind === 'image' && item.durationSecondsOverride != null ? String(item.durationSecondsOverride) : '',
       serverSeconds: item.effectiveDurationSeconds,
     }))
   return { name: playlist.name, items, picked: {}, saved: signature(playlist.name, items) }
 }
 
 function signature(name: string, items: EditorItem[]) {
-  return JSON.stringify([normalizeName(name), items.map((i) => [i.id, i.advertisementId, i.override])])
+  return JSON.stringify([normalizeName(name), items.map((i) => [i.id, i.advertisementId, i.overrideText.trim()])])
 }
 
 export function isDirty(state: EditorState) {
@@ -100,7 +100,7 @@ export function addAdvertisements(state: EditorState, ads: PickedAdvertisement[]
       name: ad.name,
       kind: ad.media.kind,
       enabled: ad.enabled,
-      override: null,
+      overrideText: '',
       serverSeconds: null,
     }
   })
@@ -128,13 +128,32 @@ export function moveItemByKey(state: EditorState, key: string, offset: number): 
   return from < 0 ? state : moveItem(state, from, from + offset)
 }
 
-/** `null` clears the override. Videos have none, and a value outside 1 to 3600 is not taken. */
-export function setOverride(state: EditorState, key: string, seconds: number | null): EditorState {
-  if (seconds !== null && !(Number.isInteger(seconds) && seconds >= 1 && seconds <= maxOverrideSeconds)) return state
+/** Sets what is typed in an image item's duration field; whatever it is, it is kept as typed (see {@link parseOverride}). */
+export function setOverride(state: EditorState, key: string, text: string): EditorState {
   return {
     ...state,
-    items: state.items.map((i) => (i.key === key && i.kind === 'image' ? { ...i, override: seconds } : i)),
+    items: state.items.map((i) => (i.key === key && i.kind === 'image' ? { ...i, overrideText: text } : i)),
   }
+}
+
+/** The override typed for an item: `value` is `null` for none, `error` says why a text is not 1 to 3600 whole seconds. */
+export function parseOverride(text: string): { value: number | null; error: string | null } {
+  const trimmed = text.trim()
+  if (trimmed === '') return { value: null, error: null }
+  const value = /^\d{1,5}$/.test(trimmed) ? Number(trimmed) : NaN
+  if (!(value >= 1 && value <= maxOverrideSeconds)) {
+    return { value: null, error: `Enter whole seconds from 1 to ${maxOverrideSeconds}, or leave it empty.` }
+  }
+  return { value, error: null }
+}
+
+/** An item's override as the API takes it; `null` when empty or invalid. */
+export function overrideOf(item: EditorItem): number | null {
+  return item.kind === 'image' ? parseOverride(item.overrideText).value : null
+}
+
+export function hasInvalidOverride(items: EditorItem[]) {
+  return items.some((i) => i.kind === 'image' && parseOverride(i.overrideText).error !== null)
 }
 
 /** How long an item plays: an image its override or the advertisement's duration, a video its length rounded up. */
@@ -143,7 +162,8 @@ export function effectiveSeconds(item: EditorItem, timings: Record<string, AdTim
   if (item.kind === 'video') {
     return timing?.durationMs != null ? Math.ceil(timing.durationMs / 1000) : item.serverSeconds
   }
-  if (item.override != null) return item.override
+  const override = overrideOf(item)
+  if (override != null) return override
   return timing?.durationSeconds ?? item.serverSeconds
 }
 
@@ -183,7 +203,7 @@ export function toRequest(state: EditorState): PlaylistRequest {
     items: state.items.map((i) => ({
       id: i.id,
       advertisementId: i.advertisementId,
-      durationSecondsOverride: i.kind === 'image' ? i.override : null,
+      durationSecondsOverride: overrideOf(i),
     })),
   }
 }

@@ -28,6 +28,7 @@ import {
   type AdTiming,
   addAdvertisements,
   disabledItems,
+  hasInvalidOverride,
   type EditorItem,
   type EditorState,
   effectiveSeconds,
@@ -36,7 +37,7 @@ import {
   fromPlaylist,
   isDirty,
   maxNameLength,
-  maxOverrideSeconds,
+  parseOverride,
   moveItem,
   moveItemByKey,
   nameError,
@@ -189,6 +190,9 @@ function PlaylistEditor({
 
   /** Every edit goes through here: it clears an old save's messages (row errors would point at moved rows), except "changed by someone else". */
   function edit(change: (s: EditorState) => EditorState) {
+    // While a save is in flight the form is disabled: an edit now would be overwritten by the saved
+    // version, and resetting the mutation would let Save go out again with the old ETag.
+    if (mutation.isPending) return
     setState(change)
     if (!stale && !mutation.isIdle) mutation.reset()
   }
@@ -199,14 +203,20 @@ function PlaylistEditor({
   const details: Record<string, AdvertisementDetail | undefined> = {}
   const timings: Record<string, AdTiming | undefined> = { ...state.picked }
   adIds.forEach((id, index) => {
-    const ad = detailQueries[index]?.data
+    const ad = detailQueries[index]?.data?.advertisement
     if (!ad) return
     details[id] = ad
     timings[id] = { durationSeconds: ad.durationSeconds, durationMs: ad.media.durationMs }
   })
 
-  const total = totalSeconds(state.items, timings)
-  const disabled = disabledItems(state.items)
+  // The advertisement's current name and state win over what the playlist was loaded with.
+  const items = state.items.map((i) => {
+    const ad = details[i.advertisementId]
+    return ad ? { ...i, name: ad.name, enabled: ad.enabled } : i
+  })
+  const total = totalSeconds(items, timings)
+  const disabled = disabledItems(items)
+  const invalidOverride = hasInvalidOverride(state.items)
   const nameProblem = nameError(state.name)
 
   // A button move re-inserts the row and drops focus with it; the button is focused again after the render.
@@ -224,7 +234,7 @@ function PlaylistEditor({
   function submit(event: FormEvent) {
     event.preventDefault()
     setNameShown(true)
-    if (nameProblem) return
+    if (nameProblem || invalidOverride || mutation.isPending) return
     const body = toRequest(state)
     const onSaved = ({ playlist, etag: next }: StoredPlaylist) => {
       setEtag(next)
@@ -261,7 +271,8 @@ function PlaylistEditor({
       </p>
 
       <form className="mt-6 grid gap-8 lg:grid-cols-2" onSubmit={submit} noValidate>
-        <div className="grid min-w-0 content-start gap-5">
+        <fieldset disabled={mutation.isPending} className="grid min-w-0 content-start gap-5">
+          <legend className="sr-only">Playlist</legend>
           <FormField id="playlist-name" label="Name" errors={nameErrors.length > 0 ? nameErrors : undefined}>
             <Input
               id="playlist-name"
@@ -297,7 +308,7 @@ function PlaylistEditor({
               </p>
             ) : (
               <ItemList
-                state={state}
+                state={{ ...state, items }}
                 timings={timings}
                 canEdit={canEdit}
                 errors={error?.fieldErrors ?? {}}
@@ -307,7 +318,7 @@ function PlaylistEditor({
                 }}
                 onReorder={(from, to) => edit((s) => moveItem(s, from, to))}
                 onRemove={(key) => edit((s) => removeItem(s, key))}
-                onOverride={(key, seconds) => edit((s) => setOverride(s, key, seconds))}
+                onOverride={(key, text) => edit((s) => setOverride(s, key, text))}
               />
             )}
           </div>
@@ -359,7 +370,7 @@ function PlaylistEditor({
                 <Button asChild variant="outline" className="min-h-11 px-4">
                   <Link to="/playlists">{stored ? 'Back to list' : 'Cancel'}</Link>
                 </Button>
-                <Button type="submit" className="min-h-11 px-4" disabled={mutation.isPending || stale || (!!stored && !dirty)}>
+                <Button type="submit" className="min-h-11 px-4" disabled={mutation.isPending || stale || invalidOverride || (!!stored && !dirty)}>
                   {mutation.isPending ? 'Saving…' : stored ? 'Save' : 'Create playlist'}
                 </Button>
                 {stored && (
@@ -378,11 +389,11 @@ function PlaylistEditor({
           )}
 
           {stored && <UsedBy playlistId={stored.playlist.id} initial={stored.playlist.usedByCampaigns} />}
-        </div>
+        </fieldset>
 
         <div className="min-w-0 lg:col-start-2 lg:row-start-1">
           <div className="lg:sticky lg:top-6">
-            <PlaybackSimulation items={state.items} timings={timings} details={details} />
+            <PlaybackSimulation items={items} timings={timings} details={details} />
           </div>
         </div>
       </form>
@@ -441,7 +452,7 @@ function ItemList({
   onMove: (key: string, action: 'up' | 'down') => void
   onReorder: (from: number, to: number) => void
   onRemove: (key: string) => void
-  onOverride: (key: string, seconds: number | null) => void
+  onOverride: (key: string, text: string) => void
 }) {
   // The distance keeps a tap on the handle from starting a drag; touch works because the handle
   // sets touch-action: none.
@@ -506,7 +517,7 @@ function ItemRow({
   errors: string[]
   onMove: (key: string, action: 'up' | 'down') => void
   onRemove: (key: string) => void
-  onOverride: (key: string, seconds: number | null) => void
+  onOverride: (key: string, text: string) => void
 }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id: item.key,
@@ -514,6 +525,8 @@ function ItemRow({
   })
   const position = index + 1
   const overrideId = `override-${item.key}`
+  const typed = item.kind === 'image' ? parseOverride(item.overrideText).error : null
+  const messages = [...(typed ? [typed] : []), ...errors]
 
   return (
     <li
@@ -556,17 +569,15 @@ function ItemRow({
             </label>
             <Input
               id={overrideId}
-              type="number"
               inputMode="numeric"
-              min={1}
-              max={maxOverrideSeconds}
-              step={1}
+              autoComplete="off"
               disabled={!canEdit}
               placeholder={defaultSeconds == null ? '' : String(defaultSeconds)}
               className={`${fieldClass} w-28`}
-              value={item.override ?? ''}
-              aria-invalid={errors.length > 0 ? true : undefined}
-              onChange={(e) => onOverride(item.key, e.target.value === '' ? null : Number(e.target.value))}
+              value={item.overrideText}
+              aria-invalid={messages.length > 0 ? true : undefined}
+              aria-describedby={messages.length > 0 ? `${overrideId}-error` : undefined}
+              onChange={(e) => onOverride(item.key, e.target.value)}
             />
           </div>
         ) : (
@@ -608,7 +619,11 @@ function ItemRow({
           </div>
         )}
       </div>
-      {errors.length > 0 && <p className="text-sm text-destructive">{errors.join(' ')}</p>}
+      {messages.length > 0 && (
+        <p id={`${overrideId}-error`} className="text-sm text-destructive">
+          {messages.join(' ')}
+        </p>
+      )}
     </li>
   )
 }

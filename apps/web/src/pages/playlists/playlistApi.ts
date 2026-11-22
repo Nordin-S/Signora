@@ -1,6 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api, ApiError, type Schemas } from '@/api/client'
+import { advertisementDetailQuery } from '@/pages/advertisements/advertisementApi'
 
 /** The playlist payloads (api-spec.md §4.5). */
 export type PlaylistListItem = Schemas['PlaylistListItem']
@@ -111,7 +112,9 @@ export function useDeletePlaylist(id: string) {
       if (!response.ok) throw new PlaylistWriteError(response.status, error)
     },
     onSuccess: () => {
-      queryClient.removeQueries({ queryKey: detailKey(id) })
+      // Marked stale, not removed: the page showing it is about to navigate away, and removing it
+      // first would flash a loading or not-found state.
+      void queryClient.invalidateQueries({ queryKey: detailKey(id), refetchType: 'none' })
       return queryClient.invalidateQueries({ queryKey: listKey })
     },
   })
@@ -119,22 +122,11 @@ export function useDeletePlaylist(id: string) {
 
 /**
  * The advertisements behind a playlist's items, for what an item does not carry: the media (for
- * the preview), the default duration and the display settings. One `GET` per distinct
- * advertisement.
+ * the preview), the default duration, the display settings and the current name and state. One
+ * query per distinct advertisement, shared with the advertisement editor's cache.
  */
 export function useAdvertisementDetails(ids: string[]) {
-  return useQueries({
-    queries: ids.map((id) => ({
-      queryKey: ['advertisements', 'detail', id, 'for-playlist'],
-      staleTime: 60_000,
-      refetchOnWindowFocus: false,
-      queryFn: async () => {
-        const { data, response } = await api.GET('/api/v1/advertisements/{id}', { params: { path: { id } } })
-        if (!data) throw new ApiError(response.status)
-        return data
-      },
-    })),
-  })
+  return useQueries({ queries: ids.map((id) => advertisementDetailQuery(id)) })
 }
 
 function fieldErrors(error: unknown): Record<string, string[]> {

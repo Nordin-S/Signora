@@ -74,8 +74,8 @@ export function useAdvertisementList(filters: AdvertisementFilters) {
  * `GET /api/v1/advertisements/{id}`, with its `ETag` for the `If-Match` of an update or delete.
  * The editor does not refetch on focus or reconnect; a newer version only matters on save (412).
  */
-export function useAdvertisement(id: string) {
-  return useQuery({
+export function advertisementDetailQuery(id: string) {
+  return {
     queryKey: detailKey(id),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -84,7 +84,11 @@ export function useAdvertisement(id: string) {
       if (!data) throw new ApiError(response.status)
       return { advertisement: data, etag: response.headers.get('ETag') }
     },
-  })
+  }
+}
+
+export function useAdvertisement(id: string) {
+  return useQuery(advertisementDetailQuery(id))
 }
 
 /** `POST /api/v1/advertisements` (Editor+). The response is the detail, with its ETag. */

@@ -68,6 +68,9 @@ export function PlaybackSimulation({
     <div className="grid gap-3">
       <ScreenPreview
         media={ad ? ad.media : null}
+        playback={{ playing }}
+        // Each item, and each lap of the loop, starts its media afresh.
+        mediaKey={`${position.index}:${Math.floor(elapsed / total)}`}
         fit={fit}
         fitInherited={!ad?.fit}
         background={background}
