@@ -3042,7 +3042,6 @@ export interface components {
             /** Format: int32 */
             rotation?: null | number;
             defaultFit?: null | components["schemas"]["Fit"];
-            any?: boolean;
         };
         BulkUpdateDevicesRequest: {
             deviceIds?: null | string[];

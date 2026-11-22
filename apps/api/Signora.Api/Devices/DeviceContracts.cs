@@ -258,6 +258,7 @@ internal sealed class BulkDeviceChanges
     public int? Rotation { get; set { field = value; _sent.Add(nameof(Rotation)); } }
     public Fit? DefaultFit { get; set { field = value; _sent.Add(nameof(DefaultFit)); } }
 
+    [JsonIgnore]
     public bool Any => _sent.Count > 0;
 
     public UpdateDeviceRequest ToUpdate()

@@ -159,6 +159,77 @@ public sealed class DisplayChangeTests(PostgresFixture postgres)
         Assert.Equal((secondId, DeviceDeploymentStatus.Pending), (open.DeploymentId, open.Status));
     }
 
+    /// <summary>The waiting deploy keeps who assigned it and since when, whoever changes the display.</summary>
+    [Fact]
+    public async Task Replacing_the_pending_row_keeps_its_assignor_and_time()
+    {
+        await using var api = await TestApiClient.StartAsync(postgres);
+        var content = await api.ContentAsync();
+        var device = await api.DeviceAsync("A");
+        var campaign = await api.CampaignAsync(content, device);
+        using var first = await api.DeployAsync(campaign);
+        using var turned = await api.SendAsync(HttpMethod.Patch, $"/devices/{device}", new { rotation = 90 });
+        var since = DateTimeOffset.UtcNow.AddHours(-3);
+        await using (var db = api.Db())
+        {
+            await db.DevicePendingAssignments.ExecuteUpdateAsync(
+                s => s.SetProperty(p => p.AssignedAt, since).SetProperty(p => p.AssignedBy, (Guid?)null), Ct);
+        }
+
+        using var again = await api.SendAsync(HttpMethod.Patch, $"/devices/{device}", new { defaultFit = "cover" });
+
+        Assert.Equal(HttpStatusCode.OK, again.StatusCode);
+        await using var check = api.Db();
+        var pending = await check.DevicePendingAssignments.SingleAsync(Ct);
+        Assert.Null(pending.AssignedBy);
+        Assert.Equal(since.ToUnixTimeMilliseconds(), pending.AssignedAt.ToUnixTimeMilliseconds());
+    }
+
+    /// <summary>A pending row that can never resolve must not stop the device from being changed.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_broken_pending_row_does_not_block_a_display_change(bool bulk)
+    {
+        await using var api = await TestApiClient.StartAsync(postgres);
+        var content = await api.ContentAsync();
+        await api.ReadyRotationAsync(content, 90);
+        var device = await api.DeviceAsync("A");
+        var campaign = await api.CampaignAsync(content, device);
+        using var first = await api.DeployAsync(campaign);
+        var firstId = (await ReadAsync(first)).GetProperty("id").GetGuid();
+        await using (var db = api.Db())
+        {
+            await db.Devices.ExecuteUpdateAsync(s => s.SetProperty(d => d.Rotation, (short)180), Ct);
+        }
+
+        // A waiting deploy whose snapshot does not read, marked failed as the resolver would.
+        using var second = await api.DeployAsync(campaign);
+        var secondId = (await ReadAsync(second)).GetProperty("id").GetGuid();
+        await using (var db = api.Db())
+        {
+            await db.Deployments.Where(d => d.Id == secondId).ExecuteUpdateAsync(s => s.SetProperty(d => d.Snapshot, "\"nope\""), Ct);
+            await db.DevicePendingAssignments.ExecuteUpdateAsync(
+                s => s.SetProperty(p => p.Status, PendingAssignmentStatus.Failed).SetProperty(p => p.ErrorCode, "internal_error"), Ct);
+        }
+
+        using var response = bulk
+            ? await api.SendAsync(HttpMethod.Post, "/devices/bulk-update", new { deviceIds = new[] { device }, changes = new { rotation = 90 } })
+            : await api.SendAsync(HttpMethod.Patch, $"/devices/{device}", new { rotation = 90 });
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var check = api.Db();
+        Assert.Equal((short)90, (await check.Devices.SingleAsync(Ct)).Rotation);
+        Assert.Empty(await check.DevicePendingAssignments.ToListAsync(Ct));
+
+        // The open row's deployment was re-resolved for the new rotation.
+        var row = await check.DeviceDeployments.SingleAsync(Ct);
+        Assert.Equal((firstId, DeviceDeploymentStatus.Pending), (row.DeploymentId, row.Status));
+        var manifest = await check.DeploymentManifests.SingleAsync(m => m.Id == row.ManifestId, Ct);
+        using var json = JsonDocument.Parse(manifest.ManifestJson);
+        Assert.Equal(90, json.RootElement.GetProperty("display").GetProperty("rotation").GetInt32());
+    }
+
     [Fact]
     public async Task If_Match_is_honored_when_sent()
     {

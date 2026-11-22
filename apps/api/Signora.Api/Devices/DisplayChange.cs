@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Signora.Core.CrossTenant;
 using Signora.Core.Data;
@@ -38,17 +39,26 @@ internal static class DisplayChange
             return null;
         }
 
-        var pending = await db.DevicePendingAssignments.AsNoTracking()
-            .Where(p => p.DeviceId == device.Id).Select(p => (Guid?)p.DeploymentId).SingleOrDefaultAsync(ct);
+        var pending = await db.DevicePendingAssignments.AsNoTracking().SingleOrDefaultAsync(p => p.DeviceId == device.Id, ct);
         var open = await db.DeviceDeployments.AsNoTracking()
             .Where(dd => dd.DeviceId == device.Id && dd.SupersededAt == null).Select(dd => (Guid?)dd.DeploymentId).SingleOrDefaultAsync(ct);
-        if ((pending ?? open) is not { } deploymentId)
+
+        // A pending row whose deployment or snapshot cannot be read can never be resolved (the resolver marks
+        // such a row failed, internal_error): it must not block the change, so it is dropped, and the open row's
+        // deployment is re-resolved instead.
+        var loaded = pending is null ? null : await TryLoadAsync(db, pending.DeploymentId, ct);
+        if (pending is not null && loaded is null)
+        {
+            await db.DevicePendingAssignments.Where(p => p.DeviceId == device.Id).ExecuteDeleteAsync(ct);
+            pending = null;
+        }
+
+        loaded ??= open is { } openId ? await TryLoadAsync(db, openId, ct) : null;
+        if (loaded is not var (deployment, snapshot))
         {
             return null;
         }
 
-        var deployment = await db.Deployments.AsNoTracking().SingleAsync(d => d.Id == deploymentId, ct);
-        var snapshot = DeploymentSnapshot.FromJson(deployment.Snapshot);
         var state = await db.DeviceStates.AsNoTracking().SingleOrDefaultAsync(s => s.DeviceId == device.Id, ct);
         var plan = (await DevicePlanner.PlanAsync(db, deployment, snapshot, [(device, state)], ct)).Single();
 
@@ -59,11 +69,37 @@ internal static class DisplayChange
             queued += await RotationQueueing.QueueAsync(db, checksum, [device.Rotation], ct);
         }
 
+        // The row is replaced, but a waiting deploy keeps who assigned it and since when.
         await db.DevicePendingAssignments.Where(p => p.DeviceId == device.Id).ExecuteDeleteAsync(ct);
-        db.DevicePendingAssignments.Add(new DevicePendingAssignment { DeviceId = device.Id, DeploymentId = deploymentId, AssignedBy = userId });
+        var replaced = new DevicePendingAssignment { DeviceId = device.Id, DeploymentId = deployment.Id, AssignedBy = pending is null ? userId : pending.AssignedBy };
+        if (pending is not null)
+        {
+            replaced.AssignedAt = pending.AssignedAt;
+        }
+
+        db.DevicePendingAssignments.Add(replaced);
         await db.SaveChangesAsync(ct);
 
         var outcome = await resolver.ResolveOnceAsync(db, db.Tenant.OrganizationId!.Value, device.Id, ct);
         return new Reresolution(outcome is PendingResolution.Waiting or PendingResolution.Failed, queued);
+    }
+
+    /// <summary>The deployment and its snapshot, or null when either cannot be read (a deployment that is gone, a snapshot that does not parse).</summary>
+    private static async Task<(Deployment, DeploymentSnapshot)?> TryLoadAsync(SignoraDbContext db, Guid deploymentId, CancellationToken ct)
+    {
+        var deployment = await db.Deployments.AsNoTracking().SingleOrDefaultAsync(d => d.Id == deploymentId, ct);
+        if (deployment is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return (deployment, DeploymentSnapshot.FromJson(deployment.Snapshot));
+        }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentException or NullReferenceException)
+        {
+            return null;
+        }
     }
 }

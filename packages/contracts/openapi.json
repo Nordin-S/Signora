@@ -3364,9 +3364,6 @@
                 "$ref": "#/components/schemas/Fit"
               }
             ]
-          },
-          "any": {
-            "type": "boolean"
           }
         }
       },
