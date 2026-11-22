@@ -23,13 +23,14 @@ import {
 /** `/settings`: the organization (api-spec.md §4.1). Everyone reads it; only the Owner changes it. */
 export function SettingsPage() {
   const query = useOrganizationSettings()
-  const { data: me } = useMe()
+  const { data: me, error: meError, refetch: refetchMe } = useMe()
   // The form remounts, from the latest data, only when the user asks for the latest version.
   const [generation, setGeneration] = useState(0)
   const [reloadError, setReloadError] = useState<Error | null>(null)
 
   async function reload() {
     const result = await query.refetch()
+    if (!me) void refetchMe()
     if (result.isError) {
       setReloadError(result.error)
       return
@@ -38,7 +39,7 @@ export function SettingsPage() {
     setGeneration((g) => g + 1)
   }
 
-  const loadError = reloadError ?? (query.data ? null : query.error)
+  const loadError = reloadError ?? (query.data ? null : query.error) ?? (me ? null : meError)
   if (loadError || !query.data || !me) {
     if (!loadError) {
       return (
@@ -115,7 +116,7 @@ function SettingsForm({
       defaultBackgroundColor: color,
       fallbackAssetId: fallbackId,
     }
-    update.mutateAsync({ settings, etag: baseEtag }).then((result) => setBaseEtag(result.etag), () => {})
+    update.mutateAsync({ settings, etag: baseEtag }).then((result) => setBaseEtag((previous) => result.etag ?? previous), () => {})
   }
 
   return (
@@ -137,13 +138,15 @@ function SettingsForm({
             <Input
               id="org-name"
               required
-              maxLength={200}
               autoComplete="off"
               className={fieldClass}
               value={name}
               aria-invalid={fieldErrors.name ? true : undefined}
               aria-describedby={fieldErrors.name ? 'org-name-error' : undefined}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => {
+                update.reset()
+                setName(e.target.value)
+              }}
             />
           </FormField>
 
@@ -157,8 +160,12 @@ function SettingsForm({
               id="org-fit"
               className={selectClass}
               value={fit}
-              aria-describedby="org-fit-hint"
-              onChange={(e) => setFit(e.target.value as Fit)}
+              aria-invalid={fieldErrors.defaultFit ? true : undefined}
+              aria-describedby={fieldErrors.defaultFit ? 'org-fit-hint org-fit-error' : 'org-fit-hint'}
+              onChange={(e) => {
+                update.reset()
+                setFit(e.target.value as Fit)
+              }}
             >
               {fits.map((f) => (
                 <NativeSelectOption key={f} value={f}>
@@ -180,8 +187,12 @@ function SettingsForm({
                 type="color"
                 className="h-11 w-16 cursor-pointer rounded-md border bg-transparent p-1"
                 value={color}
-                aria-describedby="org-background-hint"
-                onChange={(e) => setColor(e.target.value)}
+                aria-invalid={fieldErrors.defaultBackgroundColor ? true : undefined}
+                aria-describedby={fieldErrors.defaultBackgroundColor ? 'org-background-hint org-background-error' : 'org-background-hint'}
+                onChange={(e) => {
+                update.reset()
+                setColor(e.target.value)
+              }}
               />
               <span className="font-mono">{color}</span>
             </label>
@@ -209,11 +220,12 @@ function SettingsForm({
                   id="org-fallback"
                   kind="image"
                   value={picked}
-                  describedBy="org-fallback-hint"
+                  describedBy={fieldErrors.fallbackAssetId ? 'org-fallback-hint org-fallback-error' : 'org-fallback-hint'}
                   invalid={!!fieldErrors.fallbackAssetId}
                   triggerLabel={fallbackId ? 'Change image' : 'Choose image'}
                   hideSummary
                   onChange={(media) => {
+                    update.reset()
                     setPicked(media)
                     setFallbackId(media.id)
                   }}
@@ -224,6 +236,7 @@ function SettingsForm({
                     variant="outline"
                     className="min-h-11 w-full px-4 sm:w-fit"
                     onClick={() => {
+                      update.reset()
                       setPicked(null)
                       setFallbackId(null)
                     }}

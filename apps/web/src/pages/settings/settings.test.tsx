@@ -164,6 +164,19 @@ describe('settings', () => {
     expect(screen.queryByRole('button', { name: 'Choose image' })).not.toBeInTheDocument()
   })
 
+  it('clears "Saved." on the next edit', async () => {
+    const user = userEvent.setup()
+    const patch = patchHandler()
+    stubApi({ 'GET /api/v1/organization': getOrganization(), 'PATCH /api/v1/organization': patch.handler })
+    renderApp('/settings')
+
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    await screen.findByText('Saved.')
+    await user.type(screen.getByLabelText('Name'), 'x')
+
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
+  })
+
   it('offers a retry when the settings cannot be loaded', async () => {
     stubApi({ 'GET /api/v1/organization': () => new Response(null, { status: 500 }) })
     renderApp('/settings')
