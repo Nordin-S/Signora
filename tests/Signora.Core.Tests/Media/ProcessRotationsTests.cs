@@ -263,12 +263,12 @@ public sealed class ProcessRotationsTests(PostgresFixture postgres, GarageFixtur
     }
 
     [Fact]
-    public async Task Video_claim_expires_after_four_times_its_duration_plus_ten_minutes_and_the_margin()
+    public async Task Video_claim_expires_after_eight_times_its_duration_plus_ten_minutes_and_the_margin()
     {
         var organizationId = await OrganizationAsync();
         var (rendition, _) = await VideoRenditionAsync(organizationId, 320, 180);
-        // 1 s of video: 4 s + 10 min + the margin.
-        var threshold = TimeSpan.FromSeconds(4) + TimeSpan.FromMinutes(10) + RotationClaims.ExpiryMargin;
+        // 1 s of video: 8 s + 10 min + the margin.
+        var threshold = TimeSpan.FromSeconds(8) + TimeSpan.FromMinutes(10) + RotationClaims.ExpiryMargin;
         var live = await QueueAsync(organizationId, rendition.ChecksumSha256, 90, RotationStatus.Processing, threshold - TimeSpan.FromSeconds(10), attempts: 1);
         var expired = await QueueAsync(organizationId, rendition.ChecksumSha256, 180, RotationStatus.Processing, threshold + TimeSpan.FromSeconds(10), attempts: 1);
 
