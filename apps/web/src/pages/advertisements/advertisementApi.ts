@@ -160,13 +160,13 @@ export function useOrganization() {
  * Ready media for the picker (api-spec.md §4.3: an advertisement needs a ready asset), newest
  * first, a page at a time.
  */
-export function useReadyMedia(q: string) {
+export function useReadyMedia(q: string, kind?: MediaKind) {
   return useInfiniteQuery({
-    queryKey: ['media', 'list', { q, status: 'ready' }],
+    queryKey: ['media', 'list', { q, status: 'ready', kind }],
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam }) => {
       const { data, response } = await api.GET('/api/v1/media', {
-        params: { query: { q: q.trim() || undefined, status: 'ready', cursor: pageParam } },
+        params: { query: { q: q.trim() || undefined, kind, status: 'ready', cursor: pageParam } },
       })
       if (!data) throw new ApiError(response.status)
       return data

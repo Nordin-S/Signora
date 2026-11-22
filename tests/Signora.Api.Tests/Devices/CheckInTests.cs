@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Signora.Core.Devices;
+using Signora.Core.Media;
 using Signora.Core.Organizations;
 using Signora.Testing;
 
@@ -68,6 +69,54 @@ public sealed class CheckInTests(PostgresFixture postgres)
         modes = new[] { "3840x2160@60", "1920x1080@60" },
         hostname = "dropped too",
     };
+
+    [Fact]
+    public async Task The_fallback_is_the_rendition_for_the_devices_rotation_once_it_is_ready()
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (asset, rendition) = await postgres.ImageAssetAsync(world.Tenant.Organization.Id);
+        await using (var db = world.Db())
+        {
+            var organization = await db.CurrentOrganization.SingleAsync(Ct);
+            organization.FallbackAssetId = asset.Id;
+            await db.SaveChangesAsync(Ct);
+        }
+
+        var (_, landscape) = await world.PairedDeviceAsync();
+        var (_, portrait) = await world.PairedDeviceAsync(rotation: 90);
+
+        Assert.Equal(("sha256:" + rendition.ChecksumSha256, "image/jpeg"), await FallbackAsync(world, landscape));
+        // The rotated rendition is queued, not ready: black until it is.
+        await using (var db = world.Db())
+        {
+            db.RotatedRenditions.Add(new RotatedRendition { BaseChecksum = rendition.ChecksumSha256, Rotation = 90 });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        Assert.Null(await FallbackAsync(world, portrait));
+        var rotated = Seed.Checksum();
+        await using (var db = world.Db())
+        {
+            var row = await db.RotatedRenditions.SingleAsync(Ct);
+            row.Status = RotationStatus.Ready;
+            row.StorageKey = $"renditions/{world.Tenant.Organization.Id}/{rotated}.jpg";
+            row.ChecksumSha256 = rotated;
+            row.SizeBytes = 1000;
+            await db.SaveChangesAsync(Ct);
+        }
+
+        Assert.Equal(("sha256:" + rotated, "image/jpeg"), await FallbackAsync(world, portrait));
+    }
+
+    private static async Task<(string Checksum, string MimeType)?> FallbackAsync(World world, string token)
+    {
+        using var response = await world.CheckInAsync(token, Body());
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var fallback = (await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("config").GetProperty("fallback");
+        return fallback.ValueKind == JsonValueKind.Null
+            ? null
+            : (fallback.GetProperty("checksum").GetString()!, fallback.GetProperty("mimeType").GetString()!);
+    }
 
     [Fact]
     public async Task A_check_in_records_the_state_and_answers_with_config_and_the_device()

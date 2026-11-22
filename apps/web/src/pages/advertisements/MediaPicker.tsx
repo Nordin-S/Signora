@@ -19,9 +19,21 @@ export function MediaPicker({
   disabled,
   invalid,
   describedBy,
+  kind,
+  id = 'ad-media',
+  triggerLabel,
+  hideSummary,
 }: {
   value: AdvertisementMedia | null
   onChange: (media: AdvertisementMedia) => void
+  /** Offers only this kind (the organization's fallback is an image). */
+  kind?: AdvertisementMedia['kind']
+  /** The id of the trigger button, for a label to point at. */
+  id?: string
+  /** Replaces "Choose media" / "Change media" on the button. */
+  triggerLabel?: string
+  /** The caller shows the chosen media itself. */
+  hideSummary?: boolean
   disabled?: boolean
   invalid?: boolean
   describedBy?: string
@@ -29,28 +41,35 @@ export function MediaPicker({
   const [open, setOpen] = useState(false)
   return (
     <div className="grid gap-3">
-      {value ? <MediaSummary media={value} /> : <p className="text-sm text-muted-foreground">No media chosen.</p>}
+      {hideSummary ? null : value ? (
+        <MediaSummary media={value} />
+      ) : (
+        <p className="text-sm text-muted-foreground">No media chosen.</p>
+      )}
       {!disabled && (
         <Sheet open={open} onOpenChange={setOpen}>
           <SheetTrigger asChild>
             <Button
-              id="ad-media"
+              id={id}
               type="button"
               variant="outline"
               className="min-h-11 w-full px-4 sm:w-fit"
               aria-invalid={invalid ? true : undefined}
               aria-describedby={describedBy}
             >
-              {value ? 'Change media' : 'Choose media'}
+              {triggerLabel ?? (value ? 'Change media' : 'Choose media')}
             </Button>
           </SheetTrigger>
           <SheetContent className="w-full overflow-y-auto sm:max-w-md">
             <SheetHeader>
               <SheetTitle>Choose media</SheetTitle>
-              <SheetDescription>Ready images and videos from the media library.</SheetDescription>
+              <SheetDescription>
+                {kind === 'image' ? 'Ready images from the media library.' : 'Ready images and videos from the media library.'}
+              </SheetDescription>
             </SheetHeader>
             {open && (
               <MediaChoices
+                kind={kind}
                 onPick={(media) => {
                   onChange(media)
                   setOpen(false)
@@ -64,7 +83,7 @@ export function MediaPicker({
   )
 }
 
-function MediaChoices({ onPick }: { onPick: (media: AdvertisementMedia) => void }) {
+function MediaChoices({ onPick, kind }: { onPick: (media: AdvertisementMedia) => void; kind?: AdvertisementMedia['kind'] }) {
   const [typed, setTyped] = useState('')
   const [q, setQ] = useState('')
   // The search goes to the API after a pause in typing.
@@ -72,7 +91,7 @@ function MediaChoices({ onPick }: { onPick: (media: AdvertisementMedia) => void 
     const timer = setTimeout(() => setQ(typed), 300)
     return () => clearTimeout(timer)
   }, [typed])
-  const list = useReadyMedia(q)
+  const list = useReadyMedia(q, kind)
   const items = list.data?.pages.flatMap((page) => page.items) ?? []
 
   return (

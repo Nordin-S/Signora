@@ -13,6 +13,7 @@ import { DeviceListPage } from '@/pages/devices/DeviceListPage'
 import { MediaDetailPage } from '@/pages/media/MediaDetailPage'
 import { MediaListPage } from '@/pages/media/MediaListPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
+import { SettingsPage } from '@/pages/settings/SettingsPage'
 import { SectionPage } from '@/pages/SectionPage'
 
 /** Sections with pages of their own (below); the rest show a placeholder. One per line, to merge easily. */
@@ -20,6 +21,7 @@ const sectionsWithPages = new Set([
   '/devices',
   '/media',
   '/advertisements',
+  '/settings',
 ])
 
 export const routes: RouteObject[] = [
@@ -48,6 +50,7 @@ export const routes: RouteObject[] = [
           { path: 'advertisements', element: <AdvertisementListPage /> },
           { path: 'advertisements/new', element: <NewAdvertisementPage /> },
           { path: 'advertisements/:id', element: <AdvertisementPage /> },
+          { path: 'settings', element: <SettingsPage /> },
           { path: 'media', element: <MediaListPage /> },
           { path: 'media/:id', element: <MediaDetailPage /> },
           { path: '*', element: <NotFoundPage /> },
