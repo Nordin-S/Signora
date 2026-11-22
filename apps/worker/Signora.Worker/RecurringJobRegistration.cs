@@ -1,10 +1,11 @@
 using Hangfire;
 using Signora.Core.CrossTenant;
+using Signora.Core.Media;
 
 namespace Signora.Worker;
 
 /// <summary>
-/// Registers the maintenance jobs (database-schema.md §4.1) once the database answers. It runs in
+/// Registers the recurring jobs (database-schema.md §4.1) once the database answers. It runs in
 /// the background with a capped backoff, so a database that is down or slow at startup is logged
 /// and retried instead of crashing the worker. Recurring schedules are UTC.
 /// </summary>
@@ -30,6 +31,8 @@ internal sealed partial class RecurringJobRegistration(IServiceProvider services
                 recurring.AddOrUpdate<PruneAuthArtifacts>(PruneAuthArtifacts.JobId, Queue, job => job.RunAsync(CancellationToken.None), PruneAuthArtifacts.Cron);
                 recurring.AddOrUpdate<PruneHeartbeats>(PruneHeartbeats.JobId, Queue, job => job.RunAsync(CancellationToken.None), PruneHeartbeats.Cron);
                 recurring.AddOrUpdate<PurgeStaleUploads>(PurgeStaleUploads.JobId, Queue, job => job.RunAsync(CancellationToken.None), PurgeStaleUploads.Cron);
+                // Enqueues ProcessRotations on the media queue when rows wait (infrastructure.md §4.2).
+                recurring.AddOrUpdate<ScheduleRotations>(ScheduleRotations.JobId, Queue, job => job.RunAsync(CancellationToken.None), ScheduleRotations.Cron);
                 LogRegistered(logger);
                 return;
             }

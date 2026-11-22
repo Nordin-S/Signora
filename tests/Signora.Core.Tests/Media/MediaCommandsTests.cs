@@ -17,6 +17,7 @@ public sealed class MediaCommandsTests
         { "ffprobe", MediaCommands.Ffprobe("in") },
         { "transcode", MediaCommands.Transcode("in", "out.mp4", Plan, 1800) },
         { "frame", MediaCommands.Frame("in", "frame.png", TimeSpan.FromSeconds(1)) },
+        { "rotate", MediaCommands.RotateVideo("in", "out.mp4", 90, 50) },
     };
 
     [Theory]
@@ -80,16 +81,16 @@ public sealed class MediaCommandsTests
     public void Only_network_side_storage_errors_and_transient_database_errors_are_retried()
     {
         var none = CancellationToken.None;
-        Assert.True(ProcessMediaAsset.IsTransientStorage(new HttpRequestException("refused"), none));
-        Assert.True(ProcessMediaAsset.IsTransientStorage(new IOException("reset", new SocketException()), none));
-        Assert.True(ProcessMediaAsset.IsTransientStorage(new AmazonS3Exception("busy") { StatusCode = HttpStatusCode.ServiceUnavailable }, none));
-        Assert.True(ProcessMediaAsset.IsTransientStorage(new TaskCanceledException("sdk timeout"), none));
-        Assert.False(ProcessMediaAsset.IsTransientStorage(new AmazonS3Exception("denied") { StatusCode = HttpStatusCode.Forbidden }, none));
+        Assert.True(MediaJob.IsTransientStorage(new HttpRequestException("refused"), none));
+        Assert.True(MediaJob.IsTransientStorage(new IOException("reset", new SocketException()), none));
+        Assert.True(MediaJob.IsTransientStorage(new AmazonS3Exception("busy") { StatusCode = HttpStatusCode.ServiceUnavailable }, none));
+        Assert.True(MediaJob.IsTransientStorage(new TaskCanceledException("sdk timeout"), none));
+        Assert.False(MediaJob.IsTransientStorage(new AmazonS3Exception("denied") { StatusCode = HttpStatusCode.Forbidden }, none));
         // A full scratch volume is not a storage outage.
-        Assert.False(ProcessMediaAsset.IsTransientStorage(new IOException("No space left on device"), none));
+        Assert.False(MediaJob.IsTransientStorage(new IOException("No space left on device"), none));
 
-        Assert.True(ProcessMediaAsset.IsTransientDatabase(new InvalidOperationException("wrapped", new NpgsqlException("lost", new SocketException()))));
-        Assert.False(ProcessMediaAsset.IsTransientDatabase(new NpgsqlException("syntax")));
+        Assert.True(MediaJob.IsTransientDatabase(new InvalidOperationException("wrapped", new NpgsqlException("lost", new SocketException()))));
+        Assert.False(MediaJob.IsTransientDatabase(new NpgsqlException("syntax")));
     }
 
     [Theory]

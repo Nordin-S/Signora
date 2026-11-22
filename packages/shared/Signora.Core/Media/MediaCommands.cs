@@ -57,12 +57,59 @@ internal static class MediaCommands
             // V, not v: never an attached picture (cover art), the same stream VideoProbe chose.
             "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
             "-vf", string.Join(',', filters),
-            "-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-level:v", "4.1", "-crf", "20",
-            "-maxrate", "12M", "-bufsize", "24M", "-g", plan.Gop.ToString(CultureInfo.InvariantCulture),
+            .. H264(plan.Gop),
             "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
             "-movflags", "+faststart", "-t", (maxSeconds + 1).ToString(CultureInfo.InvariantCulture), output,
         ];
     }
+
+    /// <summary>
+    /// A rotated rendition of an <c>h264_1080p30</c> rendition (infrastructure.md §4.2): turned
+    /// clockwise by <paramref name="rotation"/>, with the same encoder settings and the base
+    /// rendition's keyframe interval, the audio copied. No scaling, frame-rate or HDR filters.
+    /// </summary>
+    public static List<string> RotateVideo(string input, string output, short rotation, int gop) =>
+    [
+        "-hide_banner", "-nostdin", "-y", "-v", "error", .. InputWhitelist, "-i", input,
+        "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
+        "-vf", rotation switch
+        {
+            90 => "transpose=clock,format=yuv420p",
+            180 => "hflip,vflip,format=yuv420p",
+            270 => "transpose=cclock,format=yuv420p",
+            _ => throw new ArgumentOutOfRangeException(nameof(rotation), rotation, "Only quarter turns."),
+        },
+        .. H264(gop),
+        "-c:a", "copy",
+        "-movflags", "+faststart", output,
+    ];
+
+    /// <summary>
+    /// A rotated rendition of an <c>image_1080p</c> rendition: <c>vips rot</c> turns clockwise, with
+    /// <c>image_1080p</c>'s output options.
+    /// </summary>
+    public static List<string> RotateImage(string input, string output, bool alpha, short rotation) =>
+    [
+        "rot", input, ImageOutput(output, alpha),
+        rotation switch
+        {
+            90 => "d90",
+            180 => "d180",
+            270 => "d270",
+            _ => throw new ArgumentOutOfRangeException(nameof(rotation), rotation, "Only quarter turns."),
+        },
+    ];
+
+    /// <summary>The <c>h264_1080p30</c> encoder settings, with a keyframe every <paramref name="gop"/> frames.</summary>
+    private static string[] H264(int gop) =>
+    [
+        "-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-level:v", "4.1", "-crf", "20",
+        "-maxrate", "12M", "-bufsize", "24M", "-g", gop.ToString(CultureInfo.InvariantCulture),
+    ];
+
+    /// <summary><c>image_1080p</c>'s output options: JPEG, or PNG for a source with alpha.</summary>
+    private static string ImageOutput(string output, bool alpha) =>
+        output + (alpha ? "[compression=6,strip]" : "[Q=88,strip,optimize_coding]");
 
     /// <summary>One frame of the rendition at <paramref name="at"/>, as PNG, for the thumbnail.</summary>
     public static List<string> Frame(string input, string output, TimeSpan at) =>
@@ -82,7 +129,7 @@ internal static class MediaCommands
     public static List<string> ImageRendition(string input, string output, bool alpha, int boxWidth, int boxHeight) =>
     [
         "thumbnail", input,
-        output + (alpha ? "[compression=6,strip]" : "[Q=88,strip,optimize_coding]"),
+        ImageOutput(output, alpha),
         boxWidth.ToString(CultureInfo.InvariantCulture),
         "--height", boxHeight.ToString(CultureInfo.InvariantCulture),
         "--size", "down",

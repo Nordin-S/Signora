@@ -587,7 +587,7 @@ Implementation in `Signora.Core` (`Tenancy/`):
 | `PartitionMaintenance` | daily 03:20 UTC | Create `playback_event` partitions for the next 2 months; detach and drop partitions older than 13 months; delete default-partition rows older than 13 months by `received_at` |
 | `PurgeStaleUploads` | daily 03:30 UTC | Assets in `uploading` for over 24 h: delete the object if present, then the row |
 | `PurgeDeletedMedia` | daily 03:40 UTC | See §4.3 |
-| `ProcessRotations` | every minute, and enqueued after a commit that queued rows | infrastructure.md §4.2 |
+| `ScheduleRotations` | every minute | Requeue expired `rotated_rendition` claims; enqueue `ProcessRotations` (queue `media`, at most one waiting or running) when rows are queued. It is also enqueued after a commit that queued rows (infrastructure.md §4.2) |
 
 ### 4.2 Deletion guards (API, `409 in_use`)
 
