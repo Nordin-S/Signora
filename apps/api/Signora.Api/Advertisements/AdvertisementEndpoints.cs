@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Signora.Api.Auth;
+using Signora.Api.Errors;
 using Signora.Api.Hosting;
 using Signora.Core.Advertisements;
 using Signora.Core.Audit;
@@ -183,7 +184,17 @@ internal static partial class AdvertisementEndpoints
         CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var ad = await db.Advertisements.SingleOrDefaultAsync(a => a.Id == id, ct);
+        // Locked, like the delete: a playlist write share-locks the advertisement before it adds an
+        // item, so the override check below cannot miss one. The tenant filter applies only outside
+        // the raw SQL (EF wraps it in a subquery, so the lock would come first), so the SQL repeats it.
+        var organizationId = db.Tenant.OrganizationId;
+        var ad = await db.Advertisements
+            .FromSql($"""
+                SELECT *, xmin FROM advertisement
+                WHERE id = {id} AND organization_id = {organizationId}
+                FOR UPDATE
+                """)
+            .SingleOrDefaultAsync(ct);
         if (ad is null)
         {
             return NotFound();
@@ -204,6 +215,12 @@ internal static partial class AdvertisementEndpoints
             if (media is not null)
             {
                 ad.MediaAssetId = media.Id;
+                // Playlist items may override the duration of images only (database-schema.md §2.5).
+                if (media.Kind == MediaKind.Video
+                    && await db.PlaylistItems.AnyAsync(i => i.AdvertisementId == id && i.DurationSecondsOverride != null, ct))
+                {
+                    errors["mediaAssetId"] = ["A playlist item overrides this advertisement's duration. Remove the override from the playlist items first."];
+                }
             }
         }
         else
@@ -279,14 +296,10 @@ internal static partial class AdvertisementEndpoints
             .Select(i => i.PlaylistId).Distinct().OrderBy(p => p).ToListAsync(ct);
         if (playlists.Count > 0)
         {
-            return TypedResults.Problem(
-                statusCode: StatusCodes.Status409Conflict,
-                detail: playlists.Count == 1 ? "The advertisement is used by 1 playlist." : $"The advertisement is used by {playlists.Count} playlists.",
-                extensions: new Dictionary<string, object?>
-                {
-                    ["code"] = "in_use",
-                    ["references"] = playlists.Select(p => new { type = "playlist", id = p }).ToList(),
-                });
+            return Problems.InUse(
+                playlists.Count == 1 ? "The advertisement is used by 1 playlist." : $"The advertisement is used by {playlists.Count} playlists.",
+                "playlist",
+                playlists);
         }
 
         db.Advertisements.Remove(ad);

@@ -207,6 +207,20 @@ public sealed class PlaylistEndpointsTests(PostgresFixture postgres)
         Assert.Equal("Q", (await api.GetAsync(playlist)).Json.GetProperty("name").GetString());
     }
 
+    [Fact]
+    public async Task Put_with_a_blank_if_match_is_428()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var playlist = await api.CreatePlaylistAsync("P");
+
+        using var empty = await api.SendAsync(HttpMethod.Put, $"/playlists/{playlist}", new { name = "Q", items = Array.Empty<object>() }, r => r.Headers.TryAddWithoutValidation("If-Match", ""));
+        using var blank = await api.SendAsync(HttpMethod.Put, $"/playlists/{playlist}", new { name = "Q", items = Array.Empty<object>() }, r => r.Headers.TryAddWithoutValidation("If-Match", " "));
+
+        Assert.Equal(HttpStatusCode.PreconditionRequired, empty.StatusCode);
+        Assert.Equal(HttpStatusCode.PreconditionRequired, blank.StatusCode);
+        Assert.Equal("P", (await api.GetAsync(playlist)).Json.GetProperty("name").GetString());
+    }
+
     // ---- Validation
 
     [Fact]
@@ -405,6 +419,57 @@ public sealed class PlaylistEndpointsTests(PostgresFixture postgres)
         Assert.Equal("in_use", (await ReadAsync(response)).GetProperty("code").GetString());
     }
 
+    // ---- Image to video swap
+
+    [Fact]
+    public async Task An_advertisement_with_an_overridden_playlist_item_cannot_become_a_video()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var ad = await api.AdvertisementAsync(MediaKind.Image, durationSeconds: 10);
+        var video = await api.VideoAssetAsync();
+        var playlist = await api.CreatePlaylistWithOverrideAsync("P", ad, 20);
+
+        using var refused = await api.SendAsync(HttpMethod.Patch, $"/advertisements/{ad}", new { mediaAssetId = video, durationSeconds = (int?)null });
+
+        var problem = await AssertInvalidAsync(refused, "mediaAssetId");
+        Assert.Contains("Remove the override", problem.GetProperty("errors").GetProperty("mediaAssetId")[0].GetString(), StringComparison.Ordinal);
+        await using (var db = api.Db())
+        {
+            Assert.NotEqual(video, (await db.Advertisements.SingleAsync(a => a.Id == ad, Ct)).MediaAssetId);
+        }
+
+        // Without the override the swap goes through, even with the advertisement still in the playlist.
+        var etag = (await api.GetAsync(playlist)).ETag;
+        using var cleared = await api.SendAsync(HttpMethod.Put, $"/playlists/{playlist}", new { name = "P", items = new object[] { new { advertisementId = ad } } }, r => r.Headers.IfMatch.ParseAdd(etag));
+        using var allowed = await api.SendAsync(HttpMethod.Patch, $"/advertisements/{ad}", new { mediaAssetId = video, durationSeconds = (int?)null });
+        Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+    }
+
+    /// <summary>A playlist write that holds the share lock and adds an override: the PATCH waits for it, then sees the override.</summary>
+    [Fact]
+    public async Task A_video_swap_waits_for_a_playlist_write_and_then_sees_its_override()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var ad = await api.AdvertisementAsync(MediaKind.Image, durationSeconds: 10);
+        var video = await api.VideoAssetAsync();
+        var playlist = await api.SeedPlaylistAsync();
+
+        await using var writing = api.Db();
+        await using var transaction = await writing.Database.BeginTransactionAsync(Ct);
+        await writing.Database.ExecuteSqlAsync($"SELECT 1 FROM advertisement WHERE id = {ad} FOR SHARE", Ct);
+        writing.PlaylistItems.Add(new PlaylistItem { PlaylistId = playlist, AdvertisementId = ad, Position = 0, DurationSecondsOverride = 15 });
+        await writing.SaveChangesAsync(Ct);
+
+        var patch = api.SendAsync(HttpMethod.Patch, $"/advertisements/{ad}", new { mediaAssetId = video, durationSeconds = (int?)null });
+        await Task.Delay(500, Ct);
+        Assert.False(patch.IsCompleted);
+        await transaction.CommitAsync(Ct);
+
+        using var response = await patch;
+        await AssertInvalidAsync(response, "mediaAssetId");
+    }
+
     // ---- Concurrency
 
     /// <summary>
@@ -527,6 +592,27 @@ public sealed class PlaylistEndpointsTests(PostgresFixture postgres)
 
             await db.SaveChangesAsync(Ct);
             return ad.Id;
+        }
+
+        /// <summary>A ready video asset of this tenant, not yet used by an advertisement.</summary>
+        public async Task<Guid> VideoAssetAsync()
+        {
+            var ad = await AdvertisementAsync(MediaKind.Video, videoRenditionMs: 5_000);
+            await using var db = Db();
+            var asset = await db.Advertisements.Where(a => a.Id == ad).Select(a => a.MediaAssetId).SingleAsync(Ct);
+            await db.Advertisements.Where(a => a.Id == ad).ExecuteDeleteAsync(Ct);
+            return asset;
+        }
+
+        public async Task<Guid> CreatePlaylistWithOverrideAsync(string name, Guid advertisement, int seconds)
+        {
+            using var response = await SendAsync(HttpMethod.Post, "/playlists", new
+            {
+                name,
+                items = new object[] { new { advertisementId = advertisement, durationSecondsOverride = seconds } },
+            });
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            return (await ReadAsync(response)).GetProperty("id").GetGuid();
         }
 
         public async Task<Guid> CreatePlaylistAsync(string name, params Guid[] advertisements)

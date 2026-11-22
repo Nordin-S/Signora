@@ -383,7 +383,7 @@ CREATE INDEX playlist_item_ad_idx ON playlist_item (advertisement_id);
 
 The application enforces these rules, because they cross tables:
 - Image advertisements need `duration_seconds`; it defaults to 10 in the editor. Video advertisements must leave it `NULL`.
-- `duration_seconds_override` is rejected on items whose advertisement is a video.
+- `duration_seconds_override` is rejected on items whose advertisement is a video. An advertisement whose items carry an override cannot be switched to a video (`PATCH /advertisements` answers `400` on `mediaAssetId`), so the rule holds after the fact too.
 - `PUT /playlists/{id}` replaces the whole item list and rewrites `position` densely from 0. The deferred unique constraint lets that happen in one transaction. The playlist's `xmin` is the `If-Match` token, so the update also bumps `playlist.updated_at` to change it.
 
 ### 2.6 Campaigns and deployments
@@ -592,8 +592,8 @@ Implementation in `Signora.Core` (`Tenancy/`):
 ### 4.2 Deletion guards (API, `409 in_use`)
 
 - Media asset: blocked while any advertisement references it, and while it is the organization's fallback (`organization.fallback_asset_id`; that foreign key stays `NO ACTION`, so the purge in §4.3 never meets a deleted fallback). Deleting sets `deleted_at` and hides it everywhere: `MediaAsset` has a second named query filter, `soft_delete` (`deleted_at IS NULL`), next to `tenant`. Two jobs in `Signora.Core/CrossTenant/` bypass it: the purge job (§4.3), with `IgnoreQueryFilters(["soft_delete"])`, which keeps the tenant filter, and `PurgeStaleUploads` (§4.1), with `IgnoreQueryFilters()`, because it runs without a tenant across every organization and also purges unfinished uploads that were deleted. The guard runs in one transaction: `DELETE /media/{id}` locks the asset row (`FOR UPDATE`), then checks the references, then sets `deleted_at`. Whatever starts referencing an asset (an advertisement's `media_asset_id`, and the organization's `fallback_asset_id`) resolves it with `FOR SHARE` in its own transaction, so either it commits first and the delete sees the reference, or it waits and then finds the asset deleted.
-- Advertisement: blocked while any playlist item references it.
-- Playlist: blocked while any campaign references it.
+- Advertisement: blocked while any playlist item references it. `DELETE /advertisements/{id}` locks the row (`FOR UPDATE`, raw SQL that also filters `organization_id`), then checks `playlist_item`, then deletes. A playlist create or `PUT` resolves the advertisements of its items in id order with `FOR SHARE` in its own transaction (after locking its playlist), so either it commits first and the delete sees the item, or it waits and finds the advertisement gone. The same row lock serializes `PATCH /advertisements/{id}`: swapping to a video is refused while an item of the advertisement has `duration_seconds_override` (§2.5), and a playlist write that adds such an override waits for the PATCH and then fails the video check.
+- Playlist: blocked while any campaign references it. `DELETE /playlists/{id}` and `PUT /playlists/{id}` lock the playlist row (`FOR UPDATE`) first; `DELETE` then checks `campaign`. Whatever starts referencing a playlist (a campaign create or update) resolves it with `FOR SHARE` in its own transaction. Lock order everywhere: playlist, then advertisements (by id), then media assets; no path takes them the other way round.
 - Campaign: blocked while any open `device_deployment` or `device_pending_assignment` points at one of its deployments.
 - Device: not deletable in the MVP. Revoked devices are filtered out of the default list.
 

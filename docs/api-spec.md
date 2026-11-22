@@ -273,7 +273,7 @@ Thumbnail and preview redirects are written without the framework's redirect log
 }
 ```
 
-The list returns the same object without `aspectWarnings`. `backgroundColor` is `#rrggbb` and accepts either case; it is stored and returned in lowercase. A PATCH that changes `mediaAssetId` must leave the result valid: swapping an image for a video sends `"durationSeconds": null` with it. An unknown `mediaAssetId` and another organization's are the same `400` (database-schema.md §3, step 6).
+The list returns the same object without `aspectWarnings`. `backgroundColor` is `#rrggbb` and accepts either case; it is stored and returned in lowercase. A PATCH that changes `mediaAssetId` must leave the result valid: swapping an image for a video sends `"durationSeconds": null` with it. The swap is also refused (`400` on `mediaAssetId`) while a playlist item of this advertisement has a `durationSecondsOverride`: remove the override from those items first, nothing is cleared silently. An unknown `mediaAssetId` and another organization's are the same `400` (database-schema.md §3, step 6).
 
 `aspectWarnings` compares the media's aspect ratio with the effective orientation of devices whose desired deployment contains this ad, plus all devices when the ad is new. Until deployments exist (M3), every ad is compared as a new one. "All devices" leaves out revoked ones. The effective orientation is the effective resolution (sync-protocol.md §6.3) turned by the device's rotation; devices are grouped by that rotated resolution. Square media or screens never warn. It is advisory only.
 

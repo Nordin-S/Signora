@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Signora.Api.Auth;
+using Signora.Api.Errors;
 using Signora.Api.Hosting;
 using Signora.Core.Advertisements;
 using Signora.Core.Audit;
@@ -163,7 +164,7 @@ internal static class PlaylistEndpoints
             return NotFound();
         }
 
-        if (http.Request.Headers.IfMatch.Count == 0)
+        if (string.IsNullOrWhiteSpace(http.Request.Headers.IfMatch.ToString()))
         {
             return TypedResults.Problem(
                 statusCode: StatusCodes.Status428PreconditionRequired,
@@ -257,14 +258,10 @@ internal static class PlaylistEndpoints
             .OrderBy(c => c.Id).Select(c => c.Id).ToListAsync(ct);
         if (campaigns.Count > 0)
         {
-            return TypedResults.Problem(
-                statusCode: StatusCodes.Status409Conflict,
-                detail: campaigns.Count == 1 ? "The playlist is used by 1 campaign." : $"The playlist is used by {campaigns.Count} campaigns.",
-                extensions: new Dictionary<string, object?>
-                {
-                    ["code"] = "in_use",
-                    ["references"] = campaigns.Select(c => new { type = "campaign", id = c }).ToList(),
-                });
+            return Problems.InUse(
+                campaigns.Count == 1 ? "The playlist is used by 1 campaign." : $"The playlist is used by {campaigns.Count} campaigns.",
+                "campaign",
+                campaigns);
         }
 
         db.Playlists.Remove(playlist);
