@@ -175,7 +175,8 @@ internal static class DeployEndpoints
         var outcome = await SerializableTransaction.RunAsync(
             db,
             c => DeployOnceAsync(id, requested, userId, db, audit, time, thresholds.Value, http, c),
-            ct);
+            ct,
+            alsoRetry: e => SerializableTransaction.IsUniqueViolationOn(e, VersionKey));
 
         if (outcome.NotFound)
         {
@@ -368,9 +369,12 @@ internal static class DeployEndpoints
 
     /// <summary>
     /// Per campaign, so the first is 1. Uniqueness rests on the <c>(campaign_id, version)</c> unique index
-    /// and the serialization retry (a writer that took the same number fails and starts over), not on the
+    /// and the retry (a writer that took the same number fails, as a serialization failure or, if PostgreSQL
+    /// reports it so, a unique violation of <see cref="VersionKey"/>, and starts over), not on the
     /// campaign lock: a waiter's snapshot can predate the number the lock holder took.
     /// </summary>
+    private const string VersionKey = "deployment_campaign_id_version_key";
+
     private static async Task<int> NextVersionAsync(SignoraDbContext db, Guid campaignId, CancellationToken ct) =>
         (await db.Deployments.Where(d => d.CampaignId == campaignId).MaxAsync(d => (int?)d.Version, ct) ?? 0) + 1;
 

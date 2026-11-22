@@ -24,7 +24,8 @@ public static class SerializableTransaction
         SignoraDbContext db,
         Func<CancellationToken, Task<T>> body,
         CancellationToken ct,
-        int attempts = DefaultAttempts)
+        int attempts = DefaultAttempts,
+        Func<Exception, bool>? alsoRetry = null)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -36,12 +37,29 @@ public static class SerializableTransaction
                 await transaction.CommitAsync(ct);
                 return result;
             }
-            catch (Exception e) when (attempt < attempts && IsConflict(e))
+            catch (Exception e) when (attempt < attempts && (IsConflict(e) || alsoRetry?.Invoke(e) == true))
             {
                 // A short, uneven pause so the writers that collided do not collide again.
                 await Task.Delay(Random.Shared.Next(5, 25 * attempt), ct);
             }
         }
+    }
+
+    /// <summary>
+    /// True for a unique violation (23505) of the constraint <paramref name="constraint"/>, however
+    /// wrapped: for a caller whose conflict PostgreSQL may report that way instead of as 40001.
+    /// </summary>
+    public static bool IsUniqueViolationOn(Exception exception, string constraint)
+    {
+        for (var e = exception; e is not null; e = e.InnerException)
+        {
+            if (e is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } pg && pg.ConstraintName == constraint)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool IsConflict(Exception exception)

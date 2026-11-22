@@ -153,6 +153,26 @@ public sealed class SerializableTransactionTests(PostgresFixture postgres)
         Assert.Equal("kept", (await check.Organizations.SingleAsync(o => o.Id == id, Ct)).Name);
     }
 
+    [Fact]
+    public async Task A_named_unique_violation_is_retried_only_when_the_caller_asks_and_only_that_constraint()
+    {
+        await using var db = postgres.CreateContext();
+        var runs = 0;
+        var collision = new PostgresException("dup", "ERROR", "ERROR", PostgresErrorCodes.UniqueViolation, constraintName: "k1");
+
+        await SerializableTransaction.RunAsync(
+            db,
+            _ => ++runs == 1 ? throw new DbUpdateException("save", collision) : Task.FromResult(0),
+            Ct,
+            alsoRetry: e => SerializableTransaction.IsUniqueViolationOn(e, "k1"));
+
+        Assert.Equal(2, runs);
+        Assert.True(SerializableTransaction.IsUniqueViolationOn(collision, "k1"));
+        Assert.False(SerializableTransaction.IsUniqueViolationOn(collision, "other"));
+        Assert.False(SerializableTransaction.IsUniqueViolationOn(Failure(PostgresErrorCodes.SerializationFailure), "k1"));
+        await Assert.ThrowsAsync<PostgresException>(() => SerializableTransaction.RunAsync<int>(db, _ => throw collision, Ct));
+    }
+
     private static PostgresException Failure(string sqlState) =>
         new("failed", "ERROR", "ERROR", sqlState);
 }
