@@ -12,6 +12,7 @@ using Signora.Api.Hosting;
 using Signora.Core.Auth;
 using Signora.Core.Data;
 using Signora.Core.Devices;
+using Signora.Core.Media;
 
 namespace Signora.Api.Devices;
 
@@ -170,10 +171,43 @@ internal static partial class CheckIn
                     player.CheckInIntervalSeconds,
                     player.InventoryIntervalSeconds,
                     player.PlaybackUploadIntervalSeconds,
-                    // organization.fallback_asset_id resolves to a rendition once media exists (M2).
-                    Fallback: null),
+                    await ResolveFallbackAsync(db, row.Rotation, ct)),
                 new CheckInDevice(row.Name, row.Rotation)));
         }
+    }
+
+    /// <summary>
+    /// The organization's fallback image as a rendition for <paramref name="rotation"/> (sync-protocol.md
+    /// §4, D26): the <c>image_1080p</c> rendition, or its <c>ready</c> rotated rendition for 90, 180 and
+    /// 270. Null (black) without a fallback, or while the rotated rendition is not ready.
+    /// </summary>
+    private static async Task<FallbackRef?> ResolveFallbackAsync(SignoraDbContext db, int rotation, CancellationToken ct)
+    {
+        var assetId = await db.CurrentOrganization.Select(o => o.FallbackAssetId).SingleOrDefaultAsync(ct);
+        if (assetId is null)
+        {
+            return null;
+        }
+
+        var rendition = await db.MediaRenditions.AsNoTracking()
+            .Where(r => r.MediaAssetId == assetId && r.Profile == RenditionProfile.Image_1080p)
+            .Select(r => new { r.ChecksumSha256, r.MimeType })
+            .SingleOrDefaultAsync(ct);
+        if (rendition is null)
+        {
+            return null;
+        }
+
+        if (rotation == 0)
+        {
+            return new FallbackRef("sha256:" + rendition.ChecksumSha256, rendition.MimeType);
+        }
+
+        var rotated = await db.RotatedRenditions.AsNoTracking()
+            .Where(r => r.BaseChecksum == rendition.ChecksumSha256 && r.Rotation == rotation && r.Status == RotationStatus.Ready)
+            .Select(r => r.ChecksumSha256)
+            .SingleOrDefaultAsync(ct);
+        return rotated is null ? null : new FallbackRef("sha256:" + rotated, rendition.MimeType);
     }
 
     /// <summary>Overwrites the reported state with this check-in; an absent <c>inventory</c> keeps the last one.</summary>

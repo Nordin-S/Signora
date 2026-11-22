@@ -27,6 +27,13 @@ internal static class CrossTenantEndpoints
             var body = await response.Content.ReadFromJsonAsync<IdOnly>(ct);
             Assert.Equal(world.A.OrganizationId, body?.Id);
         }),
+        // B's asset answers like one that does not exist (database-schema.md §3, step 6).
+        new("PATCH", "/api/v1/organization", _ => "/api/v1/organization", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Problem>(ct);
+            Assert.Equal(["fallbackAssetId"], body?.Errors.Keys);
+        }, w => new { fallbackAssetId = w.B.MediaAssetId }),
         new("GET", "/api/v1/devices", _ => "/api/v1/devices", async (response, world, ct) =>
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
