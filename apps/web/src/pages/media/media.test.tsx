@@ -5,9 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Me } from '@/lib/session'
 import { owner, renderApp } from '@/test/render'
 
-import { formatSize } from './format'
+import { accept, formatSize } from './format'
 import type { MediaAsset } from './mediaApi'
-import { resetUploads } from './uploads'
+import { holdDropGuard, resetUploads } from './uploads'
 
 const id = '0193a1c2-0000-7000-8000-000000000020'
 
@@ -388,4 +388,163 @@ describe('media detail', () => {
     expect(screen.queryByRole('button', { name: 'Delete' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Process again' })).not.toBeInTheDocument()
   })
+})
+
+/** A file drag event, as the browser sends it to the window. */
+function fileDrag(type: 'dragover' | 'drop') {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [] } })
+  return event
+}
+
+describe('formatting and picking', () => {
+  it('picks the size unit after rounding', () => {
+    expect(formatSize(999)).toBe('999 bytes')
+    expect(formatSize(1_000)).toBe('1.0 KB')
+    expect(formatSize(999_499)).toBe('999 KB')
+    expect(formatSize(999_960)).toBe('1.0 MB')
+    expect(formatSize(9_960_000)).toBe('10 MB')
+    expect(formatSize(2_147_483_648)).toBe('2.1 GB')
+  })
+
+  it('accepts the allowed types by type and by extension', () => {
+    const entries = accept.split(',')
+    for (const entry of ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime']) {
+      expect(entries).toContain(entry)
+    }
+    for (const entry of ['.jpg', '.jpeg', '.png', '.webp', '.mp4', '.mov']) expect(entries).toContain(entry)
+    expect(entries).not.toContain('.m4v')
+  })
+
+  it('keeps a stray file drop from replacing the page while a guard is held', () => {
+    const release = holdDropGuard()
+    const held = fileDrag('drop')
+    window.dispatchEvent(held)
+    expect(held.defaultPrevented).toBe(true)
+
+    release()
+    const free = fileDrag('drop')
+    window.dispatchEvent(free)
+    expect(free.defaultPrevented).toBe(false)
+  })
+})
+
+describe('uploads after completing', () => {
+  const handlers = (detail: () => Response) => ({
+    'GET /api/v1/media': () => json({ items: [], nextCursor: null }),
+    'POST /api/v1/media/uploads': () => json({ asset: asset({ status: 'uploading', renditions: [] }), upload: target }, 201),
+    [`POST /api/v1/media/${id}/complete`]: () => json(asset({ status: 'processing', renditions: [] })),
+    [`GET /api/v1/media/${id}`]: detail,
+  })
+
+  async function uploadOne() {
+    await pick('summer.png', 'image/png')
+    await waitFor(() => expect(FakeXhr.instances).toHaveLength(1))
+    act(() => FakeXhr.instances[0].finish())
+    return screen.getByRole('listitem', { name: 'summer.png' })
+  }
+
+  it('holds the drop guard while an upload runs, even after leaving the media page', async () => {
+    stubApi(handlers(() => json(asset())))
+    const router = renderApp('/media')
+    await pick('summer.png', 'image/png')
+    await waitFor(() => expect(FakeXhr.instances).toHaveLength(1))
+
+    await act(() => router.navigate('/devices'))
+    const running = fileDrag('dragover')
+    window.dispatchEvent(running)
+    expect(running.defaultPrevented).toBe(true)
+
+    act(() => FakeXhr.instances[0].finish())
+    await waitFor(() => {
+      const done = fileDrag('dragover')
+      window.dispatchEvent(done)
+      expect(done.defaultPrevented).toBe(false)
+    })
+  })
+
+  it('says so when the uploaded asset was deleted', async () => {
+    stubApi(handlers(() => json({ code: 'not_found', status: 404, traceId: 't' }, 404)))
+    renderApp('/media')
+    const row = await uploadOne()
+
+    expect(await within(row).findByText('Uploaded, then deleted.')).toBeInTheDocument()
+    expect(within(row).getByRole('button', { name: 'Dismiss summer.png' })).toBeInTheDocument()
+  })
+
+  it('offers to check again when the status cannot be loaded', async () => {
+    let calls = 0
+    stubApi(handlers(() => (++calls === 1 ? new Response(null, { status: 503 }) : json(asset()))))
+    renderApp('/media')
+    const row = await uploadOne()
+
+    expect(await within(row).findByRole('alert')).toHaveTextContent('Uploaded, but its processing status could not be loaded.')
+    await userEvent.click(within(row).getByRole('button', { name: 'Check again' }))
+    expect(await within(row).findByText('Ready')).toBeInTheDocument()
+  })
+
+  it('drops the upload of an asset deleted on its detail page', async () => {
+    stubApi({
+      ...handlers(() => json(asset())),
+      [`DELETE /api/v1/media/${id}`]: () => new Response(null, { status: 204 }),
+    })
+    const router = renderApp('/media')
+    const row = await uploadOne()
+    await userEvent.click(await within(row).findByRole('link', { name: 'View asset' }))
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Delete media' }))
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/media'))
+    expect(screen.queryByRole('region', { name: 'Uploads' })).not.toBeInTheDocument()
+  })
+})
+
+describe('media detail, changing underneath', () => {
+  it('keeps a renamed draft after a 412 and saves it on the newer version', async () => {
+    let version = 7
+    let name = 'summer.png'
+    const fetchMock = stubApi({
+      [`GET /api/v1/media/${id}`]: () => json(asset({ name }), 200, { ETag: `"${version}"` }),
+      [`PATCH /api/v1/media/${id}`]: async (request) => {
+        if (request.headers.get('If-Match') === '"7"') {
+          // Someone else renamed it first.
+          name = 'Other name'
+          version = 8
+          return json({ code: 'precondition_failed', status: 412, traceId: 't' }, 412)
+        }
+        name = (await request.json()).name
+        return json(asset({ name }), 200, { ETag: '"9"' })
+      },
+      'GET /api/v1/media': () => json({ items: [], nextCursor: null }),
+    })
+    renderApp(`/media/${id}`)
+
+    const field = await screen.findByLabelText('Name')
+    await userEvent.clear(field)
+    await userEvent.type(field, 'Summer sale')
+    await userEvent.click(screen.getByRole('button', { name: 'Rename' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Someone else changed this asset in the meantime.')
+    expect(await screen.findByRole('heading', { level: 1, name: 'Other name' })).toBeInTheDocument()
+    expect(field).toHaveValue('Summer sale')
+    expect(screen.getByRole('button', { name: 'Rename' })).toBeEnabled()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Summer sale' })).toBeInTheDocument()
+    const patches = fetchMock.mock.calls.map(([r]) => r).filter((r) => r.method === 'PATCH')
+    expect(patches.map((r) => r.headers.get('If-Match'))).toEqual(['"7"', '"8"'])
+  })
+
+  it('polls an asset that is still uploading until it is ready', async () => {
+    let calls = 0
+    stubApi({
+      [`GET /api/v1/media/${id}`]: () =>
+        json(++calls === 1 ? asset({ status: 'uploading', renditions: [], processedAt: null }) : asset()),
+    })
+    renderApp(`/media/${id}`)
+
+    expect(await screen.findByText('Uploading')).toBeInTheDocument()
+    expect(await screen.findByRole('img', { name: 'Preview of summer.png' }, { timeout: 5_000 })).toBeInTheDocument()
+  }, 10_000)
 })

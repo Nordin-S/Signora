@@ -36,7 +36,46 @@ let nextKey = 0
 
 function publish() {
   snapshot = entries.map((e) => e.upload)
+  guardWhileRunning()
   for (const listener of listeners) listener()
+}
+
+/**
+ * A file dropped where nothing takes it makes the browser open it in place of the dashboard, which
+ * would end every running upload. While a guard is held, such drops do nothing.
+ */
+let guards = 0
+
+function ignoreFileDrop(event: DragEvent) {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault()
+}
+
+export function holdDropGuard() {
+  if (guards++ === 0) {
+    window.addEventListener('dragover', ignoreFileDrop)
+    window.addEventListener('drop', ignoreFileDrop)
+  }
+  let held = true
+  return () => {
+    if (!held) return
+    held = false
+    if (--guards === 0) {
+      window.removeEventListener('dragover', ignoreFileDrop)
+      window.removeEventListener('drop', ignoreFileDrop)
+    }
+  }
+}
+
+let releaseRunningGuard: (() => void) | null = null
+
+/** Uploads outlive the media page, so the guard is held whenever one is still running. */
+function guardWhileRunning() {
+  const running = entries.some((e) => e.upload.phase !== 'uploaded' && e.upload.phase !== 'error')
+  if (running && !releaseRunningGuard) releaseRunningGuard = holdDropGuard()
+  if (!running && releaseRunningGuard) {
+    releaseRunningGuard()
+    releaseRunningGuard = null
+  }
 }
 
 function update(key: string, change: Partial<Upload>) {
@@ -73,6 +112,8 @@ async function run(entry: Entry, queryClient: QueryClient) {
     update(key, { phase: 'completing', loaded: entry.file.size })
     await completeUpload(assetId)
     update(key, { phase: 'uploaded' })
+    // An open detail page of this asset polls again now that it is processing.
+    void queryClient.invalidateQueries({ queryKey: ['media', 'detail', assetId] })
   } catch (error) {
     if (error instanceof StorageUploadError && error.aborted) {
       // Nothing worth keeping: the asset never got its file. Left alone, it would be purged after 24 h.
@@ -159,6 +200,13 @@ export function useUploads() {
   }
 
   return { uploads, add, cancel, dismiss, retry }
+}
+
+/** Forgets the uploads of an asset that was deleted. */
+export function forgetUploadsOf(assetId: string) {
+  for (const entry of entries) if (entry.upload.assetId === assetId) entry.controller.abort()
+  entries = entries.filter((e) => e.upload.assetId !== assetId)
+  publish()
 }
 
 /** For tests: forget every upload. */

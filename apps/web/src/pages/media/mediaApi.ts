@@ -81,7 +81,19 @@ export function useMediaList(filters: MediaFilters) {
   })
 }
 
-/** `GET /api/v1/media/{id}` with its `ETag`, polled while the asset is `processing`. */
+/**
+ * Whether an asset is still changing on its own: its upload or processing is under way, or a
+ * rotated rendition is being made (D26).
+ */
+export function isSettling(asset: MediaAsset) {
+  return (
+    asset.status === 'uploading' ||
+    asset.status === 'processing' ||
+    asset.rotations.some((r) => r.status === 'queued' || r.status === 'processing')
+  )
+}
+
+/** `GET /api/v1/media/{id}` with its `ETag`, polled every 3 s while the asset is settling. */
 export function useMediaAsset(id: string) {
   return useQuery({
     queryKey: detailKey(id),
@@ -90,7 +102,7 @@ export function useMediaAsset(id: string) {
       if (!data) throw new ApiError(response.status)
       return { asset: data, etag: response.headers.get('ETag') }
     },
-    refetchInterval: (query) => (query.state.data?.asset.status === 'processing' ? pollInterval : false),
+    refetchInterval: (query) => (query.state.data && isSettling(query.state.data.asset) ? pollInterval : false),
   })
 }
 
@@ -194,10 +206,17 @@ export function putToStorage(
     xhr.open(target.method, target.url)
     for (const [name, value] of Object.entries(target.headers)) xhr.setRequestHeader(name, value)
     xhr.upload.onprogress = (event) => onProgress(event.loaded, event.lengthComputable ? event.total : file.size)
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new StorageUploadError(false)))
-    xhr.onerror = () => reject(new StorageUploadError(false))
-    xhr.onabort = () => reject(new StorageUploadError(true))
-    signal.addEventListener('abort', () => xhr.abort(), { once: true })
+    const abort = () => xhr.abort()
+    // Removed when the request ends, so the signal does not keep a finished XHR alive.
+    const settle = (error: StorageUploadError | null) => {
+      signal.removeEventListener('abort', abort)
+      if (error) reject(error)
+      else resolve()
+    }
+    xhr.onload = () => settle(xhr.status >= 200 && xhr.status < 300 ? null : new StorageUploadError(false))
+    xhr.onerror = () => settle(new StorageUploadError(false))
+    xhr.onabort = () => settle(new StorageUploadError(true))
+    signal.addEventListener('abort', abort, { once: true })
     xhr.send(file)
   })
 }

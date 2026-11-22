@@ -15,7 +15,7 @@ import { formatDimensions, formatMediaDuration, formatSize, kindLabels, kinds, s
 import { MediaStatusBadge, MediaThumbnail } from './MediaParts'
 import { type MediaAsset, useMediaList } from './mediaApi'
 import { UploadButton, UploadPanel } from './UploadPanel'
-import { useUploads } from './uploads'
+import { holdDropGuard, useUploads } from './uploads'
 
 const filterKeys = ['q', 'kind', 'status'] as const
 type FilterKey = (typeof filterKeys)[number]
@@ -34,6 +34,8 @@ export function MediaListPage() {
   const list = useMediaList(filters)
   const assets = list.data?.pages.flatMap((page) => page.items) ?? []
   const [dragging, setDragging] = useState(false)
+  // A file dropped beside the drop area must not replace the page (uploads.ts).
+  useEffect(() => holdDropGuard(), [])
 
   function setFilter(key: FilterKey, value: string) {
     setParams(

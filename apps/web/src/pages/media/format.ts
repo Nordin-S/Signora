@@ -16,18 +16,24 @@ export const profileLabels: Record<string, string> = {
   image_1080p: 'Image 1080p',
 }
 
-/** The originals the API accepts (database-schema.md §2.4), for the file picker's `accept`. */
-export const acceptedTypes = ['image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/quicktime']
-
+/** The originals the API accepts (database-schema.md §2.4), by extension. */
 const typesByExtension: Record<string, string> = {
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
   webp: 'image/webp',
   mp4: 'video/mp4',
-  m4v: 'video/mp4',
   mov: 'video/quicktime',
 }
+
+/**
+ * The file picker's `accept`: the types, and their extensions for the systems that match files
+ * by name rather than by type.
+ */
+export const accept = [
+  ...new Set(Object.values(typesByExtension)),
+  ...Object.keys(typesByExtension).map((extension) => `.${extension}`),
+].join(',')
 
 /**
  * The MIME type to declare for a picked file: what the browser says, or, when it says nothing
@@ -46,7 +52,9 @@ export function formatSize(bytes: number) {
   if (bytes < 1000) return `${bytes} bytes`
   let value = bytes / 1000
   for (const unit of units) {
-    if (value < 1000 || unit === 'GB') return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${unit}`
+    // The unit is chosen after rounding, so 999 960 bytes reads "1.0 MB", not "1000 KB".
+    const shown = value < 9.95 ? value.toFixed(1) : String(Math.round(value))
+    if (Number(shown) < 1000 || unit === 'GB') return `${shown} ${unit}`
     value /= 1000
   }
   return `${bytes} bytes`

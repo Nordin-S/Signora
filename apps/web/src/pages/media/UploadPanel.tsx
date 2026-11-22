@@ -3,10 +3,11 @@ import { Upload as UploadIcon, X } from 'lucide-react'
 import { useEffect, useId } from 'react'
 import { Link } from 'react-router'
 
+import { ApiError } from '@/api/client'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-import { acceptedTypes, failureText, formatSize } from './format'
+import { accept, failureText, formatSize } from './format'
 import { MediaStatusBadge } from './MediaParts'
 import { useMediaAsset } from './mediaApi'
 import { type Upload, useUploads } from './uploads'
@@ -32,7 +33,7 @@ export function UploadButton({ onFiles }: { onFiles: (files: File[]) => void }) 
         id={id}
         type="file"
         multiple
-        accept={acceptedTypes.join(',')}
+        accept={accept}
         className="sr-only"
         onChange={(event) => {
           const files = [...(event.target.files ?? [])]
@@ -150,7 +151,23 @@ function UploadedAsset({ id }: { id: string }) {
     if (status === 'ready' || status === 'failed') void queryClient.invalidateQueries({ queryKey: ['media', 'list'] })
   }, [status, queryClient])
 
+  // Deleted since, here or elsewhere: whatever was loaded before no longer counts.
+  if (query.error instanceof ApiError && query.error.status === 404) {
+    return <p className="text-sm text-muted-foreground">Uploaded, then deleted.</p>
+  }
   if (!asset) {
+    if (query.isError) {
+      return (
+        <div className="grid gap-2">
+          <p role="alert" className="text-sm text-destructive">
+            Uploaded, but its processing status could not be loaded.
+          </p>
+          <Button variant="outline" className="min-h-11 w-fit px-4" onClick={() => void query.refetch()}>
+            Check again
+          </Button>
+        </div>
+      )
+    }
     return <p className="text-sm text-muted-foreground">Uploaded. Processing…</p>
   }
   return (

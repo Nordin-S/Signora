@@ -38,6 +38,7 @@ import {
   useRenameMedia,
   useReprocessMedia,
 } from './mediaApi'
+import { forgetUploadsOf } from './uploads'
 
 const rotationStatusLabels = { queued: 'Queued', processing: 'Processing', ready: 'Ready', failed: 'Failed' } as const
 
@@ -197,11 +198,12 @@ function Preview({ asset }: { asset: MediaAsset }) {
 function RenameForm({ asset, etag }: { asset: MediaAsset; etag: string | null }) {
   const rename = useRenameMedia(asset.id)
   const [name, setName] = useState(asset.name)
-  // A saved or someone else's new name replaces what the field shows.
+  // A new name from the server (saved here, or someone else's) replaces the field, unless the
+  // field holds an unsaved draft: after a 412 the draft stays, to be saved on the newer version.
   const [seen, setSeen] = useState(asset.name)
   if (seen !== asset.name) {
     setSeen(asset.name)
-    setName(asset.name)
+    if (name.trim() === seen || name.trim() === asset.name) setName(asset.name)
   }
   const error = rename.error instanceof MediaError ? rename.error : null
 
@@ -212,7 +214,7 @@ function RenameForm({ asset, etag }: { asset: MediaAsset; etag: string | null })
 
   const message =
     error?.status === 412
-      ? 'This asset changed in the meantime. Check the name and save again.'
+      ? 'Someone else changed this asset in the meantime. Your name is kept: select Rename to save it.'
       : error?.problem.errors?.name?.[0] ?? (rename.isError ? 'The name could not be saved. Try again.' : null)
 
   return (
@@ -224,7 +226,6 @@ function RenameForm({ asset, etag }: { asset: MediaAsset; etag: string | null })
         <Input
           id="media-name"
           required
-          maxLength={255}
           autoComplete="off"
           className="h-11 text-base md:text-sm"
           value={name}
@@ -314,7 +315,12 @@ function DeleteButton({ asset }: { asset: MediaAsset }) {
             variant="destructive"
             className="min-h-11 px-4"
             disabled={remove.isPending || inUse}
-            onClick={() => remove.mutateAsync().then(() => navigate('/media', { replace: true }), () => {})}
+            onClick={() =>
+              remove.mutateAsync().then(() => {
+                forgetUploadsOf(asset.id)
+                navigate('/media', { replace: true })
+              }, () => {})
+            }
           >
             {remove.isPending ? 'Deleting…' : 'Delete media'}
           </Button>

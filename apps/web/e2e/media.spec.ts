@@ -106,6 +106,9 @@ test('an owner uploads an image and a video, sees them processed, renames and de
   await page.getByRole('button', { name: 'Delete' }).click()
   await page.getByRole('button', { name: 'Delete media' }).click()
   await expect(page).toHaveURL(/\/media$/)
+  // The deleted video leaves the upload list too; the poster stays there, ready.
+  await expect(uploads.getByRole('listitem', { name: `${tag} clip.mp4` })).toHaveCount(0)
+  await expect(uploads.getByRole('listitem', { name: `${tag} poster.png` }).locator('[data-status=ready]')).toBeVisible()
   await page.getByLabel('Search').fill(tag)
   await expect(assetLinks(page, tag)).toHaveCount(1)
   await expect(assetLinks(page, tag)).toContainText(`${tag} renamed poster`)
