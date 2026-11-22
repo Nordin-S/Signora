@@ -103,7 +103,6 @@ internal static class CrossTenantEndpoints
         // B's campaign, with B's device in the body: nothing is deployed (the device is not touched either).
         new("POST", "/api/v1/campaigns/{id:guid}/deploy-preview", w => $"/api/v1/campaigns/{w.B.CampaignId}/deploy-preview", Body: w => new { deviceIds = new[] { w.B.DeviceId } }),
         new("POST", "/api/v1/campaigns/{id:guid}/deploy", w => $"/api/v1/campaigns/{w.B.CampaignId}/deploy", Body: w => new { deviceIds = new[] { w.B.DeviceId } }),
-        // B's deployment, with B's device in the body: nothing is assigned.
         new("GET", "/api/v1/deployments", _ => "/api/v1/deployments", async (response, world, ct) =>
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -111,6 +110,7 @@ internal static class CrossTenantEndpoints
             Assert.Equal([world.A.DeploymentId], body?.Items.Select(i => i.Id));
         }),
         new("GET", "/api/v1/deployments/{id:guid}", w => $"/api/v1/deployments/{w.B.DeploymentId}"),
+        // B's deployment, with B's device in the body: nothing is assigned.
         new("POST", "/api/v1/deployments/{id:guid}/redeploy", w => $"/api/v1/deployments/{w.B.DeploymentId}/redeploy", Body: w => new { deviceIds = new[] { w.B.DeviceId } }),
         new("POST", "/api/v1/media/uploads", _ => "/api/v1/media/uploads", async (response, world, ct) =>
         {

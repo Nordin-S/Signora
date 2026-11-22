@@ -33,6 +33,16 @@ internal sealed record AssignmentResult(
 /// </summary>
 internal static class DeploymentAssignment
 {
+    private const string ManifestKey = "deployment_manifest_deployment_id_content_hash_key";
+    private const string OpenKey = "device_deployment_open_key";
+
+    /// <summary>
+    /// A unique violation PostgreSQL may report instead of a serialization failure when two assignments
+    /// insert the same manifest row (a redeploy of one deployment) or an open row: the caller runs again.
+    /// </summary>
+    public static bool IsKeyRace(Exception exception) =>
+        SerializableTransaction.IsUniqueViolationOn(exception, ManifestKey) || SerializableTransaction.IsUniqueViolationOn(exception, OpenKey);
+
     public static async Task<AssignmentResult> AssignAsync(
         SignoraDbContext db,
         AuditTrail audit,
@@ -79,13 +89,20 @@ internal static class DeploymentAssignment
             queued += await RotationQueueing.QueueAsync(db, checksum, [rotation], ct);
         }
 
-        // Step 4: the devices that got a manifest replace their open row with a pending one.
+        // Step 4: the devices that got a manifest replace their open row with a pending one. A device whose
+        // open row already is this deployment with this manifest keeps it: the bytes and the ETag do not
+        // change, so it would never report again and a new pending row would stay pending.
         var assigned = plans.Where(p => !p.Preparing).ToList();
         Guid[] assignedIds = [.. assigned.Select(p => p.Device.Id).Order()];
+        var openHere = await db.DeviceDeployments.AsNoTracking()
+            .Where(dd => assignedIds.Contains(dd.DeviceId) && dd.SupersededAt == null && dd.DeploymentId == deployment.Id)
+            .ToDictionaryAsync(dd => dd.DeviceId, dd => dd.ManifestId, ct);
+        var changed = assigned.Where(p => openHere.GetValueOrDefault(p.Device.Id) != manifestIds[p.Manifest!.ContentHash]).ToList();
+        Guid[] changedIds = [.. changed.Select(p => p.Device.Id).Order()];
         await db.DeviceDeployments
-            .Where(dd => assignedIds.Contains(dd.DeviceId) && dd.SupersededAt == null)
+            .Where(dd => changedIds.Contains(dd.DeviceId) && dd.SupersededAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(dd => dd.SupersededAt, now), ct);
-        foreach (var plan in assigned)
+        foreach (var plan in changed)
         {
             db.DeviceDeployments.Add(new DeviceDeployment
             {
@@ -97,7 +114,7 @@ internal static class DeploymentAssignment
         }
 
         // Step 5 (D10): the devices join this campaign's audience and leave any other's.
-        var current = await db.CampaignTargets.Where(t => t.CampaignId == campaign.Id).Select(t => t.DeviceId).ToListAsync(ct);
+        var current = await DeployEndpoints.TargetsAsync(db, campaign.Id, ct);
         var targets = await CampaignEndpoints.SetTargetsAsync(db, audit, campaign, [.. current.Union(deployableIds)], time, ct);
         if (targets is not null)
         {

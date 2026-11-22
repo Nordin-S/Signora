@@ -255,6 +255,25 @@ public sealed class DeploymentEndpointsTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_redeploy_leaves_a_device_that_already_has_the_deployment_and_manifest_as_it_is()
+    {
+        await using var api = await Harness.StartAsync(postgres);
+        var device = await api.DeviceAsync("A");
+        var id = await DeployIdAsync(api, await api.CampaignAsync(await api.ContentAsync(), device));
+        var activated = DateTimeOffset.UtcNow.AddMinutes(-5);
+        await using var db = api.Db();
+        await db.DeviceDeployments.ExecuteUpdateAsync(s => s.SetProperty(r => r.Status, DeviceDeploymentStatus.Active).SetProperty(r => r.ActivatedAt, activated), Ct);
+        var before = await db.DeviceDeployments.AsNoTracking().SingleAsync(Ct);
+
+        using var response = await api.SendAsync(HttpMethod.Post, $"/deployments/{id}/redeploy");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var row = await db.DeviceDeployments.AsNoTracking().SingleAsync(Ct);
+        Assert.Equal((before.Id, DeviceDeploymentStatus.Active, before.ActivatedAt, (DateTimeOffset?)null), (row.Id, row.Status, row.ActivatedAt, row.SupersededAt));
+        Assert.Equal("active", DeviceRow(await ReadAsync(response), device).GetProperty("status").GetString());
+    }
+
+    [Fact]
     public async Task Without_a_body_a_redeploy_goes_to_the_deployments_targets_and_skips_revoked_devices()
     {
         await using var api = await Harness.StartAsync(postgres);

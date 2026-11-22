@@ -82,20 +82,20 @@ internal static class DeploymentEndpoints
             from d in query
             join c in db.Campaigns on d.CampaignId equals c.Id
             orderby d.CreatedAt descending, d.Id descending
-            select new { Deployment = d, Campaign = c.Name, TargetCount = d.TargetDeviceIds.Length })
+            select new { d.Id, d.Version, d.CampaignId, d.ItemCount, d.TotalBytes, d.CreatedAt, Campaign = c.Name, TargetCount = d.TargetDeviceIds.Length })
             .Take(size + 1)
             .ToListAsync(ct);
         var page = rows.Take(size).ToList();
-        var next = rows.Count > size ? TimeCursor.For(page[^1].Deployment.CreatedAt, page[^1].Deployment.Id).Encode() : null;
+        var next = rows.Count > size ? TimeCursor.For(page[^1].CreatedAt, page[^1].Id).Encode() : null;
         return TypedResults.Ok(new DeploymentList(
             [.. page.Select(r => new DeploymentListItem(
-                r.Deployment.Id,
-                r.Deployment.Version,
-                new CampaignRef(r.Deployment.CampaignId, r.Campaign),
-                r.Deployment.ItemCount,
-                r.Deployment.TotalBytes,
+                r.Id,
+                r.Version,
+                new CampaignRef(r.CampaignId, r.Campaign),
+                r.ItemCount,
+                r.TotalBytes,
                 r.TargetCount,
-                r.Deployment.CreatedAt))],
+                r.CreatedAt))],
             next));
     }
 
@@ -260,7 +260,8 @@ internal static class DeploymentEndpoints
         var outcome = await SerializableTransaction.RunAsync(
             db,
             c => RedeployOnceAsync(id, requested, userId, db, audit, time, thresholds.Value, http, c),
-            ct);
+            ct,
+            alsoRetry: DeploymentAssignment.IsKeyRace);
 
         if (outcome.NotFound)
         {
@@ -295,7 +296,7 @@ internal static class DeploymentEndpoints
 
         var read = await SerializableTransaction.RunAsync(db, c => StatusAsync(id, db, time, thresholds.Value, c), ct);
         ETags.Set(http, read!.CampaignVersion);
-        return TypedResults.Created($"/api/v1/deployments/{id}", new RedeployResult(read.Status, outcome.Skipped));
+        return TypedResults.Created($"/api/v1/deployments/{id}", RedeployResult.From(read.Status, outcome.Skipped));
     }
 
     private static async Task<RedeployOutcome> RedeployOnceAsync(

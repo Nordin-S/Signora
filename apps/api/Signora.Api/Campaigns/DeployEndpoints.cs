@@ -176,7 +176,7 @@ internal static class DeployEndpoints
             db,
             c => DeployOnceAsync(id, requested, userId, db, audit, time, thresholds.Value, http, c),
             ct,
-            alsoRetry: e => SerializableTransaction.IsUniqueViolationOn(e, VersionKey));
+            alsoRetry: e => SerializableTransaction.IsUniqueViolationOn(e, VersionKey) || DeploymentAssignment.IsKeyRace(e));
 
         if (outcome.NotFound)
         {

@@ -161,7 +161,7 @@ With `deviceId`, the device keeps its own settings and the create fields are ign
     "error": null                          // or { "code": "insufficient_storage", "message": "..." }
   },
   "pendingAssignment": null,               // or { "deploymentId", "deploymentVersion", "status": "preparing" | "failed",
-                                           //      "error": null | { "code": "rendition_failed" }, "assignedAt" } (D26)
+                                           //      "error": null | { "code": "rendition_failed" | "internal_error" }, "assignedAt" } (D26)
   "reported": {
     "playerStatus": "playing",             // pairing | idle | playing | fallback | error
     "deploymentId": "0193...",
@@ -395,7 +395,7 @@ Devices pick up the change at their next check-in (≤ 30 s).
   "itemCount": 4, "totalBytes": 48000000,
   "summary": { "total": 12, "preparing": 0, "preparingFailed": 0, "active": 9, "pending": 1, "downloading": 1, "failed": 1, "superseded": 0 },
   // preparing / preparingFailed: devices whose device_pending_assignment points here, listed in devices with
-  // "status": "preparing" or "preparing_failed" (error rendition_failed) and no manifestHash (D26). A device appears once:
+  // "status": "preparing" or "preparing_failed" (error rendition_failed or internal_error) and no manifestHash (D26). A device appears once:
   // one whose open row is this deployment and that waits on a display change for it is listed as preparing
   "devices": [
     { "device": { "id": "...", "name": "Entrance TV", "status": "online" },

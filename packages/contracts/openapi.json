@@ -6463,16 +6463,19 @@
       },
       "RedeployResult": {
         "required": [
+          "id",
+          "version",
+          "campaign",
+          "createdAt",
+          "createdBy",
+          "itemCount",
+          "totalBytes",
+          "summary",
+          "devices",
           "skipped"
         ],
         "type": "object",
         "properties": {
-          "skipped": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SkippedDevice"
-            }
-          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -6513,6 +6516,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DeploymentDeviceRow"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkippedDevice"
             }
           }
         }

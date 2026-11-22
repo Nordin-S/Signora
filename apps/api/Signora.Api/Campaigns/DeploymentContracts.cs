@@ -71,7 +71,7 @@ internal sealed record DeploymentDeviceCounts(
 internal sealed record DeploymentCreator(Guid Id, string Email);
 
 /// <summary>The full status of a deployment: <c>GET /deployments/{id}</c> and the redeploy's <c>201</c>.</summary>
-internal record DeploymentStatus(
+internal sealed record DeploymentStatus(
     Guid Id,
     int Version,
     CampaignRef Campaign,
@@ -83,18 +83,24 @@ internal record DeploymentStatus(
     IReadOnlyList<DeploymentDeviceRow> Devices);
 
 /// <summary>
-/// The redeploy's <c>201</c>: the deployment's status after the assignment, and the devices it left
-/// alone (<c>device_revoked</c>, <c>device_not_activated</c>), as a deploy reports them.
+/// The redeploy's <c>201</c>: the deployment's status after the assignment (the same fields as
+/// <see cref="DeploymentStatus"/>) and the devices it left alone (<c>device_revoked</c>,
+/// <c>device_not_activated</c>), as a deploy reports them.
 /// </summary>
-internal sealed record RedeployResult : DeploymentStatus
+internal sealed record RedeployResult(
+    Guid Id,
+    int Version,
+    CampaignRef Campaign,
+    DateTimeOffset CreatedAt,
+    DeploymentCreator? CreatedBy,
+    int ItemCount,
+    long TotalBytes,
+    DeploymentDeviceCounts Summary,
+    IReadOnlyList<DeploymentDeviceRow> Devices,
+    IReadOnlyList<SkippedDevice> Skipped)
 {
-    public RedeployResult(DeploymentStatus status, IReadOnlyList<SkippedDevice> skipped)
-        : base(status)
-    {
-        Skipped = skipped;
-    }
-
-    public IReadOnlyList<SkippedDevice> Skipped { get; }
+    public static RedeployResult From(DeploymentStatus s, IReadOnlyList<SkippedDevice> skipped) => new(
+        s.Id, s.Version, s.Campaign, s.CreatedAt, s.CreatedBy, s.ItemCount, s.TotalBytes, s.Summary, s.Devices, skipped);
 }
 
 /// <summary><c>POST /deployments/{id}/redeploy</c>; without <see cref="DeviceIds"/> (or null) the deployment's target devices.</summary>

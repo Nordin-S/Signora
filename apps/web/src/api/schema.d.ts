@@ -3713,21 +3713,21 @@ export interface components {
             deviceIds: null | string[];
         };
         RedeployResult: {
-            skipped: components["schemas"]["SkippedDevice"][];
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: int32 */
-            version?: number;
-            campaign?: components["schemas"]["CampaignRef"];
+            version: number;
+            campaign: components["schemas"]["CampaignRef"];
             /** Format: date-time */
-            createdAt?: string;
-            createdBy?: null | components["schemas"]["DeploymentCreator"];
+            createdAt: string;
+            createdBy: null | components["schemas"]["DeploymentCreator"];
             /** Format: int32 */
-            itemCount?: number;
+            itemCount: number;
             /** Format: int64 */
-            totalBytes?: number;
-            summary?: components["schemas"]["DeploymentDeviceCounts"];
-            devices?: components["schemas"]["DeploymentDeviceRow"][];
+            totalBytes: number;
+            summary: components["schemas"]["DeploymentDeviceCounts"];
+            devices: components["schemas"]["DeploymentDeviceRow"][];
+            skipped: components["schemas"]["SkippedDevice"][];
         };
         /** @enum {unknown} */
         RenditionProfile: "h264_1080p30" | "image_1080p";
