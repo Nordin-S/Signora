@@ -54,3 +54,18 @@ export function blockerFix(
       return { to: `/campaigns/${campaign.id}/edit`, label: 'Choose screens' }
   }
 }
+
+/** "12 MB of 48 MB · 2 of 4 files", or null when nothing was reported. */
+export function progressLabel(
+  progress: { bytesDone: number | null; bytesTotal: number | null; filesDone: number | null; filesTotal: number | null } | null,
+) {
+  if (!progress) return null
+  const parts: string[] = []
+  if (progress.bytesDone != null && progress.bytesTotal != null) {
+    parts.push(`${formatBytes(progress.bytesDone) ?? '0 MB'} of ${formatBytes(progress.bytesTotal) ?? '0 MB'}`)
+  }
+  if (progress.filesDone != null && progress.filesTotal != null) {
+    parts.push(`${progress.filesDone} of ${progress.filesTotal} files`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : null
+}

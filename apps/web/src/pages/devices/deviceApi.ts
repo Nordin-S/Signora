@@ -1,6 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api, ApiError, type Schemas } from '@/api/client'
+import { pollInterval } from '@/pages/media/mediaApi'
 
 /** The device list and detail payloads (api-spec.md §4.2). */
 export type DeviceListItem = Schemas['DeviceListItem']
@@ -71,6 +72,14 @@ export function useDevice(id: string, { live = true } = {}) {
     queryKey: detailKey(id),
     refetchOnWindowFocus: live,
     refetchOnReconnect: live,
+    // The detail page follows a deployment on its way to the screen; the edit form does not poll.
+    refetchInterval: (query) => {
+      const device = query.state.data?.device
+      const moving =
+        device?.pendingAssignment?.status === 'preparing' ||
+        (device?.desired != null && ['pending', 'downloading', 'staged'].includes(device.desired.status))
+      return live && moving ? pollInterval : false
+    },
     queryFn: async () => {
       const { data, response } = await api.GET('/api/v1/devices/{id}', { params: { path: { id } } })
       if (!data) throw new ApiError(response.status)

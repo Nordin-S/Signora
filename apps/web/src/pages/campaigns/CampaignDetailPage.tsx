@@ -150,13 +150,19 @@ function History({ campaign }: { campaign: CampaignDetail }) {
       ) : (
         <ul className="mt-3 grid gap-2">
           {campaign.deployments.map((d) => (
-            <li key={d.id} className="rounded-lg border bg-card p-3 text-sm">
-              <span className="font-medium">Version {d.version}</span>
-              <span className="text-muted-foreground">
-                {' '}
-                · {formatDateTime(d.createdAt)} · {d.itemCount} {d.itemCount === 1 ? 'item' : 'items'} · {sizeLabel(d.totalBytes)} ·{' '}
-                {screensLabel(d.targetDeviceCount)}
-              </span>
+            <li key={d.id}>
+              <Link
+                to={`/deployments/${d.id}`}
+                className="block min-h-11 rounded-lg border bg-card p-3 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <span className="font-medium">Version {d.version}</span>
+                <span className="text-muted-foreground">
+                  {' '}
+                  · {formatDateTime(d.createdAt)} · {d.itemCount} {d.itemCount === 1 ? 'item' : 'items'} · {sizeLabel(d.totalBytes)} ·{' '}
+                  {screensLabel(d.targetDeviceCount)}
+                </span>
+                <span className="mt-1 block font-medium underline underline-offset-4">Status and redeploy</span>
+              </Link>
             </li>
           ))}
         </ul>

@@ -10,6 +10,7 @@ import { CampaignDeployPage } from '@/pages/campaigns/CampaignDeployPage'
 import { CampaignDetailPage } from '@/pages/campaigns/CampaignDetailPage'
 import { EditCampaignPage, NewCampaignPage } from '@/pages/campaigns/CampaignFormPage'
 import { CampaignListPage } from '@/pages/campaigns/CampaignListPage'
+import { DeploymentPage } from '@/pages/campaigns/DeploymentPage'
 import { ClaimDevicePage } from '@/pages/devices/ClaimDevicePage'
 import { DeviceDetailPage } from '@/pages/devices/DeviceDetailPage'
 import { EditDevicePage, NewDevicePage } from '@/pages/devices/DeviceFormPage'
@@ -66,6 +67,7 @@ export const routes: RouteObject[] = [
           { path: 'campaigns/:id', element: <CampaignDetailPage /> },
           { path: 'campaigns/:id/edit', element: <EditCampaignPage /> },
           { path: 'campaigns/:id/deploy', element: <CampaignDeployPage /> },
+          { path: 'deployments/:id', element: <DeploymentPage /> },
           { path: 'settings', element: <SettingsPage /> },
           { path: 'media', element: <MediaListPage /> },
           { path: 'media/:id', element: <MediaDetailPage /> },
