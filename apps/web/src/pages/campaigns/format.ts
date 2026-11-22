@@ -1,0 +1,56 @@
+import { formatBytes, formatDateTime } from '@/pages/devices/format'
+
+import type { Blocker } from './campaignApi'
+
+export const screensLabel = (count: number) => `${count} ${count === 1 ? 'screen' : 'screens'}`
+
+/** "v3 · 12 Nov 2026, 10:00", or "Not deployed yet". */
+export function latestLabel(deployment: { version: number; createdAt: string } | null) {
+  return deployment ? `v${deployment.version} · ${formatDateTime(deployment.createdAt)}` : 'Not deployed yet'
+}
+
+export function sizeLabel(bytes: number) {
+  return formatBytes(bytes) ?? '0 MB'
+}
+
+/** Why a device was left out of a deploy (api-spec.md §4.6). */
+export const skippedLabels: Record<string, string> = {
+  device_revoked: 'Revoked',
+  device_not_activated: 'Not activated yet',
+}
+
+const blockerText: Record<string, string> = {
+  playlist_empty: 'The playlist has no advertisements.',
+  advertisement_disabled: 'An advertisement in the playlist is disabled.',
+  media_not_ready: 'The media of an advertisement is not ready yet.',
+  rendition_missing: 'The media of an advertisement has no playable file.',
+  advertisement_invalid: 'An image advertisement has no duration.',
+  no_devices: 'No screen is left to deploy to.',
+}
+
+export function blockerLabel(code: string) {
+  return blockerText[code] ?? `The campaign cannot be deployed (${code}).`
+}
+
+/** Where a blocking reason is fixed: the advertisement, the media, the playlist or the campaign's screens. */
+export function blockerFix(
+  blocker: Blocker,
+  campaign: { id: string; playlistId: string },
+): { to: string; label: string } {
+  switch (blocker.code) {
+    case 'playlist_empty':
+      return { to: `/playlists/${campaign.playlistId}`, label: 'Open the playlist' }
+    case 'media_not_ready':
+    case 'rendition_missing':
+      return blocker.mediaAssetId
+        ? { to: `/media/${blocker.mediaAssetId}`, label: 'Open the media' }
+        : { to: `/playlists/${campaign.playlistId}`, label: 'Open the playlist' }
+    case 'advertisement_disabled':
+    case 'advertisement_invalid':
+      return blocker.advertisementId
+        ? { to: `/advertisements/${blocker.advertisementId}`, label: 'Open the advertisement' }
+        : { to: `/playlists/${campaign.playlistId}`, label: 'Open the playlist' }
+    default:
+      return { to: `/campaigns/${campaign.id}/edit`, label: 'Choose screens' }
+  }
+}
