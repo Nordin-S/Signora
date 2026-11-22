@@ -346,8 +346,11 @@ public sealed class PendingAssignmentResolverTests(PostgresFixture postgres) : I
 
         await using var db = Context(second);
         Assert.Single(await db.DeviceDeployments.ToListAsync(Ct));
+        // The broken row is shown as failed, once; a pass after that leaves it alone.
+        await Resolver().ResolveAllAsync(Ct);
         await using var other = Context(first);
-        Assert.Single(await other.DevicePendingAssignments.ToListAsync(Ct));
+        var pending = await other.DevicePendingAssignments.SingleAsync(Ct);
+        Assert.Equal((PendingAssignmentStatus.Failed, "internal_error"), (pending.Status, pending.ErrorCode));
     }
 
     // ---- Setup

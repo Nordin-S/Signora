@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using Signora.Core.Data;
 using Signora.Core.Deployments;
 using Signora.Core.Media;
@@ -45,6 +46,7 @@ public enum PendingResolution
 public sealed partial class PendingAssignmentResolver(
     DbContextOptions<SignoraDbContext> options, TimeProvider time, ILogger<PendingAssignmentResolver> logger)
 {
+    private const string InternalError = "internal_error";
     private const string ManifestKey = "deployment_manifest_deployment_id_content_hash_key";
 
     /// <summary>
@@ -78,8 +80,59 @@ public sealed partial class PendingAssignmentResolver(
             }
             catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                LogRowFailed(logger, e, deviceId);
+                if (IsTransient(e))
+                {
+                    LogRowTransient(logger, e, deviceId);
+                }
+                else
+                {
+                    await MarkBrokenAsync(organizationId, deviceId, e, ct);
+                }
             }
+        }
+    }
+
+    /// <summary>A database or network failure: the next pass tries again. Anything else is a row that cannot be resolved.</summary>
+    private static bool IsTransient(Exception exception)
+    {
+        for (var e = exception; e is not null; e = e.InnerException)
+        {
+            if (e is NpgsqlException or TimeoutException or IOException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// A row that cannot be resolved (an unreadable snapshot, a deployment that is gone) becomes
+    /// <c>failed</c> with <c>internal_error</c>, so the dashboard shows it, and is logged as an error once;
+    /// later passes find it marked and say nothing.
+    /// </summary>
+    private async Task MarkBrokenAsync(Guid organizationId, Guid deviceId, Exception exception, CancellationToken ct)
+    {
+        try
+        {
+            var tenant = new TenantContext();
+            tenant.Set(organizationId);
+            await using var db = new SignoraDbContext(options, tenant);
+            var changed = await db.DevicePendingAssignments
+                .Where(p => p.DeviceId == deviceId && !(p.Status == PendingAssignmentStatus.Failed && p.ErrorCode == InternalError))
+                .ExecuteUpdateAsync(
+                    s => s
+                        .SetProperty(p => p.Status, PendingAssignmentStatus.Failed)
+                        .SetProperty(p => p.ErrorCode, InternalError),
+                    ct);
+            if (changed > 0)
+            {
+                LogRowBroken(logger, exception, deviceId);
+            }
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            LogRowTransient(logger, e, deviceId);
         }
     }
 
@@ -94,7 +147,7 @@ public sealed partial class PendingAssignmentResolver(
             c => ResolveOnceAsync(db, organizationId, deviceId, c),
             ct,
             alsoRetry: e => SerializableTransaction.IsUniqueViolationOn(e, ManifestKey));
-        if (outcome != PendingResolution.Gone)
+        if (outcome is PendingResolution.Assigned or PendingResolution.Skipped or PendingResolution.Unchanged)
         {
             LogResolved(logger, deviceId, outcome);
         }
@@ -140,7 +193,7 @@ public sealed partial class PendingAssignmentResolver(
 
         if (plan.Manifest is null)
         {
-            return await WaitAsync(db, pending, device.Rotation, plan.Missing, ct);
+            return await WaitAsync(db, deviceId, pending, device.Rotation, plan.Missing, ct);
         }
 
         // Delete first: if the row is not the one that was read (it cannot be, under the lock), nothing is assigned.
@@ -207,8 +260,8 @@ public sealed partial class PendingAssignmentResolver(
     /// fails the row; a failed row none of whose renditions is failed any more (queued again by a new
     /// cause) goes back to <c>preparing</c>.
     /// </summary>
-    private static async Task<PendingResolution> WaitAsync(
-        SignoraDbContext db, DevicePendingAssignment pending, short rotation, IReadOnlyList<string> missing, CancellationToken ct)
+    private async Task<PendingResolution> WaitAsync(
+        SignoraDbContext db, Guid deviceId, DevicePendingAssignment pending, short rotation, IReadOnlyList<string> missing, CancellationToken ct)
     {
         var rows = await db.RotatedRenditions.AsNoTracking()
             .Where(r => r.Rotation == rotation && missing.Contains(r.BaseChecksum))
@@ -233,6 +286,11 @@ public sealed partial class PendingAssignmentResolver(
                         .SetProperty(p => p.Status, target)
                         .SetProperty(p => p.ErrorCode, code),
                     ct);
+            LogStatus(logger, deviceId, target);
+        }
+        else
+        {
+            LogStill(logger, deviceId, target);
         }
 
         return failed ? PendingResolution.Failed : PendingResolution.Waiting;
@@ -247,8 +305,17 @@ public sealed partial class PendingAssignmentResolver(
     [LoggerMessage(LogLevel.Information, "Pending assignment of device {DeviceId} resolved: {Outcome}")]
     private static partial void LogResolved(ILogger logger, Guid deviceId, PendingResolution outcome);
 
-    [LoggerMessage(LogLevel.Error, "Resolving the pending assignment of device {DeviceId} failed; the next pass tries again")]
-    private static partial void LogRowFailed(ILogger logger, Exception exception, Guid deviceId);
+    [LoggerMessage(LogLevel.Information, "Pending assignment of device {DeviceId} is now {Status}")]
+    private static partial void LogStatus(ILogger logger, Guid deviceId, PendingAssignmentStatus status);
+
+    [LoggerMessage(LogLevel.Debug, "Pending assignment of device {DeviceId} is still {Status}")]
+    private static partial void LogStill(ILogger logger, Guid deviceId, PendingAssignmentStatus status);
+
+    [LoggerMessage(LogLevel.Warning, "Resolving the pending assignment of device {DeviceId} failed; the next pass tries again")]
+    private static partial void LogRowTransient(ILogger logger, Exception exception, Guid deviceId);
+
+    [LoggerMessage(LogLevel.Error, "The pending assignment of device {DeviceId} cannot be resolved; marked failed (internal_error)")]
+    private static partial void LogRowBroken(ILogger logger, Exception exception, Guid deviceId);
 
     [LoggerMessage(LogLevel.Error, "Listing pending assignments failed; the next pass tries again")]
     private static partial void LogScanFailed(ILogger logger, Exception exception);
