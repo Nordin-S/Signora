@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -75,7 +75,7 @@ function stubApi(handlers: Record<string, Handler>, me: Me = owner) {
   const fetchMock = vi.fn(async (request: Request) => {
     const url = new URL(request.url)
     if (url.pathname === '/api/v1/me') return json(me)
-    if (url.pathname === '/api/v1/organization') return json(organization)
+    if (url.pathname === '/api/v1/organization' && !handlers['GET /api/v1/organization']) return json(organization)
     const handler = handlers[`${request.method} ${url.pathname}`]
     return handler ? handler(request) : new Response(null, { status: 404 })
   })
@@ -105,6 +105,18 @@ describe('advertisement list', () => {
     expect(url.searchParams.get('q')).toBe('summer')
     expect(url.searchParams.get('kind')).toBe('image')
     expect(url.searchParams.get('enabled')).toBe('true')
+  })
+
+  it('ignores filter values from the URL that the filters do not offer', async () => {
+    const fetchMock = stubApi({ 'GET /api/v1/advertisements': () => json({ items: [listItem()], nextCursor: null }) })
+    renderApp('/advertisements?kind=audio&enabled=maybe')
+
+    await screen.findAllByRole('link', { name: /Summer Promotion/ })
+    const url = new URL(callsTo(fetchMock, 'GET', '/api/v1/advertisements')[0].url)
+    expect(url.searchParams.has('kind')).toBe(false)
+    expect(url.searchParams.has('enabled')).toBe(false)
+    expect(screen.getByLabelText('Media')).toHaveValue('')
+    expect(screen.getByLabelText('State')).toHaveValue('')
   })
 
   it('offers no create action to viewers', async () => {
@@ -160,6 +172,49 @@ describe('new advertisement', () => {
       enabled: true,
     })
     expect(await screen.findByText('Advertisement created.')).toBeInTheDocument()
+    // Cleared from the history entry, so a reload or back/forward does not announce it again.
+    await waitFor(() => expect(router.state.location.state).toBeNull())
+    expect(router.state.location.pathname).toBe(`/advertisements/${adId}`)
+    expect(screen.getByText('Advertisement created.')).toBeInTheDocument()
+  })
+
+  it('says when the organization defaults could not be loaded', async () => {
+    stubApi({
+      'GET /api/v1/organization': () => new Response(null, { status: 503 }),
+      'GET /api/v1/media': () => json({ items: [asset()], nextCursor: null }),
+    })
+    renderApp('/advertisements/new')
+    const user = userEvent.setup()
+
+    expect(
+      await screen.findByText('The organization defaults could not be loaded; the preview assumes Contain on black.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Organization default (unknown)' })).toBeInTheDocument()
+
+    // Not inheriting anything, the preview no longer depends on them.
+    await user.selectOptions(screen.getByLabelText('Fit'), 'contain')
+    await user.selectOptions(screen.getByLabelText('Background'), 'custom')
+    expect(screen.queryByText(/organization defaults could not be loaded/)).not.toBeInTheDocument()
+  })
+
+  it('gives a newly picked asset its own thumbnail after one failed', async () => {
+    stubApi({
+      [`GET /api/v1/advertisements/${adId}`]: () => json(detail()),
+      'GET /api/v1/media': () => json({ items: [asset({ id: videoId, name: 'other.jpg' })], nextCursor: null }),
+    })
+    const container = document.body
+    renderApp(`/advertisements/${adId}`)
+    const user = userEvent.setup()
+
+    await screen.findByLabelText('Name')
+    const first = container.querySelector(`img[src="/api/v1/media/${imageId}/thumbnail"]`)!
+    fireEvent.error(first)
+    expect(container.querySelector(`img[src="/api/v1/media/${imageId}/thumbnail"]`)).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Change media' }))
+    await user.click(await screen.findByRole('button', { name: /other\.jpg/ }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(container.querySelector(`img[src="/api/v1/media/${videoId}/thumbnail"]`)).not.toBeNull()
   })
 
   it('hides the duration for a video and sends none', async () => {
@@ -261,6 +316,57 @@ describe('advertisement editor', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(callsTo(fetchMock, 'PATCH', `/api/v1/advertisements/${adId}`)).toHaveLength(2))
     expect(callsTo(fetchMock, 'PATCH', `/api/v1/advertisements/${adId}`)[1].headers.get('If-Match')).toBe('"6"')
+  })
+
+  it('titles the page with the saved name', async () => {
+    stubApi({
+      [`GET /api/v1/advertisements/${adId}`]: () => json(detail(), 200, { ETag: '"5"' }),
+      [`PATCH /api/v1/advertisements/${adId}`]: () => json(detail({ name: 'Winter Sale' }), 200, { ETag: '"6"' }),
+    })
+    renderApp(`/advertisements/${adId}`)
+    const user = userEvent.setup()
+
+    const name = await screen.findByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, 'Winter Sale')
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Edit Summer Promotion')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByRole('heading', { level: 1, name: 'Edit Winter Sale' })).toBeInTheDocument()
+  })
+
+  it('starts a fresh form for another advertisement, also a cached one', async () => {
+    const otherId = '0193a1c2-0000-7000-8000-000000000021'
+    stubApi({
+      [`GET /api/v1/advertisements/${adId}`]: () => json(detail()),
+      [`GET /api/v1/advertisements/${otherId}`]: () => json(detail({ id: otherId, name: 'Winter Sale', durationSeconds: 40 })),
+    })
+    const router = renderApp(`/advertisements/${adId}`)
+    expect(await screen.findByLabelText('Name')).toHaveValue('Summer Promotion')
+
+    await router.navigate(`/advertisements/${otherId}`)
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Winter Sale'))
+
+    // Back to the first, now cached: its own values, not the other's.
+    await router.navigate(`/advertisements/${adId}`)
+    await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue('Summer Promotion'))
+    expect(screen.getByLabelText('Duration (seconds)')).toHaveValue(15)
+  })
+
+  it('shows not found when the latest version is gone', async () => {
+    let gets = 0
+    stubApi({
+      [`GET /api/v1/advertisements/${adId}`]: () =>
+        ++gets === 1 ? json(detail(), 200, { ETag: '"5"' }) : json({ status: 404, code: 'not_found' }, 404),
+      [`PATCH /api/v1/advertisements/${adId}`]: () => json({ status: 412, code: 'precondition_failed' }, 412),
+    })
+    renderApp(`/advertisements/${adId}`)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: 'Save' }))
+    await user.click(await screen.findByRole('button', { name: 'Load the latest version' }))
+
+    expect(await screen.findByRole('heading', { name: 'Advertisement not found' })).toBeInTheDocument()
   })
 
   it('explains a save over a newer version', async () => {

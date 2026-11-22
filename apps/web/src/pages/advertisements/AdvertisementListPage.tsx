@@ -25,7 +25,12 @@ export function AdvertisementListPage() {
   const { data: me } = useMe()
   const canEdit = me ? hasRole(me.role, 'editor') : false
   const [params, setParams] = useSearchParams()
-  const filters = { q: params.get('q') ?? '', kind: params.get('kind') ?? '', enabled: params.get('enabled') ?? '' }
+  // A value the filters do not offer (a hand-edited URL) counts as no filter.
+  const filters = {
+    q: params.get('q') ?? '',
+    kind: oneOf(params.get('kind'), ['image', 'video']),
+    enabled: oneOf(params.get('enabled'), ['true', 'false']),
+  }
   const filtered = filterKeys.some((key) => filters[key] !== '')
   const list = useAdvertisementList(filters)
   const ads = list.data?.pages.flatMap((page) => page.items) ?? []
@@ -141,6 +146,10 @@ export function AdvertisementListPage() {
       </div>
     </section>
   )
+}
+
+function oneOf(value: string | null, allowed: string[]) {
+  return value !== null && allowed.includes(value) ? value : ''
 }
 
 /** Follows typing at once, reports to the URL after a pause; a change from outside resets it. */

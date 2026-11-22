@@ -167,7 +167,9 @@ function describe(media: Pick<AdvertisementMedia, 'kind' | 'width' | 'height' | 
 
 /** The library thumbnail, or the kind's icon while there is none (the endpoint is 404 then). */
 export function Thumbnail({ mediaId, kind, className }: { mediaId: string; kind: AdvertisementMedia['kind']; className?: string }) {
-  const [failed, setFailed] = useState(false)
+  // Per asset, so another asset shown in the same place gets its own attempt.
+  const [failedId, setFailedId] = useState<string | null>(null)
+  const failed = failedId === mediaId
   const Icon = kind === 'video' ? Film : ImageIcon
   return (
     <span className={className ?? 'grid size-16 shrink-0 place-items-center overflow-hidden rounded-md bg-muted'}>
@@ -179,7 +181,7 @@ export function Thumbnail({ mediaId, kind, className }: { mediaId: string; kind:
           alt=""
           loading="lazy"
           className="h-full w-full object-cover"
-          onError={() => setFailed(true)}
+          onError={() => setFailedId(mediaId)}
         />
       )}
     </span>

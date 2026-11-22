@@ -38,12 +38,15 @@ export function ScreenPreview({
   background,
   fitInherited,
   backgroundInherited,
+  defaultsNote = null,
 }: {
   media: PreviewMedia | null
   fit: Fit
   background: string
   fitInherited: boolean
   backgroundInherited: boolean
+  /** Why an inherited fit or background may not be the organization's (still loading, or failed). */
+  defaultsNote?: string | null
 }) {
   const [orientation, setOrientation] = useState<Orientation>('landscape')
 
@@ -102,6 +105,7 @@ export function ScreenPreview({
         {fitInherited ? ' (inherited)' : ''} · background {background}
         {backgroundInherited ? ' (inherited)' : ''}
       </p>
+      {defaultsNote && <p className="text-sm text-muted-foreground">{defaultsNote}</p>}
       {fitInherited && (
         <p className="text-sm text-muted-foreground">
           An inherited fit follows each device&apos;s default fit, then the organization&apos;s; the preview shows the

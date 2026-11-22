@@ -1,5 +1,5 @@
 import { TriangleAlert, Trash2 } from 'lucide-react'
-import { type FormEvent, type ReactNode, useState } from 'react'
+import { type FormEvent, type ReactNode, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 
 import { ApiError } from '@/api/client'
@@ -83,10 +83,23 @@ export function AdvertisementPage() {
   const { data: me } = useMe()
   // The form remounts, from the latest data, only when the user asks for the latest version.
   const [generation, setGeneration] = useState(0)
+  // A failed "Load the latest version" (a 404: deleted meanwhile) replaces the stale form.
+  const [reloadError, setReloadError] = useState<Error | null>(null)
 
-  if (!query.data || !me) {
-    if (!query.isError) return <Loading />
-    const notFound = query.error instanceof ApiError && query.error.status === 404
+  async function reload() {
+    const result = await query.refetch()
+    if (result.isError) {
+      setReloadError(result.error)
+      return
+    }
+    setReloadError(null)
+    setGeneration((g) => g + 1)
+  }
+
+  const loadError = reloadError ?? (query.data ? null : query.error)
+  if (loadError || !query.data || !me) {
+    if (!loadError) return <Loading />
+    const notFound = loadError instanceof ApiError && loadError.status === 404
     return (
       <section aria-labelledby="page-title">
         <BackLink to="/advertisements" label="Advertisements" />
@@ -94,7 +107,7 @@ export function AdvertisementPage() {
           {notFound ? 'Advertisement not found' : 'The advertisement could not be loaded'}
         </h1>
         {!notFound && (
-          <Button variant="outline" className="mt-4 min-h-11 px-4" onClick={() => void query.refetch()}>
+          <Button variant="outline" className="mt-4 min-h-11 px-4" onClick={() => void reload()}>
             Try again
           </Button>
         )}
@@ -104,14 +117,12 @@ export function AdvertisementPage() {
 
   return (
     <EditAdvertisementForm
-      key={generation}
+      // Another advertisement, or the latest version of this one, starts a fresh form.
+      key={`${id}:${generation}`}
       advertisement={query.data.advertisement}
       etag={query.data.etag}
       canEdit={hasRole(me.role, 'editor')}
-      onReload={async () => {
-        await query.refetch()
-        setGeneration((g) => g + 1)
-      }}
+      onReload={reload}
     />
   )
 }
@@ -128,15 +139,20 @@ function EditAdvertisementForm({
   onReload: () => Promise<void>
 }) {
   const location = useLocation()
+  const navigate = useNavigate()
   const update = useUpdateAdvertisement(advertisement.id)
   // The version the form was filled from (then the one it saved), for If-Match.
   const [baseEtag, setBaseEtag] = useState(etag)
-  const [title] = useState(advertisement.name)
-  const created = (location.state as { created?: boolean } | null)?.created === true
+  // Read once, and cleared from the history entry at once: a reload, back/forward or a remount
+  // does not announce the creation again.
+  const [created] = useState(() => isCreatedState(location.state))
+  useEffect(() => {
+    if (isCreatedState(location.state)) void navigate(location.pathname, { replace: true, state: null })
+  }, [location.state, location.pathname, navigate])
 
   return (
     <AdvertisementForm
-      title={canEdit ? `Edit ${title}` : title}
+      title={canEdit ? `Edit ${advertisement.name}` : advertisement.name}
       submitLabel="Save"
       saved={advertisement}
       canEdit={canEdit}
@@ -150,6 +166,10 @@ function EditAdvertisementForm({
       extraActions={canEdit && <DeleteButton advertisement={advertisement} etag={baseEtag} onReload={() => void onReload()} />}
     />
   )
+}
+
+function isCreatedState(state: unknown) {
+  return (state as { created?: boolean } | null)?.created === true
 }
 
 /** The mutation's `error` drives the form's messages; the rejected promise needs no handling. */
@@ -208,8 +228,16 @@ function AdvertisementForm({
   const shownAtField = formFields.some((field) => fieldErrors[field])
   const mediaErrors = mediaMissing ? ['Choose the media to show.'] : fieldErrors.mediaAssetId
 
+  // Until the organization's defaults are known, the preview assumes the schema's (database-schema.md
+  // §2.1) and says so.
   const orgFit = organization.data?.defaultFit ?? 'contain'
   const orgBackground = organization.data?.defaultBackgroundColor ?? '#000000'
+  const orgBackgroundLabel = organization.data?.defaultBackgroundColor ?? (organization.isError ? 'unknown' : 'loading…')
+  const defaultsNote = organization.data
+    ? null
+    : organization.isError
+      ? 'The organization defaults could not be loaded; the preview assumes Contain on black.'
+      : 'Loading the organization defaults…'
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -340,7 +368,7 @@ function AdvertisementForm({
                 value={customBackground ? 'custom' : 'inherit'}
                 onChange={(e) => setCustomBackground(e.target.value === 'custom')}
               >
-                <NativeSelectOption value="inherit">Organization default ({orgBackground})</NativeSelectOption>
+                <NativeSelectOption value="inherit">Organization default ({orgBackgroundLabel})</NativeSelectOption>
                 <NativeSelectOption value="custom">Color</NativeSelectOption>
               </NativeSelect>
               {customBackground && (
@@ -384,6 +412,7 @@ function AdvertisementForm({
               fitInherited={!fit}
               background={customBackground ? color : orgBackground}
               backgroundInherited={!customBackground}
+              defaultsNote={!fit || !customBackground ? defaultsNote : null}
             />
           </div>
         </div>

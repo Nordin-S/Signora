@@ -135,6 +135,7 @@ test('an editor deletes an ad from its page', async ({ page }) => {
   await page.goto(`/advertisements?q=${tag}`)
   await adLinks(page, tag).click()
   await expect(page.getByRole('heading', { level: 1, name: `Edit ${tag} Old` })).toBeVisible()
+  await expectNoHorizontalScroll(page)
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete advertisement' }).click()
 
