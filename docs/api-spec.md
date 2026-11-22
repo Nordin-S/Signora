@@ -148,6 +148,8 @@ With `deviceId`, the device keeps its own settings and the create fields are ign
     "detected": { "connected": true, "width": 3840, "height": 2160, "refreshHz": 30 },
     "effective": { "width": 1920, "height": 1080 }  // what manifests resolve to (sync-protocol.md §6.3)
   },
+  "campaign": { "id": "0193...", "name": "Reception" },   // the campaign the device is a target of (D10), or null; the desired deployment's campaign is under desired
+                                            // read-only projection: the device's ETag covers only the device's own fields, not this one
   "desired": {                             // null when nothing assigned
     "deploymentId": "0193...", "deploymentVersion": 4,
     "campaign": { "id": "0193...", "name": "Reception" },
@@ -325,12 +327,21 @@ Playback simulation in the editor runs client-side, from `effectiveDurationSecon
 | POST | `/api/v1/campaigns` | Admin | `{ name, playlistId, deviceIds[] }` |
 | GET | `/api/v1/campaigns/{id}` | Viewer | Detail with targets and deployment history |
 | PATCH | `/api/v1/campaigns/{id}` | Admin | `{ name?, playlistId?, deviceIds? }`. Changes nothing on screen. |
-| DELETE | `/api/v1/campaigns/{id}` | Admin | `409 in_use` if any device's desired deployment belongs to it |
+| DELETE | `/api/v1/campaigns/{id}` | Admin | `409 in_use` if any device's desired deployment belongs to it, or if the campaign has deployment history (a deployment keeps its campaign) |
 | POST | `/api/v1/campaigns/{id}/deploy-preview` | Admin | What a deploy would change |
 | POST | `/api/v1/campaigns/{id}/deploy` | Admin | Publish |
 | GET | `/api/v1/deployments` | Viewer | `?campaignId&limit&cursor` |
 | GET | `/api/v1/deployments/{id}` | Viewer | Per-device desired vs reported |
 | POST | `/api/v1/deployments/{id}/redeploy` | Admin | Rollback: re-assign this deployment |
+
+Campaign CRUD (M3, before deploy):
+
+- `POST` takes `{ name, playlistId, deviceIds? }` (`deviceIds` defaults to none); `PATCH` takes any of them and `deviceIds` **replaces** the audience. `name` is 1 to 200 characters without control characters; `deviceIds` holds at most 500 devices, a repeated ID counts once. `201`/`200` return the detail with an `ETag`; `PATCH` honors `If-Match` (`412` on a mismatch only). A `PATCH` that changes nothing writes nothing and keeps the ETag; one that changes only the audience still changes it.
+- `playlistId` must be a playlist of this organization; `deviceIds` only this organization's devices that are not revoked. An unknown ID, another organization's and (for a device) a revoked one are the same `400 validation_failed` on that field.
+- A device that targets another campaign **moves** to this one (D10); the other campaign gets its own `campaign.updated` audit entry and a new ETag. Concurrent writes that name the same device queue on its row and leave it in one campaign.
+- Writing a campaign never deploys, supersedes or re-resolves anything.
+- `DELETE` returns `204`, or `409 in_use` (with `references`, the devices or deployments in the way) while a device's open deployment or a pending assignment belongs to the campaign. A campaign that was ever deployed is also `409 in_use` (its deployments are history and keep their campaign) (`deployment.campaign_id` keeps history).
+- List item: `{ id, name, playlist: { id, name }, targetCount, latestDeployment, createdAt, updatedAt }`, sorted by name (`?limit&cursor`). Detail: `{ id, name, playlist, targets: [{ id, name, location, status }], deployments, createdAt, updatedAt }`. `latestDeployment` and the entries of `deployments` (newest 50, newest first) are `{ id, version, itemCount, totalBytes, targetDeviceCount, createdAt }`; the first is `null` and the second empty until a deploy exists.
 
 ```json
 // POST /api/v1/campaigns/{id}/deploy-preview   (same body as deploy)

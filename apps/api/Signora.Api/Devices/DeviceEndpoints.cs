@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using Signora.Api.Auth;
+using Signora.Api.Campaigns;
 using Signora.Api.Hosting;
 using Signora.Core.Audit;
 using Signora.Core.Auth;
@@ -64,6 +65,7 @@ internal static class DeviceEndpoints
         string? q = null,
         [FromQuery] string[]? status = null,
         string? location = null,
+        Guid? campaignId = null,
         int? limit = null,
         string? cursor = null)
     {
@@ -102,6 +104,12 @@ internal static class DeviceEndpoints
         {
             var exact = location.Trim();
             query = query.Where(r => r.Device.Location == exact);
+        }
+
+        // The targets are tenant-filtered, so another organization's campaign matches nothing.
+        if (campaignId is { } campaign)
+        {
+            query = query.Where(r => db.CampaignTargets.Any(t => t.CampaignId == campaign && t.DeviceId == r.Device.Id));
         }
 
         if (after is not null)
@@ -155,7 +163,7 @@ internal static class DeviceEndpoints
         }
 
         ETags.Set(http, detail.Device.Version);
-        return TypedResults.Ok(DeviceDetail.From(detail));
+        return TypedResults.Ok(DeviceDetail.From(detail, await CampaignOfAsync(db, id, ct)));
     }
 
     /// <summary>
@@ -206,7 +214,7 @@ internal static class DeviceEndpoints
 
         var row = (await FindRowAsync(db, id, time, thresholds.Value, ct))!;
         ETags.Set(http, row.Device.Version);
-        return TypedResults.Ok(DeviceDetail.From(row));
+        return TypedResults.Ok(DeviceDetail.From(row, await CampaignOfAsync(db, id, ct)));
     }
 
     /// <summary>
@@ -346,8 +354,8 @@ internal static class DeviceEndpoints
     /// database-schema.md §2.2, in one transaction: the device and its active credential are revoked
     /// and its access tokens deleted, so its next request is <c>401</c> and its next token attempt
     /// <c>403 device_revoked</c> (security.md TOK-6). Revoking a revoked device changes nothing.
-    /// Superseding its open deployment and removing it from campaign targets join this transaction
-    /// with those tables.
+    /// It is also removed from its campaign's targets. Superseding its open deployment and deleting its
+    /// pending assignment join this transaction (#93).
     /// </summary>
     private static async Task<Results<Ok<DeviceDetail>, ProblemHttpResult>> RevokeAsync(
         Guid id,
@@ -390,7 +398,18 @@ internal static class DeviceEndpoints
                 credential.RevokedBy = userId;
             }
 
-            audit.Record("device.revoked", device);
+            // Out of its campaign's audience (database-schema.md §2.2), which changes that campaign's ETag.
+            var campaignIds = await db.CampaignTargets.Where(t => t.DeviceId == id).Select(t => t.CampaignId).ToListAsync(ct);
+            if (campaignIds.Count > 0)
+            {
+                await db.CampaignTargets.Where(t => t.DeviceId == id).ExecuteDeleteAsync(ct);
+                await db.Campaigns.Where(c => campaignIds.Contains(c.Id))
+                    .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, now.ToUniversalTime()), ct);
+            }
+
+            audit.Record("device.revoked", device, campaignIds.Count == 0
+                ? null
+                : new Dictionary<string, object?> { ["removedFromCampaignIds"] = campaignIds });
             await db.SaveChangesAsync(ct);
             await db.DeviceAccessTokens.Where(t => t.DeviceId == id).ExecuteDeleteAsync(ct);
             await transaction.CommitAsync(ct);
@@ -405,7 +424,14 @@ internal static class DeviceEndpoints
 
     private static async Task<DeviceDetail?> FindAsync(
         SignoraDbContext db, Guid id, TimeProvider time, DeviceStatusThresholds thresholds, CancellationToken ct) =>
-        await FindRowAsync(db, id, time, thresholds, ct) is { } row ? DeviceDetail.From(row) : null;
+        await FindRowAsync(db, id, time, thresholds, ct) is { } row ? DeviceDetail.From(row, await CampaignOfAsync(db, id, ct)) : null;
+
+    /// <summary>The campaign the device targets (D10), or null.</summary>
+    private static Task<CampaignRef?> CampaignOfAsync(SignoraDbContext db, Guid deviceId, CancellationToken ct) =>
+        db.CampaignTargets.AsNoTracking()
+            .Where(t => t.DeviceId == deviceId)
+            .Join(db.Campaigns.AsNoTracking(), t => t.CampaignId, c => c.Id, (t, c) => new CampaignRef(c.Id, c.Name))
+            .SingleOrDefaultAsync(ct);
 
     /// <summary>A pending device from <paramref name="request"/>, or null with <paramref name="errors"/> filled.</summary>
     private static Device? NewDevice(CreateDeviceRequest request, Guid userId, Dictionary<string, string[]> errors)

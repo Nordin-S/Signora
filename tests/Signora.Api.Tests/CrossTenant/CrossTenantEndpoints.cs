@@ -84,6 +84,22 @@ internal static class CrossTenantEndpoints
         new("GET", "/api/v1/playlists/{id:guid}", w => $"/api/v1/playlists/{w.B.PlaylistId}"),
         new("PUT", "/api/v1/playlists/{id:guid}", w => $"/api/v1/playlists/{w.B.PlaylistId}", Body: _ => new { name = "Taken", items = Array.Empty<object>() }),
         new("DELETE", "/api/v1/playlists/{id:guid}", w => $"/api/v1/playlists/{w.B.PlaylistId}"),
+        new("GET", "/api/v1/campaigns", _ => "/api/v1/campaigns", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Page>(ct);
+            Assert.Equal([world.A.CampaignId], body?.Items.Select(i => i.Id));
+        }),
+        // B's playlist and B's device answer like ones that do not exist (database-schema.md §3, step 6).
+        new("POST", "/api/v1/campaigns", _ => "/api/v1/campaigns", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Problem>(ct);
+            Assert.Equal(["deviceIds", "playlistId"], body?.Errors.Keys.Order());
+        }, w => new { name = "Taken", playlistId = w.B.PlaylistId, deviceIds = new[] { w.B.DeviceId } }),
+        new("GET", "/api/v1/campaigns/{id:guid}", w => $"/api/v1/campaigns/{w.B.CampaignId}"),
+        new("PATCH", "/api/v1/campaigns/{id:guid}", w => $"/api/v1/campaigns/{w.B.CampaignId}", Body: _ => new { name = "Taken" }),
+        new("DELETE", "/api/v1/campaigns/{id:guid}", w => $"/api/v1/campaigns/{w.B.CampaignId}"),
         new("POST", "/api/v1/media/uploads", _ => "/api/v1/media/uploads", async (response, world, ct) =>
         {
             // There is no organization to pass: the asset lands in A, and so does its storage key.
@@ -150,5 +166,6 @@ internal sealed record CrossTenantWorld(CrossTenantWorld.Tenant A, CrossTenantWo
         Guid DeviceId,
         Guid MediaAssetId,
         Guid AdvertisementId,
-        Guid PlaylistId);
+        Guid PlaylistId,
+        Guid CampaignId);
 }
