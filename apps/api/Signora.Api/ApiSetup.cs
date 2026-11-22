@@ -8,6 +8,7 @@ using Signora.Api.Errors;
 using Signora.Api.Hosting;
 using Signora.Api.Media;
 using Signora.Api.Organizations;
+using Signora.Api.Playlists;
 using Signora.Core.Audit;
 using Signora.Core.Data;
 
@@ -128,6 +129,7 @@ internal static class ApiSetup
             .MapOrganizationEndpoints()
             .MapDeviceEndpoints()
             .MapAdvertisementEndpoints()
+            .MapPlaylistEndpoints()
             .MapMediaEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();

@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Signora.Core.Advertisements;
 using Signora.Core.Devices;
 using Signora.Core.Organizations;
+using Signora.Core.Playlists;
 using Signora.Testing;
 
 namespace Signora.Api.Tests.CrossTenant;
@@ -90,9 +91,11 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
         var device = new Device { Name = "Pending" };
         var (asset, _) = await postgres.ImageAssetAsync(seeded.Organization.Id);
         var advertisement = new Advertisement { Name = "Poster", MediaAssetId = asset.Id, DurationSeconds = 10 };
+        var playlist = new Playlist { Name = "Lobby" };
         await using (var db = postgres.CreateContext(seeded.Organization.Id))
         {
-            db.AddRange(device, advertisement);
+            db.AddRange(device, advertisement, playlist);
+            db.PlaylistItems.Add(new PlaylistItem { PlaylistId = playlist.Id, AdvertisementId = advertisement.Id, Position = 0 });
             // So that thumbnail and preview would redirect, were the asset A's.
             (await db.MediaAssets.SingleAsync(a => a.Id == asset.Id, TestContext.Current.CancellationToken)).ThumbnailKey =
                 $"thumbnails/{seeded.Organization.Id}/{asset.Id}.webp";
@@ -100,6 +103,6 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
         }
 
         return new CrossTenantWorld.Tenant(
-            seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id, asset.Id, advertisement.Id);
+            seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id, asset.Id, advertisement.Id, playlist.Id);
     }
 }
