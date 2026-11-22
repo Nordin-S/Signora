@@ -53,6 +53,16 @@ internal static class Problems
                 ["blocking"] = blocking,
             });
 
+    /// <summary>
+    /// <c>409 media_purged</c> (api-spec.md §4.6): a file the deployment names is no longer stored, so the
+    /// snapshot cannot be assigned again (database-schema.md §4.3).
+    /// </summary>
+    public static ProblemHttpResult MediaPurged() =>
+        TypedResults.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            detail: "A file of this deployment has been purged, so it cannot be deployed again.",
+            extensions: new Dictionary<string, object?> { ["code"] = "media_purged" });
+
     public static void Customize(ProblemDetailsContext context)
     {
         var problem = context.ProblemDetails;

@@ -133,6 +133,7 @@ internal static class ApiSetup
             .MapPlaylistEndpoints()
             .MapCampaignEndpoints()
             .MapDeployEndpoints()
+            .MapDeploymentEndpoints()
             .MapMediaEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();

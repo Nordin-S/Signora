@@ -181,7 +181,7 @@ With `deviceId`, the device keeps its own settings and the create fields are ign
 }
 ```
 
-The list endpoint returns the same object without `inventory`, `display.detected`, or `desired.progress`.
+The list endpoint returns the same object without `inventory`, `display.detected`, or `desired.progress`. (M3: `desired` and `pendingAssignment` are on the detail only so far; `reported.inSync` is not implemented yet, compare `reported.manifestHash` with `desired.manifestHash`.)
 
 ### 4.3 Media library
 
@@ -410,6 +410,12 @@ Devices pick up the change at their next check-in (≤ 30 s).
 { "deviceIds": ["0193..."] }                   // null = deployment.target_device_ids (incl. devices that waited for renditions)
 // 201 → Deployment status. 409 media_purged if a rendition no longer exists.
 ```
+
+Details of the three endpoints (M3):
+
+- `GET /deployments` is newest first (`created_at`, then `id`, both descending); `?campaignId` filters. An item is `{ id, version, campaign: { id, name }, itemCount, totalBytes, targetDeviceCount, createdAt }`. `limit` outside 1 to 200 and a cursor that is not from this list are `400 validation_failed`.
+- `GET /deployments/{id}` reads in one transaction. `status` is `preparing`, `preparing_failed`, `pending`, `downloading`, `staged`, `active`, `failed` or `superseded` (`summary` counts each, plus `staged`). A superseded row also carries `lastStatus`, the status it kept when closed (§9 of sync-protocol.md); `lastStatus` is `null` otherwise. Where a device has several rows for the deployment (redeployed more than once) the open row is listed, else the latest closed one. `reportedManifestHash` is what the device reports playing, whatever the deployment. The `ETag` is the **campaign's** (a deployment never changes), which is what a redeploy checks `If-Match` against.
+- `POST /deployments/{id}/redeploy` runs the deploy's assignment (same lock order, steps 3 to 5, and the audit entry `deployment.redeployed`) on the stored snapshot: no new deployment, the same manifest rows when a device's display gives the same bytes, a pending assignment for a device whose rotation lacks renditions. `deviceIds` is any device of the organization (default: the deployment's `target_device_ids`); revoked and not activated ones are skipped as in a deploy, and the devices move into the deployment's campaign (D10). Checks run `404`, `400` (devices), `412` (`If-Match` against the campaign's ETag, when sent). `409 media_purged` when a file the snapshot names is no longer stored (the check share-locks the rendition rows, so a purge waits); `409 deploy_blocked` with `no_devices` when nothing is left to assign. The `201` is the deployment status plus `skipped`, with the campaign's `ETag` after the assignment and `Location: /api/v1/deployments/{id}`.
 
 ### 4.7 Player releases (platform admins)
 
