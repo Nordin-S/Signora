@@ -1,0 +1,315 @@
+using System.Net;
+using Amazon.S3;
+using Hangfire;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Signora.Core.CrossTenant;
+using Signora.Core.Data;
+using Signora.Core.Storage;
+using Signora.Core.Tenancy;
+
+namespace Signora.Core.Media;
+
+/// <summary>
+/// Worker job on the <c>media</c> queue (D26, infrastructure.md §4.2): every minute, and enqueued
+/// after a commit that queued <c>rotated_rendition</c> rows. A run requeues expired claims, claims
+/// the oldest queued row of any organization, renders it from the rotation-0 rendition outside any
+/// transaction, and marks it <c>ready</c>, or <c>failed</c> with a <c>failure_code</c>. One row per
+/// run, so uploads interleave with a backlog; the run enqueues the next while rows are queued.
+/// <para>
+/// The base rendition is the worker's own output, but it is opened with the same hardening as an
+/// original (security.md MEDIA-1): the format whitelists, the image signature and loader checks,
+/// timeouts, no shell.
+/// </para>
+/// </summary>
+[Queue("media")]
+[AutomaticRetry(Attempts = 0)]
+[DisableConcurrentExecution(timeoutInSeconds: 60)]
+public sealed partial class ProcessRotations(
+    SignoraDbContext db,
+    TenantContext tenant,
+    ObjectStorage storage,
+    MediaProcessingSettings settings,
+    IBackgroundJobClient jobs,
+    TimeProvider time,
+    ILogger<ProcessRotations> logger)
+{
+    public const string JobId = nameof(ProcessRotations);
+    public const string Cron = "* * * * *";
+
+    /// <summary>Waits before each retry of a storage or database operation.</summary>
+    internal IReadOnlyList<TimeSpan> RetryDelays { get; init; } = MediaJob.DefaultRetryDelays;
+
+    public async Task RunAsync(CancellationToken ct)
+    {
+        var now = time.GetUtcNow();
+        var requeued = await RetryAsync(() => RotationClaims.RequeueExpiredAsync(db, now, ct), ct);
+        if (requeued > 0)
+        {
+            LogRequeued(logger, requeued);
+        }
+
+        var row = await RetryAsync(() => RotationClaims.ClaimNextAsync(db, now, ct), ct);
+        if (row is not null)
+        {
+            await ProcessAsync(row, ct);
+        }
+
+        // Pending assignments (database-schema.md §2.6.1) are resolved here on every run once
+        // deployments exist (M3).
+        if (row is not null && await RetryAsync(() => RotationClaims.AnyQueuedAsync(db, ct), ct))
+        {
+            Enqueue(jobs, logger);
+        }
+    }
+
+    /// <summary>Enqueues a run after a commit that queued rows. A failure is logged: the minutely run catches up.</summary>
+    public static void Enqueue(IBackgroundJobClient jobs, ILogger logger)
+    {
+        try
+        {
+            jobs.Enqueue<ProcessRotations>(job => job.RunAsync(CancellationToken.None));
+        }
+        catch (Exception e)
+        {
+            LogEnqueueFailed(logger, e);
+        }
+    }
+
+    private async Task ProcessAsync(RotatedRendition row, CancellationToken ct)
+    {
+        tenant.Set(row.OrganizationId);
+        var (scratch, parent) = MediaJob.Scratch(settings, row.Id);
+        try
+        {
+            Directory.CreateDirectory(scratch);
+            await RenderAsync(row, scratch, ct);
+        }
+        catch (MediaRejectedException e)
+        {
+            LogFailed(logger, row.Id, e.Code, e.Message);
+            await FailAsync(row, e.Code, ct);
+        }
+        catch (ToolTimeoutException e)
+        {
+            LogFailed(logger, row.Id, MediaFailures.ProcessingTimeout, e.Message);
+            await FailAsync(row, MediaFailures.ProcessingTimeout, ct);
+        }
+        catch (Exception e) when (MediaJob.IsTransientStorage(e, ct))
+        {
+            LogStorageFailed(logger, e, row.Id);
+            await FailAsync(row, MediaFailures.StorageError, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // A bug, local disk, or a database that stayed down through the retries. If the failure
+            // cannot be recorded, the claim expires and the row is queued again.
+            LogUnexpected(logger, e, row.Id);
+            try
+            {
+                await FailAsync(row, MediaFailures.InternalError, CancellationToken.None);
+            }
+            catch (Exception secondary)
+            {
+                LogUnexpected(logger, secondary, row.Id);
+            }
+
+            throw;
+        }
+        finally
+        {
+            MediaJob.DeleteScratch(scratch, parent, logger);
+        }
+    }
+
+    private async Task RenderAsync(RotatedRendition row, string scratch, CancellationToken ct)
+    {
+        // Identical uploads share a checksum; any of their renditions is the same file.
+        var baseRendition = await RetryAsync(
+            () => db.MediaRenditions.AsNoTracking()
+                .Where(r => r.ChecksumSha256 == row.BaseChecksum)
+                .OrderBy(r => r.CreatedAt)
+                .FirstOrDefaultAsync(ct),
+            ct) ?? throw BaseMissing();
+
+        var input = Path.Combine(scratch, "base");
+        await RetryAsync(async () =>
+        {
+            try
+            {
+                await storage.DownloadAsync(baseRendition.StorageKey, input, ct);
+            }
+            catch (AmazonS3Exception e) when (e.StatusCode == HttpStatusCode.NotFound)
+            {
+                throw BaseMissing();
+            }
+
+            return true;
+        }, ct);
+
+        var rendered = baseRendition.Profile == RenditionProfile.H264_1080p30
+            ? await RotateVideoAsync(input, scratch, row.Rotation, ct)
+            : await RotateImageAsync(input, scratch, baseRendition.MimeType == "image/png", row.Rotation, ct);
+
+        var checksum = await MediaJob.Sha256Async(rendered.Path, ct);
+        var size = new FileInfo(rendered.Path).Length;
+        var key = $"renditions/{row.OrganizationId}/{checksum}.{rendered.Extension}";
+        await RetryAsync(async () =>
+        {
+            await storage.UploadAsync(key, rendered.Path, baseRendition.MimeType, ct);
+            return true;
+        }, ct);
+
+        var completed = time.GetUtcNow();
+        var updated = await RetryAsync(
+            () => Claimed(row).ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(r => r.Status, RotationStatus.Ready)
+                    .SetProperty(r => r.StorageKey, key)
+                    .SetProperty(r => r.ChecksumSha256, checksum)
+                    .SetProperty(r => r.SizeBytes, size)
+                    .SetProperty(r => r.Width, rendered.Width)
+                    .SetProperty(r => r.Height, rendered.Height)
+                    .SetProperty(r => r.FailureCode, (string?)null)
+                    .SetProperty(r => r.CompletedAt, completed),
+                ct),
+            ct);
+        if (updated > 0)
+        {
+            LogReady(logger, row.Id, row.Rotation);
+            return;
+        }
+
+        // The claim expired and the row was queued again (another run makes the same file), or it
+        // was purged meanwhile: then the object goes unless something else names that checksum
+        // (database-schema.md §4.3).
+        LogClaimLost(logger, row.Id);
+        if (!await RetryAsync(() => db.RotatedRenditions.AnyAsync(r => r.Id == row.Id, ct), ct)
+            && !await RetryAsync(() => db.RotatedRenditions.AnyAsync(r => r.ChecksumSha256 == checksum, ct), ct)
+            && !await RetryAsync(() => db.MediaRenditions.AnyAsync(r => r.ChecksumSha256 == checksum, ct), ct))
+        {
+            await RetryAsync(async () =>
+            {
+                await storage.DeleteAsync(key, ct);
+                return true;
+            }, ct);
+        }
+    }
+
+    private async Task<Rotated> RotateVideoAsync(string input, string scratch, short rotation, CancellationToken ct)
+    {
+        var source = await ProbeVideoAsync(input, ct);
+        var output = Path.Combine(scratch, "rotated.mp4");
+        var run = await ExternalTool.RunAsync(
+            MediaCommands.FfmpegTool,
+            // The base rendition's rate is at most 30, so VideoPlan keeps it: its keyframe interval.
+            MediaCommands.RotateVideo(input, output, rotation, VideoPlan.For(source).Gop),
+            MediaCommands.TranscodeTimeout(source.Duration),
+            ct);
+        if (run.ExitCode != 0)
+        {
+            MediaJob.LogToolOutput(logger, MediaCommands.FfmpegTool, run.Stderr);
+            throw new MediaRejectedException(MediaFailures.Corrupt, "The rendition could not be rotated.");
+        }
+
+        var result = await ProbeVideoAsync(output, ct);
+        return new Rotated(output, "mp4", result.Width, result.Height);
+    }
+
+    private async Task<Rotated> RotateImageAsync(string input, string scratch, bool alpha, short rotation, CancellationToken ct)
+    {
+        if (!await ImageSignature.IsAllowedAsync(input, ct))
+        {
+            throw new MediaRejectedException(MediaFailures.UnsupportedFormat, "The rendition is not a JPEG or PNG image.");
+        }
+
+        // Checks the loader before anything decodes the file.
+        await ImageHeaderAsync(input, ct);
+        var extension = alpha ? "png" : "jpg";
+        var output = Path.Combine(scratch, "rotated." + extension);
+        var run = await ExternalTool.RunAsync(
+            MediaCommands.VipsTool, MediaCommands.RotateImage(input, output, alpha, rotation), MediaCommands.ImageTimeout, ct);
+        if (run.ExitCode != 0)
+        {
+            MediaJob.LogToolOutput(logger, MediaCommands.VipsTool, run.Stderr);
+            throw new MediaRejectedException(MediaFailures.Corrupt, "The rendition could not be rotated.");
+        }
+
+        var result = await ImageHeaderAsync(output, ct);
+        return new Rotated(output, extension, result.Width, result.Height);
+    }
+
+    private async Task<VideoProbe> ProbeVideoAsync(string path, CancellationToken ct)
+    {
+        var run = await ExternalTool.RunAsync(MediaCommands.FfprobeTool, MediaCommands.Ffprobe(path), MediaCommands.ProbeTimeout, ct);
+        if (run.ExitCode != 0)
+        {
+            MediaJob.LogToolOutput(logger, MediaCommands.FfprobeTool, run.Stderr);
+            throw new MediaRejectedException(MediaFailures.Corrupt, "The rendition could not be read.");
+        }
+
+        return VideoProbe.Parse(run.Stdout);
+    }
+
+    private async Task<ImageProbe> ImageHeaderAsync(string path, CancellationToken ct)
+    {
+        var run = await ExternalTool.RunAsync(MediaCommands.VipsHeaderTool, MediaCommands.VipsHeader(path), MediaCommands.ProbeTimeout, ct);
+        if (run.ExitCode != 0)
+        {
+            MediaJob.LogToolOutput(logger, MediaCommands.VipsHeaderTool, run.Stderr);
+            throw new MediaRejectedException(MediaFailures.Corrupt, "The rendition could not be read.");
+        }
+
+        return ImageProbe.Parse(run.Stdout);
+    }
+
+    /// <summary>Fails the row, as long as this run's claim still holds it.</summary>
+    private async Task FailAsync(RotatedRendition row, string code, CancellationToken ct)
+    {
+        var completed = time.GetUtcNow();
+        await RetryAsync(
+            () => Claimed(row).ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(r => r.Status, RotationStatus.Failed)
+                    .SetProperty(r => r.FailureCode, code)
+                    .SetProperty(r => r.CompletedAt, completed),
+                ct),
+            ct);
+    }
+
+    /// <summary>
+    /// The row while this run's claim holds it: still <c>processing</c> with the claim time read back
+    /// from the database. A requeue (expired claim) or a purge makes it match nothing.
+    /// </summary>
+    private IQueryable<RotatedRendition> Claimed(RotatedRendition row) =>
+        db.RotatedRenditions.Where(r => r.Id == row.Id && r.Status == RotationStatus.Processing && r.ClaimedAt == row.ClaimedAt);
+
+    private static MediaRejectedException BaseMissing() =>
+        new(MediaFailures.BaseMissing, "The rendition to rotate is gone.");
+
+    private Task<T> RetryAsync<T>(Func<Task<T>> operation, CancellationToken ct) =>
+        MediaJob.RetryAsync(operation, RetryDelays, time, logger, ct);
+
+    private sealed record Rotated(string Path, string Extension, int Width, int Height);
+
+    [LoggerMessage(LogLevel.Information, "Requeued {Rows} rotated renditions whose claim expired")]
+    private static partial void LogRequeued(ILogger logger, int rows);
+
+    [LoggerMessage(LogLevel.Information, "Rotated rendition {RowId} ready ({Rotation}°)")]
+    private static partial void LogReady(ILogger logger, Guid rowId, short rotation);
+
+    [LoggerMessage(LogLevel.Information, "Rotated rendition {RowId} failed: {FailureCode} ({Reason})")]
+    private static partial void LogFailed(ILogger logger, Guid rowId, string failureCode, string reason);
+
+    [LoggerMessage(LogLevel.Warning, "Rotated rendition {RowId} failed: storage unreachable after retries")]
+    private static partial void LogStorageFailed(ILogger logger, Exception exception, Guid rowId);
+
+    [LoggerMessage(LogLevel.Error, "Rotated rendition {RowId} failed unexpectedly")]
+    private static partial void LogUnexpected(ILogger logger, Exception exception, Guid rowId);
+
+    [LoggerMessage(LogLevel.Information, "Rotated rendition {RowId} was requeued or purged while it was rendered")]
+    private static partial void LogClaimLost(ILogger logger, Guid rowId);
+
+    [LoggerMessage(LogLevel.Error, "Enqueueing ProcessRotations failed; the minutely run picks the rows up")]
+    private static partial void LogEnqueueFailed(ILogger logger, Exception exception);
+}

@@ -228,7 +228,7 @@ Thumbnail and preview redirects are written without the framework's redirect log
     { "profile": "h264_1080p30", "checksum": "sha256:def4...", "sizeBytes": 31457280,
       "mimeType": "video/mp4", "width": 1920, "height": 1080, "durationMs": 20000 }
   ],
-  "rotations": [ { "rotation": 90, "status": "ready" } ],   // rotated renditions of the rendition above (D26); queued | ready | failed
+  "rotations": [ { "rotation": 90, "status": "ready" } ],   // rotated renditions of the rendition above (D26); queued | processing | ready | failed
   "usedBy": { "advertisements": 2 },
   "createdAt": "...", "processedAt": "..."
 }

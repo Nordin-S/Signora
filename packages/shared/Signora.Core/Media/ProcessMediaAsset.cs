@@ -1,9 +1,5 @@
-using System.Data.Common;
 using System.Net;
-using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text.Json.Nodes;
-using Amazon.Runtime;
 using Amazon.S3;
 using Hangfire;
 using Microsoft.EntityFrameworkCore;
@@ -35,14 +31,14 @@ public sealed partial class ProcessMediaAsset(
     TenantContext tenant,
     ObjectStorage storage,
     MediaProcessingSettings settings,
+    IBackgroundJobClient jobs,
     TimeProvider time,
     ILogger<ProcessMediaAsset> logger)
 {
     private const long MaxImagePixels = 100_000_000;
 
     /// <summary>Waits before each retry of a storage or database operation.</summary>
-    internal IReadOnlyList<TimeSpan> RetryDelays { get; init; } =
-        [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2)];
+    internal IReadOnlyList<TimeSpan> RetryDelays { get; init; } = MediaJob.DefaultRetryDelays;
 
     /// <summary>The trimmed probe of the original, once there is one; stored on failure too.</summary>
     private JsonObject? _probe;
@@ -58,9 +54,7 @@ public sealed partial class ProcessMediaAsset(
             return;
         }
 
-        // A directory per run: a duplicate run of the same asset never wipes this one's files.
-        var assetScratch = Path.Combine(settings.ScratchPath, assetId.ToString());
-        var scratch = Path.Combine(assetScratch, Guid.CreateVersion7().ToString());
+        var (scratch, assetScratch) = MediaJob.Scratch(settings, assetId);
         try
         {
             Directory.CreateDirectory(scratch);
@@ -77,7 +71,7 @@ public sealed partial class ProcessMediaAsset(
             LogRejected(logger, assetId, MediaFailures.ProcessingTimeout, e.Message);
             await FailAsync(assetId, MediaFailures.ProcessingTimeout, "Processing took too long.", ct);
         }
-        catch (Exception e) when (IsTransientStorage(e, ct))
+        catch (Exception e) when (MediaJob.IsTransientStorage(e, ct))
         {
             LogStorageFailed(logger, e, assetId);
             await FailAsync(assetId, MediaFailures.StorageError, "Storage was unreachable. Reprocess to try again.", ct);
@@ -101,7 +95,7 @@ public sealed partial class ProcessMediaAsset(
         }
         finally
         {
-            DeleteScratch(scratch, assetScratch);
+            MediaJob.DeleteScratch(scratch, assetScratch, logger);
         }
     }
 
@@ -150,22 +144,27 @@ public sealed partial class ProcessMediaAsset(
         await RetryAsync(() => storage.UploadAsync(thumbnailKey, rendered.ThumbnailPath, "image/webp", ct), ct);
 
         var probe = rendered.Probe.ToJsonString();
-        var recorded = await RetryAsync(() => RecordAsync(asset, rendered, renditionKey, checksum, size, originalChecksum, thumbnailKey, probe, ct), ct);
-        if (!recorded)
+        var queuedRotations = await RetryAsync(() => RecordAsync(asset, rendered, renditionKey, checksum, size, originalChecksum, thumbnailKey, probe, ct), ct);
+        if (queuedRotations is null)
         {
             await DiscardOutputAsync(asset, renditionKey, checksum, thumbnailKey, ct);
             return;
         }
 
-        // Rotated renditions are queued here (infrastructure.md §4.1, after step 5; #74).
         LogReady(logger, asset.Id, rendered.Profile);
+        if (queuedRotations > 0)
+        {
+            ProcessRotations.Enqueue(jobs, logger);
+        }
     }
 
     /// <summary>
-    /// Upserts the rendition and sets the asset ready, in one transaction, only while it is still
-    /// processing. False when it is not (deleted, or a concurrent run already finished it).
+    /// Upserts the rendition, sets the asset ready and queues the rotations the organization uses
+    /// (infrastructure.md §4.1, after step 5; §4.2), in one transaction, only while the asset is still
+    /// processing. Returns how many rotated renditions it queued, or null when the asset is no longer
+    /// processing (deleted, or a concurrent run already finished it).
     /// </summary>
-    private async Task<bool> RecordAsync(
+    private async Task<int?> RecordAsync(
         MediaAsset asset,
         Rendered rendered,
         string renditionKey,
@@ -212,7 +211,7 @@ public sealed partial class ProcessMediaAsset(
             {
                 // A concurrent run of the same asset inserted the rendition first.
                 await transaction.RollbackAsync(ct);
-                return false;
+                return null;
             }
 
             var now = time.GetUtcNow();
@@ -234,11 +233,14 @@ public sealed partial class ProcessMediaAsset(
             if (updated == 0)
             {
                 await transaction.RollbackAsync(ct);
-                return false;
+                return null;
             }
 
+            // The asset is ready with its rotation-0 rendition; a rotated one that fails never fails it.
+            var rotations = await RotationQueueing.RotationsInUseAsync(db, ct);
+            var queued = await RotationQueueing.QueueAsync(db, checksum, rotations, ct);
             await transaction.CommitAsync(ct);
-            return true;
+            return queued;
         }
     }
 
@@ -271,7 +273,7 @@ public sealed partial class ProcessMediaAsset(
         if (probeRun.ExitCode != 0)
         {
             // Not MP4/MOV: the format whitelist refuses every other demuxer, playlists included.
-            LogToolOutput(logger, MediaCommands.FfprobeTool, probeRun.Stderr);
+            MediaJob.LogToolOutput(logger, MediaCommands.FfprobeTool, probeRun.Stderr);
             throw new MediaRejectedException(MediaFailures.UnsupportedFormat, "The file is not a readable MP4 or MOV video.");
         }
 
@@ -291,14 +293,14 @@ public sealed partial class ProcessMediaAsset(
             ct);
         if (transcode.ExitCode != 0)
         {
-            LogToolOutput(logger, MediaCommands.FfmpegTool, transcode.Stderr);
+            MediaJob.LogToolOutput(logger, MediaCommands.FfmpegTool, transcode.Stderr);
             throw new MediaRejectedException(MediaFailures.Corrupt, "The video could not be decoded.");
         }
 
         var result = await ExternalTool.RunAsync(MediaCommands.FfprobeTool, MediaCommands.Ffprobe(output), MediaCommands.ProbeTimeout, ct);
         if (result.ExitCode != 0)
         {
-            LogToolOutput(logger, MediaCommands.FfprobeTool, result.Stderr);
+            MediaJob.LogToolOutput(logger, MediaCommands.FfprobeTool, result.Stderr);
             throw new InvalidOperationException("ffprobe could not read the rendition.");
         }
 
@@ -316,7 +318,7 @@ public sealed partial class ProcessMediaAsset(
         var grab = await ExternalTool.RunAsync(MediaCommands.FfmpegTool, MediaCommands.Frame(output, frame, at), MediaCommands.ImageTimeout, ct);
         if (grab.ExitCode != 0)
         {
-            LogToolOutput(logger, MediaCommands.FfmpegTool, grab.Stderr);
+            MediaJob.LogToolOutput(logger, MediaCommands.FfmpegTool, grab.Stderr);
             throw new MediaRejectedException(MediaFailures.Corrupt, "No frame could be taken from the video.");
         }
 
@@ -360,7 +362,7 @@ public sealed partial class ProcessMediaAsset(
             ct);
         if (convert.ExitCode != 0)
         {
-            LogToolOutput(logger, MediaCommands.VipsTool, convert.Stderr);
+            MediaJob.LogToolOutput(logger, MediaCommands.VipsTool, convert.Stderr);
             throw new MediaRejectedException(MediaFailures.Corrupt, "The image could not be decoded.");
         }
 
@@ -386,7 +388,7 @@ public sealed partial class ProcessMediaAsset(
         var header = await ExternalTool.RunAsync(MediaCommands.VipsHeaderTool, MediaCommands.VipsHeader(path), MediaCommands.ProbeTimeout, ct);
         if (header.ExitCode != 0)
         {
-            LogToolOutput(logger, MediaCommands.VipsHeaderTool, header.Stderr);
+            MediaJob.LogToolOutput(logger, MediaCommands.VipsHeaderTool, header.Stderr);
             throw new MediaRejectedException(MediaFailures.Corrupt, "The image could not be read.");
         }
 
@@ -399,7 +401,7 @@ public sealed partial class ProcessMediaAsset(
         var run = await ExternalTool.RunAsync(MediaCommands.VipsTool, MediaCommands.Thumbnail(source, thumbnail), MediaCommands.ImageTimeout, ct);
         if (run.ExitCode != 0)
         {
-            LogToolOutput(logger, MediaCommands.VipsTool, run.Stderr);
+            MediaJob.LogToolOutput(logger, MediaCommands.VipsTool, run.Stderr);
             throw new InvalidOperationException("vips could not write the thumbnail.");
         }
 
@@ -427,30 +429,6 @@ public sealed partial class ProcessMediaAsset(
             ct);
     }
 
-    private void DeleteScratch(string scratch, string assetScratch)
-    {
-        try
-        {
-            Directory.Delete(scratch, recursive: true);
-        }
-        catch (DirectoryNotFoundException)
-        {
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            LogScratchLeft(logger, e, scratch);
-        }
-
-        try
-        {
-            // Only when empty: a concurrent run of the same asset may still be using its own directory.
-            Directory.Delete(assetScratch);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
-
     private async Task RetryAsync(Func<Task> operation, CancellationToken ct) =>
         await RetryAsync(async () =>
         {
@@ -458,69 +436,10 @@ public sealed partial class ProcessMediaAsset(
             return true;
         }, ct);
 
-    /// <summary>
-    /// Runs a storage or database operation, retrying transient errors after each of
-    /// <see cref="RetryDelays"/>; the last error is thrown.
-    /// </summary>
-    private async Task<T> RetryAsync<T>(Func<Task<T>> operation, CancellationToken ct)
-    {
-        for (var attempt = 0; ; attempt++)
-        {
-            try
-            {
-                return await operation();
-            }
-            catch (Exception e) when (attempt < RetryDelays.Count && (IsTransientStorage(e, ct) || IsTransientDatabase(e)))
-            {
-                LogRetrying(logger, e, attempt + 1, RetryDelays[attempt]);
-                await Task.Delay(RetryDelays[attempt], time, ct);
-            }
-        }
-    }
+    private Task<T> RetryAsync<T>(Func<Task<T>> operation, CancellationToken ct) =>
+        MediaJob.RetryAsync(operation, RetryDelays, time, logger, ct);
 
-    /// <summary>
-    /// Network-side storage errors: a 5xx or 429 from storage, a connection or HTTP failure, or an
-    /// SDK timeout. A 4xx is not one, and neither is a local disk error (a full scratch volume),
-    /// which fails the asset as internal_error.
-    /// </summary>
-    internal static bool IsTransientStorage(Exception e, CancellationToken ct)
-    {
-        for (var current = e; current is not null; current = current.InnerException)
-        {
-            switch (current)
-            {
-                case AmazonServiceException s:
-                    return s.StatusCode is 0 or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;
-                case HttpRequestException or SocketException:
-                    return true;
-                case OperationCanceledException when current == e:
-                    // An SDK or socket timeout, not our cancellation.
-                    return !ct.IsCancellationRequested;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>A database error the provider marks transient (connection lost, server restarting).</summary>
-    internal static bool IsTransientDatabase(Exception e)
-    {
-        for (var current = e; current is not null; current = current.InnerException)
-        {
-            if (current is DbException { IsTransient: true })
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static async Task<string> Sha256Async(string path, CancellationToken ct)
-    {
-        await using var file = File.OpenRead(path);
-        return Convert.ToHexStringLower(await SHA256.HashDataAsync(file, ct));
-    }
+    private static Task<string> Sha256Async(string path, CancellationToken ct) => MediaJob.Sha256Async(path, ct);
 
     private static int Milliseconds(TimeSpan duration) => (int)Math.Round(duration.TotalMilliseconds);
 
@@ -552,13 +471,4 @@ public sealed partial class ProcessMediaAsset(
 
     [LoggerMessage(LogLevel.Error, "Media asset {AssetId} failed unexpectedly")]
     private static partial void LogFailed(ILogger logger, Exception exception, Guid assetId);
-
-    [LoggerMessage(LogLevel.Warning, "Storage or I/O error, retry {Attempt} in {Delay}")]
-    private static partial void LogRetrying(ILogger logger, Exception exception, int attempt, TimeSpan delay);
-
-    [LoggerMessage(LogLevel.Information, "{Tool} failed: {Stderr}")]
-    private static partial void LogToolOutput(ILogger logger, string tool, string stderr);
-
-    [LoggerMessage(LogLevel.Warning, "Scratch directory {Path} could not be deleted")]
-    private static partial void LogScratchLeft(ILogger logger, Exception exception, string path);
 }

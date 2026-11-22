@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Signora.Core.Data;
+using Signora.Core.Devices;
 using Signora.Core.Media;
 using Signora.Core.Storage;
 using Signora.Core.Tests.Storage;
@@ -17,6 +18,7 @@ namespace Signora.Core.Tests.Media;
 public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixture garage) : IClassFixture<GarageFixture>, IDisposable
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("signora-media-test-").FullName;
+    private readonly RecordingJobClient _jobs = new();
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -379,6 +381,81 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         Assert.False(Directory.Exists(Path.Combine(Scratch, asset.Id.ToString())));
     }
 
+    [Fact]
+    public async Task Ready_asset_queues_the_rotations_its_organizations_devices_use()
+    {
+        var source = Path.Combine(_dir, "rotations.jpg");
+        await MediaFixtures.JpegAsync(source, 640, 480);
+        var tenant = await postgres.TenantAsync();
+        var other = await postgres.TenantAsync();
+        await DevicesAsync(tenant.Organization.Id, (90, false), (90, false), (270, false), (0, false), (180, true));
+        await DevicesAsync(other.Organization.Id, (180, false));
+        var asset = await AssetAsync(tenant.Organization.Id, MediaKind.Image, "image/jpeg", new FileInfo(source).Length);
+        await garage.Storage.UploadAsync(asset.StorageKey, source, "image/jpeg", Ct);
+
+        await RunAsync(asset, Settings());
+
+        var (after, renditions) = await LoadAsync(asset);
+        Assert.Equal(MediaAssetStatus.Ready, after.Status);
+        var rows = await RotationsAsync(asset.OrganizationId, Assert.Single(renditions).ChecksumSha256);
+        // Not 0, not the revoked device's 180, not another organization's.
+        Assert.Equal([(short)90, (short)270], rows.Select(r => r.Rotation));
+        Assert.All(rows, r => Assert.Equal(RotationStatus.Queued, r.Status));
+        Assert.Equal(nameof(ProcessRotations), Assert.Single(_jobs.Jobs).Type.Name);
+    }
+
+    [Fact]
+    public async Task Without_rotated_devices_nothing_is_queued()
+    {
+        var source = Path.Combine(_dir, "upright.jpg");
+        await MediaFixtures.JpegAsync(source, 640, 480);
+
+        var (asset, rendition) = await ProcessReadyAsync(MediaKind.Image, "image/jpeg", source);
+
+        Assert.Empty(await RotationsAsync(asset.OrganizationId, rendition.ChecksumSha256));
+        Assert.Empty(_jobs.Jobs);
+    }
+
+    [Fact]
+    public async Task Reprocessing_queues_a_failed_rotation_again_and_keeps_a_ready_one()
+    {
+        var source = Path.Combine(_dir, "requeue.jpg");
+        await MediaFixtures.JpegAsync(source, 640, 480);
+        var tenant = await postgres.TenantAsync();
+        await DevicesAsync(tenant.Organization.Id, (90, false), (180, false));
+        var asset = await AssetAsync(tenant.Organization.Id, MediaKind.Image, "image/jpeg", new FileInfo(source).Length);
+        await garage.Storage.UploadAsync(asset.StorageKey, source, "image/jpeg", Ct);
+        await RunAsync(asset, Settings());
+        var checksum = Assert.Single((await LoadAsync(asset)).Renditions).ChecksumSha256;
+        var rotated = Seed.Checksum();
+        await using (var db = postgres.CreateContext(asset.OrganizationId))
+        {
+            await db.RotatedRenditions.Where(r => r.BaseChecksum == checksum && r.Rotation == 90).ExecuteUpdateAsync(
+                s => s.SetProperty(r => r.Status, RotationStatus.Failed).SetProperty(r => r.FailureCode, "corrupt").SetProperty(r => r.Attempts, 1),
+                Ct);
+            await db.RotatedRenditions.Where(r => r.BaseChecksum == checksum && r.Rotation == 180).ExecuteUpdateAsync(
+                s => s
+                    .SetProperty(r => r.Status, RotationStatus.Ready)
+                    .SetProperty(r => r.StorageKey, $"renditions/{asset.OrganizationId}/{rotated}.jpg")
+                    .SetProperty(r => r.ChecksumSha256, rotated)
+                    .SetProperty(r => r.SizeBytes, 1234),
+                Ct);
+            await db.MediaAssets.Where(a => a.Id == asset.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.Status, MediaAssetStatus.Processing), Ct);
+        }
+
+        await RunAsync(asset, Settings());
+
+        // The same original gives the same rendition, so the same rows.
+        var rows = await RotationsAsync(asset.OrganizationId, checksum);
+        Assert.Equal(RotationStatus.Queued, rows[0].Status);
+        Assert.Equal(0, rows[0].Attempts);
+        Assert.Null(rows[0].FailureCode);
+        Assert.Equal(RotationStatus.Ready, rows[1].Status);
+        Assert.Equal(rotated, rows[1].ChecksumSha256);
+        Assert.Equal(2, _jobs.Jobs.Count);
+    }
+
     /// <summary>Uploads <paramref name="source"/> as a new asset, runs the job and expects it ready with one rendition.</summary>
     private async Task<(MediaAsset Asset, MediaRendition Rendition)> ProcessReadyAsync(MediaKind kind, string mimeType, string source)
     {
@@ -407,7 +484,7 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
     {
         await Task.Yield();
         await using var db = postgres.CreateContext();
-        var job = new ProcessMediaAsset(db, db.Tenant, storage ?? garage.Storage, settings, TimeProvider.System, NullLogger<ProcessMediaAsset>.Instance)
+        var job = new ProcessMediaAsset(db, db.Tenant, storage ?? garage.Storage, settings, _jobs, TimeProvider.System, NullLogger<ProcessMediaAsset>.Instance)
         {
             RetryDelays = [TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero],
         };
@@ -435,6 +512,30 @@ public sealed class ProcessMediaAssetTests(PostgresFixture postgres, GarageFixtu
         db.MediaAssets.Add(asset);
         await db.SaveChangesAsync(Ct);
         return asset;
+    }
+
+    /// <summary>Devices of <paramref name="organizationId"/> with these rotations, revoked or not.</summary>
+    private async Task DevicesAsync(Guid organizationId, params (short Rotation, bool Revoked)[] devices)
+    {
+        await using var db = postgres.CreateContext(organizationId);
+        foreach (var (rotation, revoked) in devices)
+        {
+            db.Devices.Add(new Device
+            {
+                Name = "Screen " + Guid.CreateVersion7().ToString("N")[^8..],
+                Rotation = rotation,
+                RevokedAt = revoked ? DateTimeOffset.UtcNow : null,
+            });
+        }
+
+        await db.SaveChangesAsync(Ct);
+    }
+
+    private async Task<List<RotatedRendition>> RotationsAsync(Guid organizationId, string baseChecksum)
+    {
+        await using var db = postgres.CreateContext(organizationId);
+        return await db.RotatedRenditions.AsNoTracking()
+            .Where(r => r.BaseChecksum == baseChecksum).OrderBy(r => r.Rotation).ToListAsync(Ct);
     }
 
     private async Task<(MediaAsset Asset, List<MediaRendition> Renditions)> LoadAsync(MediaAsset asset)

@@ -101,6 +101,42 @@ internal static class MediaFixtures
         WriteChunk(file, "IEND", []);
     }
 
+    /// <summary>Side of the red square in the top-left corner of the marked fixtures.</summary>
+    public const int Mark = 60;
+
+    /// <summary>
+    /// A black H.264 video with a tone and a red square in its top-left corner, as a rotation-0
+    /// rendition: yuv420p in MP4, AAC audio.
+    /// </summary>
+    public static Task MarkedVideoAsync(string path, int width, int height) =>
+        FfmpegAsync(
+            "-f", "lavfi", "-i", $"color=c=black:s={width}x{height}:r=25:d=1",
+            "-f", "lavfi", "-i", "sine=d=1",
+            "-vf", $"drawbox=x=0:y=0:w={Mark}:h={Mark}:color=red:t=fill,format=yuv420p",
+            "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-shortest",
+            path);
+
+    /// <summary>A black image (JPEG, or PNG with half-transparent black for <paramref name="alpha"/>) with a red square in its top-left corner.</summary>
+    public static Task MarkedImageAsync(string path, int width, int height, bool alpha = false) =>
+        FfmpegAsync(
+            "-f", "lavfi", "-i", alpha ? $"color=c=black@0.5:s={width}x{height},format=rgba" : $"color=c=black:s={width}x{height}",
+            "-vf", $"drawbox=x=0:y=0:w={Mark}:h={Mark}:color=red:t=fill",
+            "-frames:v", "1", "-update", "1",
+            path);
+
+    /// <summary>The first frame of a video, as PNG.</summary>
+    public static Task FirstFrameAsync(string video, string png) =>
+        FfmpegAsync("-i", video, "-frames:v", "1", "-update", "1", png);
+
+    /// <summary>The band values of the pixel at (<paramref name="x"/>, <paramref name="y"/>).</summary>
+    public static async Task<double[]> PixelAsync(string path, int x, int y)
+    {
+        var run = await ExternalTool.RunAsync("vips", ["getpoint", path, $"{x}", $"{y}"], TimeSpan.FromMinutes(1), Ct);
+        Assert.True(run.ExitCode == 0, run.Stderr);
+        return [.. run.Stdout.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(v => double.Parse(v, System.Globalization.CultureInfo.InvariantCulture))];
+    }
+
     /// <summary>The first video stream (and the format) of <paramref name="path"/>, as ffprobe reports them.</summary>
     public static async Task<(JsonObject Video, JsonObject? Audio, JsonObject Format)> ProbeAsync(string path)
     {

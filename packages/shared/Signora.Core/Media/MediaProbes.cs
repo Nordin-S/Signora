@@ -244,7 +244,7 @@ internal static class ImageSignature
     }
 }
 
-/// <summary>The <c>failure_code</c> values the pipeline sets (database-schema.md §2.4).</summary>
+/// <summary>The <c>failure_code</c> values the media jobs set (database-schema.md §2.4).</summary>
 internal static class MediaFailures
 {
     public const string OriginalMissing = "original_missing";
@@ -258,4 +258,10 @@ internal static class MediaFailures
     public const string ProcessingTimeout = "processing_timeout";
     public const string StorageError = "storage_error";
     public const string InternalError = "internal_error";
+
+    /// <summary>A rotated rendition's base rendition (row or object) is gone (infrastructure.md §4.2).</summary>
+    public const string BaseMissing = "base_missing";
+
+    /// <summary>A rotated rendition was claimed three times without a result.</summary>
+    public const string WorkerCrashed = "worker_crashed";
 }
