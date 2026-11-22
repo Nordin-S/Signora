@@ -13,7 +13,7 @@ using Signora.Core.Data;
 namespace Signora.Core.Data.Migrations
 {
     [DbContext(typeof(SignoraDbContext))]
-    [Migration("20261122131524_Deployments")]
+    [Migration("20261122133008_Deployments")]
     partial class Deployments
     {
         /// <inheritdoc />
@@ -1633,10 +1633,6 @@ namespace Signora.Core.Data.Migrations
 
                     b.HasIndex("AdvertisementId")
                         .HasDatabaseName("playlist_item_ad_idx");
-
-                    b.HasIndex("PlaylistId", "Position")
-                        .IsUnique()
-                        .HasDatabaseName("playlist_item_position_key");
 
                     b.ToTable("playlist_item", null, t =>
                         {

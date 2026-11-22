@@ -345,8 +345,9 @@ namespace Signora.Core.Data.Migrations
                 table: "playlist_item",
                 column: "advertisement_id");
 
-            // EF cannot model DEFERRABLE. A deferred constraint lets PUT /playlists/{id} rewrite the
-            // positions of a whole list in one transaction (database-schema.md §2.5).
+            // Not in the EF model (EF cannot express DEFERRABLE, and a model index would break
+            // swapping positions in one SaveChanges). The deferred constraint lets PUT /playlists/{id}
+            // rewrite the positions of a whole list in one transaction (database-schema.md §2.5).
             migrationBuilder.Sql(
                 """
                 ALTER TABLE playlist_item

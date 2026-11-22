@@ -38,6 +38,32 @@ public sealed class DeploymentSchemaTests(PostgresFixture postgres)
         Assert.Equal([items[2].Id, items[1].Id, items[0].Id], positions);
     }
 
+    /// <summary>The PUT /playlists/{id} case: tracked entities change positions in one SaveChangesAsync.</summary>
+    [Fact]
+    public async Task Tracked_items_can_swap_positions_in_one_save()
+    {
+        var tenant = await postgres.TenantAsync();
+        var (playlist, advertisement) = await postgres.PlaylistAsync(tenant.Organization.Id);
+        await using var db = postgres.CreateContext(tenant.Organization.Id);
+        PlaylistItem[] items = [.. Enumerable.Range(0, 3).Select(i => new PlaylistItem
+        {
+            PlaylistId = playlist.Id,
+            AdvertisementId = advertisement.Id,
+            Position = i,
+        })];
+        db.PlaylistItems.AddRange(items);
+        await db.SaveChangesAsync(Ct);
+
+        items[0].Position = 2;
+        items[2].Position = 0;
+        await db.SaveChangesAsync(Ct);
+
+        await using var check = postgres.CreateContext(tenant.Organization.Id);
+        var order = await check.PlaylistItems.AsNoTracking().Where(i => i.PlaylistId == playlist.Id)
+            .OrderBy(i => i.Position).Select(i => i.Id).ToListAsync(Ct);
+        Assert.Equal([items[2].Id, items[1].Id, items[0].Id], order);
+    }
+
     [Fact]
     public async Task Two_items_cannot_share_a_position_at_commit()
     {
@@ -401,15 +427,20 @@ public sealed class DeploymentSchemaTests(PostgresFixture postgres)
         var organizationId = tenant.Organization.Id;
         var (device, _) = await postgres.PairedDeviceAsync(organizationId);
         var campaign = await postgres.CampaignAsync(organizationId);
-        var (deployment, manifest) = await postgres.DeploymentAsync(campaign);
+        var (deployment, _) = await postgres.DeploymentAsync(campaign, version: 1);
+        var (_, otherManifest) = await postgres.DeploymentAsync(campaign, version: 2);
         await using var db = postgres.CreateContext(organizationId);
-        db.DeviceDeployments.Add(new DeviceDeployment { DeviceId = device.Id, DeploymentId = deployment.Id, ManifestId = manifest.Id });
+        // The manifest belongs to the other deployment (the database does not tie them together), and
+        // this deployment's own manifest goes first, so only the device_deployment FK can block.
+        db.DeviceDeployments.Add(new DeviceDeployment { DeviceId = device.Id, DeploymentId = deployment.Id, ManifestId = otherManifest.Id });
         await db.SaveChangesAsync(Ct);
+        await db.DeploymentManifests.Where(m => m.DeploymentId == deployment.Id).ExecuteDeleteAsync(Ct);
 
         var error = await Assert.ThrowsAsync<PostgresException>(() =>
             db.Deployments.Where(d => d.Id == deployment.Id).ExecuteDeleteAsync(Ct));
 
         Assert.Equal(PostgresErrorCodes.ForeignKeyViolation, error.SqlState);
+        Assert.Equal("device_deployment_deployment_id_fkey", error.ConstraintName);
     }
 
     private static async Task AssertViolatesAsync(DbContext db, string sqlState, string constraint)

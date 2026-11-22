@@ -41,9 +41,10 @@ internal sealed class PlaylistItemConfiguration : IEntityTypeConfiguration<Playl
         // Deleting an advertisement is blocked while a playlist uses it (§4.2).
         e.HasOne<Advertisement>().WithMany().HasForeignKey(i => i.AdvertisementId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("playlist_item_advertisement_id_fkey");
-        // EF cannot express DEFERRABLE: the migration replaces this index with a deferred constraint
-        // of the same name (a plain unique index would reject the rewrite of positions mid-statement).
-        e.HasIndex(i => new { i.PlaylistId, i.Position }).IsUnique().HasDatabaseName("playlist_item_position_key");
+        // (playlist_id, position) is unique through the DEFERRABLE INITIALLY DEFERRED constraint
+        // playlist_item_position_key, which the migration adds in SQL. It is deliberately not in the
+        // model: a unique index here makes EF order UPDATE batches around it and throw "circular
+        // dependency" on a swap, and a later migration would try to DROP INDEX a constraint.
         // The deletion guard on advertisement (§4.2).
         e.HasIndex(i => i.AdvertisementId).HasDatabaseName("playlist_item_ad_idx");
     }

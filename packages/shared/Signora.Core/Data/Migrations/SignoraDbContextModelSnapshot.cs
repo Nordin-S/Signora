@@ -1631,10 +1631,6 @@ namespace Signora.Core.Data.Migrations
                     b.HasIndex("AdvertisementId")
                         .HasDatabaseName("playlist_item_ad_idx");
 
-                    b.HasIndex("PlaylistId", "Position")
-                        .IsUnique()
-                        .HasDatabaseName("playlist_item_position_key");
-
                     b.ToTable("playlist_item", null, t =>
                         {
                             t.HasCheckConstraint("playlist_item_duration_seconds_override_check", "duration_seconds_override BETWEEN 1 AND 3600");
