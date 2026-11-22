@@ -1,7 +1,10 @@
 using System.Security.Cryptography;
+using Signora.Core.Advertisements;
+using Signora.Core.Deployments;
 using Signora.Core.Devices;
 using Signora.Core.Media;
 using Signora.Core.Organizations;
+using Signora.Core.Playlists;
 
 namespace Signora.Testing;
 
@@ -138,6 +141,54 @@ public static class Seed
         db.AddRange(asset, rendition);
         await db.SaveChangesAsync(Ct);
         return (asset, rendition);
+    }
+
+    /// <summary>An empty playlist of <paramref name="organizationId"/> and an image advertisement to put in it.</summary>
+    public static async Task<(Playlist Playlist, Advertisement Advertisement)> PlaylistAsync(this PostgresFixture postgres, Guid organizationId)
+    {
+        var (asset, _) = await postgres.ImageAssetAsync(organizationId);
+        var advertisement = new Advertisement { Name = "Poster", MediaAssetId = asset.Id, DurationSeconds = 10 };
+        var playlist = new Playlist { Name = "Playlist " + Guid.CreateVersion7().ToString("N")[^8..] };
+        await using var db = postgres.CreateContext(organizationId);
+        db.AddRange(advertisement, playlist);
+        await db.SaveChangesAsync(Ct);
+        return (playlist, advertisement);
+    }
+
+    /// <summary>A campaign with its own empty playlist.</summary>
+    public static async Task<Campaign> CampaignAsync(this PostgresFixture postgres, Guid organizationId)
+    {
+        var (playlist, _) = await postgres.PlaylistAsync(organizationId);
+        var campaign = new Campaign { Name = "Campaign " + Guid.CreateVersion7().ToString("N")[^8..], PlaylistId = playlist.Id };
+        await using var db = postgres.CreateContext(organizationId);
+        db.Campaigns.Add(campaign);
+        await db.SaveChangesAsync(Ct);
+        return campaign;
+    }
+
+    /// <summary>A published deployment of <paramref name="campaign"/> and its one manifest.</summary>
+    public static async Task<(Deployment Deployment, DeploymentManifest Manifest)> DeploymentAsync(
+        this PostgresFixture postgres, Campaign campaign, int version = 1)
+    {
+        var manifestJson = "{\"version\":" + version + "}";
+        var deployment = new Deployment
+        {
+            CampaignId = campaign.Id,
+            Version = version,
+            PlaylistId = campaign.PlaylistId,
+            Snapshot = "{\"items\":[]}",
+            TargetDeviceIds = [],
+        };
+        var manifest = new DeploymentManifest
+        {
+            DeploymentId = deployment.Id,
+            ContentHash = Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(manifestJson))),
+            ManifestJson = manifestJson,
+        };
+        await using var db = postgres.CreateContext(campaign.OrganizationId);
+        db.AddRange(deployment, manifest);
+        await db.SaveChangesAsync(Ct);
+        return (deployment, manifest);
     }
 
     /// <summary>A random SHA-256 as lowercase hex, the format checksum columns require.</summary>
