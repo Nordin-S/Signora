@@ -173,6 +173,17 @@ jobs:
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
 
+      # The worker processes the media tests' uploads (playwright.config.ts), and the tests make
+      # their fixtures with ffmpeg. The same check as the .NET job: zscale and vips >= 8.15.
+      - name: Install ffmpeg and libvips
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libvips-tools
+          ffmpeg -hide_banner -filters | grep -q zscale
+          version=$(vips --version | sed -E 's/^vips-([0-9]+\.[0-9]+).*/\1/')
+          echo "libvips $version"
+          [ "$(printf '8.15\n%s\n' "$version" | sort -V | head -n1)" = "8.15" ]
+
       # Dev dependencies (docker-compose.dev.yml), a fresh migrated database, then both projects
       # (phone, desktop) against the API and the SPA build (apps/web/e2e/environment.ts).
       - name: End-to-end tests

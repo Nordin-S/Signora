@@ -10,8 +10,17 @@ import { ClaimDevicePage } from '@/pages/devices/ClaimDevicePage'
 import { DeviceDetailPage } from '@/pages/devices/DeviceDetailPage'
 import { EditDevicePage, NewDevicePage } from '@/pages/devices/DeviceFormPage'
 import { DeviceListPage } from '@/pages/devices/DeviceListPage'
+import { MediaDetailPage } from '@/pages/media/MediaDetailPage'
+import { MediaListPage } from '@/pages/media/MediaListPage'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { SectionPage } from '@/pages/SectionPage'
+
+/** Sections with pages of their own (below); the rest show a placeholder. One per line, to merge easily. */
+const sectionsWithPages = new Set([
+  '/devices',
+  '/media',
+  '/advertisements',
+])
 
 export const routes: RouteObject[] = [
   // The API redirects here after a denied login and after logout (api-spec.md §3).
@@ -25,7 +34,7 @@ export const routes: RouteObject[] = [
         children: [
           // Sections without their own pages yet show a placeholder.
           ...navItems
-            .filter((item) => !['/devices', '/advertisements'].includes(item.to))
+            .filter((item) => !sectionsWithPages.has(item.to))
             .map((item) =>
               item.to === '/'
                 ? { index: true, element: <SectionPage item={item} /> }
@@ -39,6 +48,8 @@ export const routes: RouteObject[] = [
           { path: 'advertisements', element: <AdvertisementListPage /> },
           { path: 'advertisements/new', element: <NewAdvertisementPage /> },
           { path: 'advertisements/:id', element: <AdvertisementPage /> },
+          { path: 'media', element: <MediaListPage /> },
+          { path: 'media/:id', element: <MediaDetailPage /> },
           { path: '*', element: <NotFoundPage /> },
         ],
       },
