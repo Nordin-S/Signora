@@ -34,6 +34,7 @@ public sealed partial class ProcessRotations(
     ObjectStorage storage,
     MediaProcessingSettings settings,
     IBackgroundJobClient jobs,
+    PendingAssignmentResolver resolver,
     TimeProvider time,
     ILogger<ProcessRotations> logger)
 {
@@ -52,10 +53,21 @@ public sealed partial class ProcessRotations(
             return;
         }
 
-        await ProcessAsync(row, ct);
+        try
+        {
+            await ProcessAsync(row, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // An unexpected failure has marked the row failed: pending assignments waiting on it learn
+            // that now. A cancelled run (shutdown) exits at once instead.
+            await resolver.ResolveAllAsync(ct);
+            throw;
+        }
 
-        // Pending assignments (database-schema.md §2.6.1) are resolved here, and on every
-        // ScheduleRotations tick, once deployments exist (M3).
+        // Pending assignments (database-schema.md §2.6.1) are resolved after every claimed row, and on
+        // every ScheduleRotations tick. Before the successor check: a failed row may queue others.
+        await resolver.ResolveAllAsync(ct);
         if (await RetryAsync(() => RotationClaims.AnyQueuedAsync(db, ct), ct))
         {
             RotationScheduling.EnqueueOnce(jobs, jobId, logger);
