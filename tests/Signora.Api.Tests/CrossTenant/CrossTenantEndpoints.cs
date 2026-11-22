@@ -68,6 +68,22 @@ internal static class CrossTenantEndpoints
         new("GET", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}"),
         new("PATCH", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}", Body: _ => new { name = "Taken" }),
         new("DELETE", "/api/v1/advertisements/{id:guid}", w => $"/api/v1/advertisements/{w.B.AdvertisementId}"),
+        new("GET", "/api/v1/playlists", _ => "/api/v1/playlists", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Page>(ct);
+            Assert.Equal([world.A.PlaylistId], body?.Items.Select(i => i.Id));
+        }),
+        // B's advertisement answers like one that does not exist (database-schema.md §3, step 6).
+        new("POST", "/api/v1/playlists", _ => "/api/v1/playlists", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<Problem>(ct);
+            Assert.Equal(["items[0].advertisementId"], body?.Errors.Keys);
+        }, w => new { name = "Taken", items = new[] { new { advertisementId = w.B.AdvertisementId } } }),
+        new("GET", "/api/v1/playlists/{id:guid}", w => $"/api/v1/playlists/{w.B.PlaylistId}"),
+        new("PUT", "/api/v1/playlists/{id:guid}", w => $"/api/v1/playlists/{w.B.PlaylistId}", Body: _ => new { name = "Taken", items = Array.Empty<object>() }),
+        new("DELETE", "/api/v1/playlists/{id:guid}", w => $"/api/v1/playlists/{w.B.PlaylistId}"),
         new("POST", "/api/v1/media/uploads", _ => "/api/v1/media/uploads", async (response, world, ct) =>
         {
             // There is no organization to pass: the asset lands in A, and so does its storage key.
@@ -122,8 +138,8 @@ internal sealed record CrossTenantCase(
 }
 
 /// <summary>
-/// Two organizations, each with an owner, a pending device and an image advertisement with its
-/// asset (ready, with a thumbnail and a rendition), and one open pairing code.
+/// Two organizations, each with an owner, a pending device, an image advertisement with its
+/// asset (ready, with a thumbnail and a rendition) and a playlist holding it, and one open pairing code.
 /// </summary>
 internal sealed record CrossTenantWorld(CrossTenantWorld.Tenant A, CrossTenantWorld.Tenant B, string PairingCode)
 {
@@ -133,5 +149,6 @@ internal sealed record CrossTenantWorld(CrossTenantWorld.Tenant A, CrossTenantWo
         Guid MembershipId,
         Guid DeviceId,
         Guid MediaAssetId,
-        Guid AdvertisementId);
+        Guid AdvertisementId,
+        Guid PlaylistId);
 }

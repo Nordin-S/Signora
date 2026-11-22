@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Signora.Api.Auth;
+using Signora.Api.Errors;
 using Signora.Api.Hosting;
 using Signora.Core.Advertisements;
 using Signora.Core.Audit;
@@ -31,9 +32,9 @@ internal static partial class AdvertisementEndpoints
         api.MapPatch("/advertisements/{id:guid}", UpdateAsync).RequireMinimumRole(Role.Editor)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status412PreconditionFailed);
-        // The 409 in_use guard joins with playlist_item (M3, database-schema.md §4.2).
         api.MapDelete("/advertisements/{id:guid}", DeleteAsync).RequireMinimumRole(Role.Editor)
             .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status412PreconditionFailed);
         return api;
     }
@@ -183,7 +184,17 @@ internal static partial class AdvertisementEndpoints
         CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var ad = await db.Advertisements.SingleOrDefaultAsync(a => a.Id == id, ct);
+        // Locked, like the delete: a playlist write share-locks the advertisement before it adds an
+        // item, so the override check below cannot miss one. The tenant filter applies only outside
+        // the raw SQL (EF wraps it in a subquery, so the lock would come first), so the SQL repeats it.
+        var organizationId = db.Tenant.OrganizationId;
+        var ad = await db.Advertisements
+            .FromSql($"""
+                SELECT *, xmin FROM advertisement
+                WHERE id = {id} AND organization_id = {organizationId}
+                FOR UPDATE
+                """)
+            .SingleOrDefaultAsync(ct);
         if (ad is null)
         {
             return NotFound();
@@ -204,6 +215,12 @@ internal static partial class AdvertisementEndpoints
             if (media is not null)
             {
                 ad.MediaAssetId = media.Id;
+                // Playlist items may override the duration of images only (database-schema.md §2.5).
+                if (media.Kind == MediaKind.Video
+                    && await db.PlaylistItems.AnyAsync(i => i.AdvertisementId == id && i.DurationSecondsOverride != null, ct))
+                {
+                    errors["mediaAssetId"] = ["A playlist item overrides this advertisement's duration. Remove the override from the playlist items first."];
+                }
             }
         }
         else
@@ -242,8 +259,10 @@ internal static partial class AdvertisementEndpoints
     }
 
     /// <summary>
-    /// Hard delete (database-schema.md §1). Honors <c>If-Match</c> when sent. Until playlists exist
-    /// (M3) nothing can reference an advertisement, so there is no <c>409 in_use</c> yet.
+    /// Hard delete (database-schema.md §1). <c>409 in_use</c> while a playlist item references it
+    /// (§4.2). The row is locked first, and a playlist write share-locks the advertisements it
+    /// uses, so an item added at the same time either commits before the check or finds the
+    /// advertisement gone. Honors <c>If-Match</c> when sent.
     /// </summary>
     private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
         Guid id,
@@ -252,7 +271,17 @@ internal static partial class AdvertisementEndpoints
         HttpContext http,
         CancellationToken ct)
     {
-        var ad = await db.Advertisements.SingleOrDefaultAsync(a => a.Id == id, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        // The tenant filter applies only outside the raw SQL (EF wraps it in a subquery, so the lock
+        // would come first), so the SQL repeats it. xmin is a system column, so * leaves it out.
+        var organizationId = db.Tenant.OrganizationId;
+        var ad = await db.Advertisements
+            .FromSql($"""
+                SELECT *, xmin FROM advertisement
+                WHERE id = {id} AND organization_id = {organizationId}
+                FOR UPDATE
+                """)
+            .SingleOrDefaultAsync(ct);
         if (ad is null)
         {
             return NotFound();
@@ -263,22 +292,24 @@ internal static partial class AdvertisementEndpoints
             return PreconditionFailed();
         }
 
+        var playlists = await db.PlaylistItems.AsNoTracking().Where(i => i.AdvertisementId == id)
+            .Select(i => i.PlaylistId).Distinct().OrderBy(p => p).ToListAsync(ct);
+        if (playlists.Count > 0)
+        {
+            return Problems.InUse(
+                playlists.Count == 1 ? "The advertisement is used by 1 playlist." : $"The advertisement is used by {playlists.Count} playlists.",
+                "playlist",
+                playlists);
+        }
+
         db.Advertisements.Remove(ad);
         audit.Record("advertisement.deleted", ad, new Dictionary<string, object?>
         {
             ["name"] = ad.Name,
             ["mediaAssetId"] = ad.MediaAssetId,
         });
-        try
-        {
-            await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            // Changed or deleted by someone else since it was read.
-            return PreconditionFailed();
-        }
-
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
         return TypedResults.NoContent();
     }
 

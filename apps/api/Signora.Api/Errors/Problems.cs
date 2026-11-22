@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace Signora.Api.Errors;
 
@@ -25,6 +26,20 @@ internal static class Problems
         [StatusCodes.Status500InternalServerError] = "internal_error",
         [StatusCodes.Status503ServiceUnavailable] = "unavailable",
     };
+
+    /// <summary>
+    /// <c>409 in_use</c> (database-schema.md §4.2): <paramref name="detail"/> and <c>references</c>,
+    /// each <c>{ type, id }</c> of what still uses the resource.
+    /// </summary>
+    public static ProblemHttpResult InUse(string detail, string referenceType, IEnumerable<Guid> referenceIds) =>
+        TypedResults.Problem(
+            statusCode: StatusCodes.Status409Conflict,
+            detail: detail,
+            extensions: new Dictionary<string, object?>
+            {
+                ["code"] = "in_use",
+                ["references"] = referenceIds.Select(id => new { type = referenceType, id }).ToList(),
+            });
 
     public static void Customize(ProblemDetailsContext context)
     {

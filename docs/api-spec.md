@@ -244,7 +244,7 @@ Thumbnail and preview redirects are written without the framework's redirect log
 | POST | `/api/v1/advertisements` | Editor | Create |
 | GET | `/api/v1/advertisements/{id}` | Viewer | Detail incl. `aspectWarnings` |
 | PATCH | `/api/v1/advertisements/{id}` | Editor | Any field of create |
-| DELETE | `/api/v1/advertisements/{id}` | Editor | `204`. `409 in_use` if in a playlist (from M3, with playlists) |
+| DELETE | `/api/v1/advertisements/{id}` | Editor | `204`. `409 in_use` (with `references` to the playlists) if a playlist item references it |
 
 ```json
 // POST /api/v1/advertisements
@@ -273,7 +273,7 @@ Thumbnail and preview redirects are written without the framework's redirect log
 }
 ```
 
-The list returns the same object without `aspectWarnings`. `backgroundColor` is `#rrggbb` and accepts either case; it is stored and returned in lowercase. A PATCH that changes `mediaAssetId` must leave the result valid: swapping an image for a video sends `"durationSeconds": null` with it. An unknown `mediaAssetId` and another organization's are the same `400` (database-schema.md §3, step 6).
+The list returns the same object without `aspectWarnings`. `backgroundColor` is `#rrggbb` and accepts either case; it is stored and returned in lowercase. A PATCH that changes `mediaAssetId` must leave the result valid: swapping an image for a video sends `"durationSeconds": null` with it. The swap is also refused (`400` on `mediaAssetId`) while a playlist item of this advertisement has a `durationSecondsOverride`: remove the override from those items first, nothing is cleared silently. An unknown `mediaAssetId` and another organization's are the same `400` (database-schema.md §3, step 6).
 
 `aspectWarnings` compares the media's aspect ratio with the effective orientation of devices whose desired deployment contains this ad, plus all devices when the ad is new. Until deployments exist (M3), every ad is compared as a new one. "All devices" leaves out revoked ones. The effective orientation is the effective resolution (sync-protocol.md §6.3) turned by the device's rotation; devices are grouped by that rotated resolution. Square media or screens never warn. It is advisory only.
 
@@ -285,7 +285,7 @@ The list returns the same object without `aspectWarnings`. `backgroundColor` is 
 | POST | `/api/v1/playlists` | Editor | `{ name, items[] }` |
 | GET | `/api/v1/playlists/{id}` | Viewer | Detail with items (ETag) |
 | PUT | `/api/v1/playlists/{id}` | Editor | Replace name + full item list. **Requires `If-Match`.** |
-| DELETE | `/api/v1/playlists/{id}` | Editor | `409 in_use` if a campaign uses it |
+| DELETE | `/api/v1/playlists/{id}` | Editor | `204`. `409 in_use` (with `references` to the campaigns) if a campaign uses it |
 
 ```json
 // PUT /api/v1/playlists/{id}   If-Match: "48213"
@@ -310,6 +310,10 @@ The list returns the same object without `aspectWarnings`. `backgroundColor` is 
   "usedByCampaigns": [ { "id": "0193...", "name": "Reception" } ]
 }
 ```
+
+`POST` takes the same body as `PUT` and returns `201` with the detail and its ETag; its items take no `id`. In a `PUT`, an item `id` must belong to this playlist and appear once (`400`, `errors["items[i].id"]`); items without one are new, and existing items left out are deleted. Item errors are keyed `items[i].advertisementId` and `items[i].durationSecondsOverride`. The list takes only `limit` and `cursor` and sorts by name. A `PUT` always changes the ETag, even when nothing differs. A video item's override never applies: its `effectiveDurationSeconds` is the rendition's length rounded up. The only `warnings` code is `advertisement_disabled`.
+
+Whatever starts referencing a playlist (a campaign, #89) must `SELECT … FOR SHARE` it in its own transaction, as playlist writes do for advertisements, so the `409 in_use` guard of `DELETE` cannot miss it (database-schema.md §4.2).
 
 Playback simulation in the editor runs client-side, from `effectiveDurationSeconds` and the preview URLs.
 

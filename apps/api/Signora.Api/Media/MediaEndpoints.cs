@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Signora.Api.Auth;
+using Signora.Api.Errors;
 using Signora.Api.Hosting;
 using Signora.Core.Audit;
 using Signora.Core.Auth;
@@ -362,26 +363,15 @@ internal static partial class MediaEndpoints
             .OrderBy(a => a.Id).Select(a => a.Id).ToListAsync(ct);
         if (advertisements.Count > 0)
         {
-            return Problem(
-                StatusCodes.Status409Conflict,
-                "in_use",
+            return Problems.InUse(
                 advertisements.Count == 1 ? "The asset is used by 1 advertisement." : $"The asset is used by {advertisements.Count} advertisements.",
-                new Dictionary<string, object?>
-                {
-                    ["references"] = advertisements.Select(a => new { type = "advertisement", id = a }).ToList(),
-                });
+                "advertisement",
+                advertisements);
         }
 
         if (await db.CurrentOrganization.AnyAsync(o => o.FallbackAssetId == id, ct))
         {
-            return Problem(
-                StatusCodes.Status409Conflict,
-                "in_use",
-                "The asset is the organization's fallback screen.",
-                new Dictionary<string, object?>
-                {
-                    ["references"] = new[] { new { type = "organization", id = db.Tenant.OrganizationId } },
-                });
+            return Problems.InUse("The asset is the organization's fallback screen.", "organization", [db.Tenant.OrganizationId!.Value]);
         }
 
         asset.DeletedAt = time.GetUtcNow();
