@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -23,6 +24,7 @@ from typing import Any, Literal
 from signora_agent.db import Database
 from signora_agent.timing import Clock
 from signora_agent.watchdog import blocking
+from signora_common.fs import fsync_dir
 from signora_common.manifest import EXTENSIONS, AssetRef
 
 log = logging.getLogger(__name__)
@@ -174,15 +176,17 @@ class Cache:
         unprotected is gone. `protected` is the hex of files that must stay; None means the
         caller could not tell, and nothing is evicted.
 
-        Each victim's file is unlinked first and its row deleted second: a crash in between
-        leaves a row without a file, which `reconcile` (and `has`) drop. The other order would
-        leave a file without a row, which `reconcile` would index again."""
+        Each victim's file is unlinked first (the directory is then synced) and its row deleted
+        second: a crash in between leaves a row without a file, which `reconcile` (and `has`)
+        drop. The other order would leave a file without a row, which
+        `reconcile` would index again."""
         available = self.free_for_download()
         if available >= needed or protected is None:
             return available
         rows = self._db.run(
             "SELECT checksum, ext, size_bytes FROM cache_entry ORDER BY last_used_at, added_at"
         )
+        victims: list[tuple[str, int]] = []
         for checksum, ext, size in rows:
             if checksum in protected or ext not in EXTENSIONS.values():
                 continue
@@ -191,11 +195,21 @@ class Cache:
             except OSError as error:
                 log.warning("could not evict %s…: %s", checksum[:12], os.strerror(error.errno or 0))
                 continue
-            self._db.run("DELETE FROM cache_entry WHERE checksum = ?", (checksum,))
-            log.info("evicted cache file %s… (%d bytes)", checksum[:12], size)
+            victims.append((checksum, size))
             available = self.free_for_download()
             if available >= needed:
                 break
+        if victims:
+            # The unlinks must be durable before the rows go: after a power cut a surviving file
+            # without a row would be indexed again as the newest.
+            try:
+                fsync_dir(self.media_dir)
+                for checksum, size in victims:
+                    self._db.run("DELETE FROM cache_entry WHERE checksum = ?", (checksum,))
+                    log.info("evicted cache file %s… (%d bytes)", checksum[:12], size)
+            except (OSError, sqlite3.Error) as error:
+                # Rows without files are dropped by `reconcile` and `has`; the sync goes on.
+                log.warning("could not finish an eviction: %s", error)
         return available
 
     def reconcile(self) -> None:

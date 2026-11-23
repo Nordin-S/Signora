@@ -210,3 +210,19 @@ def test_a_restart_after_a_crash_inside_an_eviction_makes_rows_and_files_agree(
     Cache(env.dir, env.db, env.clock, disk_usage=env.usage).reconcile()
     assert env.rows() == {kept.hex} == env.on_disk()
     assert not env.cache.has(victim)
+
+
+def test_the_protected_snapshot_waits_for_a_link_change_in_progress(env: Env) -> None:
+    """`fall_back` and the other link changes hold the lock for their whole length, so a snapshot
+    never reads `active` before and `previous` after one."""
+    import threading
+
+    env.link("active", env.deployment(env.file(1, 100, 1)))
+    done = threading.Event()
+    thread = threading.Thread(
+        target=lambda: (env.deployments.protected_checksums(), done.set()), daemon=True
+    )
+    with env.deployments._links:
+        thread.start()
+        assert not done.wait(0.2)
+    assert done.wait(5)

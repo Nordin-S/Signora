@@ -740,6 +740,33 @@ async def test_unknown_protection_evicts_nothing(world: Any, eventually: Any) ->
         assert report["errorMessage"] == "needs 4000 bytes, 2500 available"
 
 
+async def test_the_config_fallback_fetch_never_evicts(world: Any, eventually: Any) -> None:
+    async with world(free=10_000, total=10_000, run=False, protected=set, used_counts=True) as w:
+        old = old_file(w, 1, 6000, age=900)  # 2,500 available
+        digest = w.digest(content(8, 3000))
+        w.engine.request(None, FallbackRef(f"sha256:{digest}", "image/jpeg"))
+        w.task = asyncio.create_task(w.engine.run())
+        await eventually(lambda: [s for s in w.clock.sleeps if 30 < s < 4000])  # its backoff
+        assert old in rows(w) and digest not in rows(w)
+        assert [r for r in w.storage.requests if r[0] == digest] == []
+
+
+async def test_bytes_of_a_partial_download_need_no_room(world: Any, eventually: Any) -> None:
+    async with world(free=10_000, total=10_000, run=False, protected=set, used_counts=True) as w:
+        old = old_file(w, 1, 3000, age=900)
+        data = content(7, 5000)
+        desired = w.publish([data])
+        digest = __import__("hashlib").sha256(data).hexdigest()
+        (w.data_dir / "cache" / "tmp").mkdir(parents=True, exist_ok=True)
+        (w.data_dir / "cache" / "tmp" / f"{digest}.part").write_bytes(data[:4000])
+        # Used 3,000 + 4,000 (the part): 3,000 free - 1,500 = 1,500 available. The file needs
+        # 5,000 in all but only 1,000 more: no eviction.
+        w.engine.request(desired, None)
+        w.task = asyncio.create_task(w.engine.run())
+        await staged(w, eventually)
+        assert old in rows(w)
+
+
 async def test_still_short_after_evicting_everything_unprotected_reports_the_numbers(
     world: Any, eventually: Any
 ) -> None:

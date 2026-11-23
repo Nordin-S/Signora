@@ -18,6 +18,7 @@ nothing behind but its `.part` files, which the next run resumes.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -475,7 +476,8 @@ class SyncEngine:
                 checksum=fallback.checksum, mime_type=fallback.mime_type, size_bytes=1
             )
             ref = sizeless.model_copy(update={"size_bytes": await urls.size_of(sizeless)})
-            if ref.size_bytes > await self._make_room(ref.size_bytes, set()):
+            # Best effort: never evicts, which could cost the desired manifest's files.
+            if ref.size_bytes > await blocking("space", self._cache.free_for_download):
                 log.warning("not enough space for the fallback image")
                 return False
             await Downloader(self._cache, urls, self._media, self._clock).fetch(
@@ -485,6 +487,13 @@ class SyncEngine:
             log.warning("could not fetch the fallback image: %s", type(error).__name__)
             return False
         return True
+
+    def _part_bytes(self, files: list[AssetRef]) -> int:
+        total = 0
+        for ref in files:
+            with contextlib.suppress(OSError):
+                total += min(self._cache.part(ref).stat().st_size, ref.size_bytes)
+        return total
 
     async def _make_room(self, needed: int, extra: set[str]) -> int:
         """Space for `needed` bytes, evicting LRU files outside the protected set (player-spec.md
@@ -570,14 +579,16 @@ class SyncEngine:
             missing = await blocking("plan", self._missing, list(assets.values()))
             missing.sort(key=lambda ref: ref.size_bytes)  # small first: activate sooner
             needed = sum(ref.size_bytes for ref in missing)
+            # Bytes of a partial download already on disk need no room.
+            to_free = needed - await blocking("space", self._part_bytes, missing)
             available = (
-                await self._make_room(needed, {ref.hex for ref in assets.values()})
+                await self._make_room(to_free, {ref.hex for ref in assets.values()})
                 if missing
                 else 0
             )
-            if needed > available:
+            if to_free > available:
                 raise SyncFailure(
-                    "insufficient_storage", f"needs {needed} bytes, {max(available, 0)} available"
+                    "insufficient_storage", f"needs {to_free} bytes, {max(available, 0)} available"
                 )
             run.queue.extend(missing)
             run.bytes_total, run.files_total = needed, len(missing)
