@@ -19,6 +19,7 @@ from typing import NoReturn
 import httpx
 
 from signora_agent import system, watchdog
+from signora_agent.activation import Activator
 from signora_agent.api import DeviceApi
 from signora_agent.cache import Cache
 from signora_agent.checkin import CheckIn, show_idle
@@ -30,6 +31,7 @@ from signora_agent.config import (
     load_settings,
 )
 from signora_agent.db import Database
+from signora_agent.deployments import Deployments
 from signora_agent.download import STORAGE_TIMEOUT
 from signora_agent.identity import load_or_create, record_device, wipe
 from signora_agent.ipc import RendererLink
@@ -125,6 +127,13 @@ class Agent:
         try:
             cache = Cache(self._data_dir, db, self._clock)
             await blocking("cache", cache.reconcile)
+            # The boot check (sync-protocol.md §8.2): a broken `active` falls back to `previous`.
+            deployments = Deployments(self._data_dir)
+            await blocking("boot check", deployments.boot_check)
+            if deployments.active is not None:
+                # Also after a new pairing, where the renderer was told to stop playing.
+                self._link.activate(deployments.active.manifest_hash)
+            activator = Activator(deployments, self._link, cache, db, self._clock)
             engine = SyncEngine(
                 self._api,
                 tokens,
@@ -133,6 +142,11 @@ class Agent:
                 db,
                 media,
                 allow_http=self._settings.allow_insecure_http,
+                stage=activator.stage,
+                on_cached=activator.activate,
+                active_hash=lambda: (
+                    deployments.active.manifest_hash if deployments.active else None
+                ),
             )
             await blocking("sync state", engine.load)
             # Its own task: a long download never delays a check-in (sync-protocol.md §4).
@@ -146,6 +160,7 @@ class Agent:
                 state,
                 player_version=self._version,
                 sync=engine,
+                deployments=deployments,
             )
             await check_in.run()
         finally:

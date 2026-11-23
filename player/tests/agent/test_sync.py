@@ -163,10 +163,10 @@ def world(tmp_path: Path, server: Any, clock: Any) -> Callable[..., Any]:
         tokens = StubTokens()
         cached: list[CachedManifest] = []
 
-        async def on_cached(manifest: CachedManifest) -> None:
-            cached.append(manifest)
+        async def stage(manifest: CachedManifest) -> None:
+            cached.append(manifest)  # the end state stays `staged`: nothing activates here
 
-        engine = SyncEngine(api, tokens, clock, cache, db, media, on_cached=on_cached)
+        engine = SyncEngine(api, tokens, clock, cache, db, media, stage=stage)
         w = World(server, clock, tmp_path, db, cache, engine, tokens, space, cached)
         if run:
             w.task = asyncio.create_task(engine.run())
@@ -243,7 +243,7 @@ async def test_a_manifest_is_fetched_planned_downloaded_and_verified(
             "errorCode": None,
             "errorMessage": None,
         }
-        assert w.attempts() == []
+        await eventually(lambda: w.attempts() == [])
 
 
 async def test_the_same_asset_twice_is_downloaded_once_and_cached_files_are_kept(
@@ -652,7 +652,7 @@ async def test_a_sync_that_failed_for_space_succeeds_when_space_frees_up(
         await eventually(lambda: w.attempts())
         w.free[0] = 50_000_000
         await staged(w, eventually)
-        assert w.attempts() == []  # a success forgets the failures
+        await eventually(lambda: w.attempts() == [])  # a success forgets the failures
 
 
 async def test_cached_files_need_no_space(world: Any, eventually: Any) -> None:
@@ -748,7 +748,7 @@ async def test_a_new_desired_hash_resets_the_backoff(world: Any, eventually: Any
         good = w.publish([content(2, 100)])
         w.engine.request(good, None)
         await staged(w, eventually)  # at once, not after an hour
-        assert w.attempts() == []  # the old hash's row is gone too
+        await eventually(lambda: w.attempts() == [])  # the old hash's row is gone too
 
 
 async def test_the_backoff_survives_a_restart(world: Any, eventually: Any, tmp_path: Path) -> None:

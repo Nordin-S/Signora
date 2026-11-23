@@ -16,7 +16,7 @@ How a Signora Player becomes a trusted device, learns what to play, fetches it, 
 | --- | --- |
 | Base URL | `api_base_url` from `/boot/firmware/signora/signora.toml`, e.g. `https://device.example.com` |
 | TLS | System CA store, TLS ≥ 1.2, hostname verification on. HTTP is refused unless the dev flag `allow_insecure_http = true` is set (development images only). |
-| Timeouts | Connect 10 s. Read 30 s for API calls, 60 s idle for media downloads. |
+| Timeouts | Connect 10 s. Read 30 s for API calls, 60 s idle for media downloads. Activation: 60 s plus the longest item of the outgoing manifest (§8.2). |
 | User-Agent | `Signora-Player/<version> (<model>)` |
 | Compression | Requests: JSON bodies are sent uncompressed (the largest, a check-in with inventory, stays under about 20 KB), so the server decompresses nothing a device sends. The log upload is the one exception: its body is a gzip file (`Content-Type: application/gzip`, api-spec.md §8.7). Responses: `Accept-Encoding: gzip`. |
 | Retries | Only on network errors, `429`, `502`, `503`, `504`. Honor `Retry-After`. Otherwise use exponential backoff with full jitter: `min(cap, base · 2^n) · random(0.5, 1.0)`. |
@@ -244,16 +244,22 @@ activate(m):
   if old: symlink(old, previous.tmp); rename(previous.tmp, previous)
   symlink(deployments/<m>, active.tmp); rename(active.tmp, active); fsync(/var/lib/signora)
   send renderer {"type":"activate","manifestHash":m}
-  wait ≤ 60 s for renderer "activated" (first item started) or "activation_failed"
+  wait ≤ 60 s + longest item of the outgoing manifest for renderer "activated" (first item
+       on screen) or "activation_failed"; answers for other hashes are ignored
   on activated:  report active; record last_sync; gc_deployments()
-  on failure or timeout: rename previous → active (if previous exists), send activate(previous),
-                         report failed(activation_failed), mark m failed (backoff)       # decision D13
+  on failure or timeout: active ← old (symlink + rename; no link if there was none), previous ← what
+                         it was before, send activate(old), report failed(activation_failed),
+                         mark m failed (backoff)                                          # decision D13
 ```
 
 - `rename(2)` of a symlink is atomic. After a power cut at any point, `active` points either to the old or the new complete deployment.
-- **Boot check:** if `active` points to a directory without `ready`, or with a manifest whose hash does not match its directory name, the agent and the renderer both fall back to `previous`. With neither valid, the renderer shows idle or fallback.
-- **Renderer switch** happens at the next item boundary (decision D12). A long video delays the switch by at most its remaining length. "Activated" is reported when the first item of the new manifest is on screen (mpv's `file-loaded`).
-- `gc_deployments()` deletes `deployments/*` directories other than `active`, `previous` and the one currently staging.
+- **Boot check:** if `active` points to a directory without `ready`, with a manifest whose hash does not match its directory name, or with a file missing from the cache, the agent and the renderer both fall back to `previous` (the agent moves `active` to it; an invalid `previous` link is dropped). With neither valid, the agent removes the links and the renderer shows idle or fallback.
+- **Renderer switch** happens at the next item boundary (decision D12). A long video delays the switch by at most its remaining length. "Activated" is reported when the first item of the new manifest is on screen (mpv's `file-loaded`). So the agent's wait is 60 s plus the longest item of the manifest that is on screen (a video's `durationMs`, an image's `durationSeconds`), and 60 s without an active manifest or while the renderer shows a screen or the fallback (its last `status` is not `playing`).
+- **The reported `active` follows the renderer, not the link.** The links move first, but the check-in's `active` and `previous` change only when `activated` arrived, so the server never marks a deployment active that is not on screen. A renderer that connects (or reconnects mid-activation) is sent `activate` for the manifest the agent wants played, and answers it; `show_pairing` and `show_black` withdraw that until the next `activate`.
+- **One activation at a time.** It is not aborted by a newer `desired`: the engine finishes (or rolls back) and then syncs the newer manifest. A shutdown during the wait puts the old links back too, so a stopped agent never leaves a deployment active that nobody saw on screen. Answers for hashes the agent no longer waits on (a superseded `activate` is answered `active_mismatch`) are ignored; on `all_items_failed` the renderer has restarted the old deployment itself, so `activate(old)` is answered at once.
+- **Backoff covers activation.** A manifest's attempts are forgotten only when it is active, so repeated activation failures back off 1, 5, 15, then 60 min like any failed sync.
+- `gc_deployments()` deletes `deployments/*` directories other than `active`, `previous` and the one currently staging. It runs at boot and after each successful activation, reading the links from disk. A failed activation's directory stays until the next success.
+- Activation also bumps `cache_entry.last_used_at` of the manifest's files and records `kv.last_sync_at`.
 
 ## 9. Server-side deployment state
 
@@ -334,7 +340,7 @@ There is one global current release (decision D14). A downgrade is just a differ
 | Disk I/O error / read-only remount | `OSError` | Keep playing from memory and cache if possible | `status=error`, `storage_error` |
 | Item fails to play | renderer `item_error` | Skip to the next item, record a `failed` event | `lastPlaybackError` → `degraded` |
 | All items fail | renderer | Show fallback | `status=fallback` → `degraded` |
-| New deployment unplayable | activation timeout | Revert to previous (D13) | `activation_failed` |
+| New deployment unplayable | `activation_failed` from the renderer, or no answer within 60 s + the longest item on screen | Revert to the old deployment (D13) | `activation_failed` |
 | Cached file corrupt | renderer decode error on a previously good file | Agent re-hashes that file. On mismatch: delete it, mark the manifest for re-sync (re-download). | `checksum_mismatch` (cache) |
 | Renderer hung | systemd watchdog (5 s) | Restart within 10 s, resume from item 0 | `interrupted` event |
 | Agent crash | systemd | Restart. Playback unaffected. | gap in check-ins |

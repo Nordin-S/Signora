@@ -1,8 +1,10 @@
 """The agent's side of agent.sock (player-spec.md §8): the agent is the server.
 
 One renderer connection at a time; a new one replaces the old. The agent remembers the screen it
-asked for and sends it again on every connection, so a restarted renderer is back on the right
-screen at once. Invalid lines are dropped and logged by field name only.
+asked for and the manifest it wants played, and sends both again on every connection, so a
+restarted renderer is back on the right screen and deployment at once (a renderer that reconnects
+mid-activation gets the same `activate` again and answers it). Invalid lines are dropped and
+logged by field name only.
 """
 
 import asyncio
@@ -13,6 +15,9 @@ from pathlib import Path
 
 from signora_common.ipc import (
     MAX_LINE_BYTES,
+    Activate,
+    Activated,
+    ActivationFailed,
     AgentMessage,
     Hello,
     LineSplitter,
@@ -42,6 +47,8 @@ class RendererLink:
         self.screen: Screen | None = None
         self.hello: Hello | None = None
         self.status: Status | None = None  # the latest, while the renderer is connected
+        self.wanted: str | None = None  # the manifest the renderer should play (`active`)
+        self._waiting: tuple[str, asyncio.Future[Activated | ActivationFailed]] | None = None
 
     @property
     def connected(self) -> bool:
@@ -63,11 +70,44 @@ class RendererLink:
             await self._server.wait_closed()
 
     def show(self, screen: Screen) -> None:
-        """Asks for `screen`; sent only when it differs from the last request."""
+        """Asks for `screen`; sent only when it differs from the last request. Pairing and black
+        mean the device has no content any more (player-spec.md §7.3): nothing is wanted played
+        until the next `activate`."""
+        if not isinstance(screen, ShowIdle):
+            self.wanted = None
         if screen == self.screen:
             return
         self.screen = screen
         self._send(screen)
+
+    def activate(self, manifest_hash: str) -> None:
+        """Asks the renderer to play `active` (it must be that deployment), at the next item
+        boundary; sent again on every connection. Answers are ignored."""
+        self.stop_waiting()
+        self.wanted = manifest_hash
+        self._send(Activate(manifest_hash=manifest_hash))
+
+    def activate_and_wait(self, manifest_hash: str) -> asyncio.Future[Activated | ActivationFailed]:
+        """`activate`, and a future for the renderer's answer to exactly this hash. An answer for
+        any other hash (a superseded `activate` is answered `active_mismatch`) is ignored. The
+        caller ends the wait with `stop_waiting`."""
+        self.activate(manifest_hash)
+        waiter: asyncio.Future[Activated | ActivationFailed] = (
+            asyncio.get_running_loop().create_future()
+        )
+        self._waiting = (manifest_hash, waiter)
+        return waiter
+
+    def stop_waiting(self) -> None:
+        self._waiting = None
+
+    def _answered(self, message: Activated | ActivationFailed) -> None:
+        waiting = self._waiting
+        if waiting is None or waiting[0] != message.manifest_hash:
+            log.debug("ignored %s for a manifest nobody waits for", message.type)
+            return
+        if not waiting[1].done():
+            waiting[1].set_result(message)
 
     def _send(self, message: AgentMessage) -> None:
         writer = self._writer
@@ -89,6 +129,8 @@ class RendererLink:
         try:
             if self.screen is not None:
                 self._send(self.screen)
+            if self.wanted is not None:
+                self._send(Activate(manifest_hash=self.wanted))
             await self._read(reader)
         except Exception as error:
             log.warning("renderer connection failed: %s", type(error).__name__)
@@ -120,8 +162,10 @@ class RendererLink:
                         )
                     case Status():
                         self.status = message
+                    case Activated() | ActivationFailed():
+                        self._answered(message)
                     case _:
-                        # Activation and proof of play arrive with deployments (M4).
+                        # Proof of play arrives with its own issue (M4).
                         log.debug("ignored %s from the renderer", message.type)
             if lines.dropped > dropped:
                 log.warning("dropped a renderer message over %d bytes", MAX_LINE_BYTES)

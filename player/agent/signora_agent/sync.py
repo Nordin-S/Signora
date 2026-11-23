@@ -3,9 +3,10 @@
 
 One sync at a time, in its own task, independent of the check-in timer. The check-in loop calls
 `request()` with every reply; the engine fetches the manifest, verifies it, plans what is missing,
-checks the space, downloads and then hands a `CachedManifest` to `on_cached`. That callback is the
-seam for staging and activation (#120): the engine writes no staging directory, `ready` marker or
-`active` link, and a sync that is already in `on_cached` is never aborted.
+checks the space, downloads and then hands a `CachedManifest` to `on_cached`. That callbacks are the
+seam for staging and activation (`deployments.py`, `activation.py`): the engine writes no staging
+directory, `ready` marker or `active` link itself, and a sync that is already in `stage` or
+`on_cached` is never aborted. The backoff of a manifest is forgotten only once it is active.
 
     Idle → FetchingManifest → Planning → Downloading → Staged → on_cached
               any state → Idle when `desired` changes (verified files stay in the cache)
@@ -125,7 +126,9 @@ class CachedManifest:
     assets: dict[str, AssetRef]
 
 
-OnCached = Callable[[CachedManifest], Awaitable[None]]
+# Both may raise SyncFailure: the sync ends there and is retried after the manifest's backoff.
+Stage = Callable[[CachedManifest], Awaitable[None]]  # write deployments/<hex>, mark it `ready`
+OnCached = Callable[[CachedManifest], Awaitable[None]]  # activate it; returns once it is on screen
 
 
 @dataclass(frozen=True)
@@ -207,13 +210,14 @@ class SyncEngine:
         media: httpx.AsyncClient,
         *,
         allow_http: bool = False,
+        stage: Stage | None = None,
         on_cached: OnCached | None = None,
         active_hash: Callable[[], str | None] = lambda: None,
     ) -> None:
         self._api, self._tokens, self._clock = api, tokens, clock
         self._cache, self._db, self._media = cache, db, media
         self._allow_http = allow_http
-        self._on_cached, self._active_hash = on_cached, active_hash
+        self._stage, self._on_cached, self._active_hash = stage, on_cached, active_hash
         self._desired: Desired | None = None
         self._fallback: FallbackRef | None = None
         self._changed = asyncio.Event()  # `desired` changed: aborts a running manifest sync
@@ -315,17 +319,28 @@ class SyncEngine:
         return desired.manifest_hash in (self._active_hash(), self._done)
 
     async def _sync_manifest(self, desired: Desired) -> None:
-        cached = await self._run_one(_Run(desired))
+        run = _Run(desired)
+        cached = await self._run_one(run)
         if cached is None or self._desired != desired:  # failed, aborted or changed meanwhile
             return
-        if self._on_cached is not None:
-            # Not abortable: activation is not undone by a newer `desired` mid-way (§5).
-            try:
+        try:
+            if self._stage is not None:
+                await self._stage(cached)
+                if self._desired != desired:  # superseded while staging: activate the newer one
+                    return
+            if self._on_cached is not None:
+                # Not abortable: activation is not undone by a newer `desired` mid-way (§5).
                 await self._on_cached(cached)
-            except BaseException:
-                self._done = None  # not handed on: the next step tries again
-                raise
+        except SyncFailure as failure:
+            await self._failed(run, failure)  # an activation that failed was reverted
+            return
+        except BaseException:
+            self._done = None  # not handed on: the next step tries again
+            raise
+        await blocking("sync backoff", self._forget_attempts, desired)
         self._done = desired.manifest_hash
+        if self._on_cached is not None:
+            self.publish(run.report("active"), urgent=True, persist=True)
 
     async def _fallback_step(self, fallback: FallbackRef) -> float | None:
         """`config.fallback` (sync-protocol.md §4): fetched when nothing else is to do, with its
@@ -456,7 +471,6 @@ class SyncEngine:
             # The check-in loop finds out for itself; the sync just waits its backoff.
             raise SyncFailure("unauthorized", "no access token", reportable=False) from None
         cached = CachedManifest(desired.deployment_id, desired.manifest_hash, raw, manifest, assets)
-        await blocking("sync backoff", self._forget_attempts, desired)
         self.publish(run.report("staged"), urgent=True, persist=True)
         return cached
 
@@ -589,7 +603,7 @@ class SyncEngine:
 
     def publish(self, report: Report, *, urgent: bool = False, persist: bool = False) -> None:
         """Makes `report` the latest: sent to the server at most every 10 s, or at once when
-        `urgent` (a file finished, or the sync ended). #120 publishes `active` the same way."""
+        `urgent` (a file finished, or the sync ended); `active` is published the same way."""
         self.report = report
         if persist:
             self._seq += 1
