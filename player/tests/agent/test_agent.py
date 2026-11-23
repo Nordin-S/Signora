@@ -664,7 +664,7 @@ async def test_a_desired_manifest_is_synced_and_the_check_in_repeats_the_report(
         sync = h.check_ins()[-1]["sync"]
         assert sync["manifestHash"] == server.desired["manifestHash"]
         assert sync["errorCode"] is None
-        assert server.sync_reports()[-1]["state"] == "staged"
+        await eventually(lambda: server.sync_reports()[-1]["state"] == "staged")
         # Real tokens, as issued by /token, were used for every sync call.
         for seen in server.requests:
             if seen.path in ("/device/v1/media-urls", "/device/v1/sync-status"):

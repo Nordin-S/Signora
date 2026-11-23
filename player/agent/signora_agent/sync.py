@@ -180,6 +180,7 @@ class _Run:
     def __init__(self, desired: Desired) -> None:
         self.desired = desired
         self.queue: deque[AssetRef] = deque()
+        self.active: list[AssetRef] = []  # taken off the queue, in flight: still wants a URL
         self.received: dict[str, int] = {}  # bytes on disk per file in flight or done
         self.bytes_total = self.files_total = self.files_done = 0
 
@@ -427,7 +428,10 @@ class SyncEngine:
             if str(manifest.deployment_id) != desired.deployment_id:
                 raise SyncFailure("manifest_invalid", "deployment differs from desired")
             urls = UrlPool(
-                self._authed_post, self._clock, lambda: list(run.queue), allow_http=self._allow_http
+                self._authed_post,
+                self._clock,
+                lambda: [*run.active, *run.queue],
+                allow_http=self._allow_http,
             )
             assets = manifest.assets()  # items and the manifest's own fallback
             missing = await blocking("plan", self._missing, list(assets.values()))
@@ -460,12 +464,16 @@ class SyncEngine:
         async def worker() -> None:
             while run.queue:
                 ref = run.queue.popleft()
+                run.active.append(ref)
 
                 def progress(received: int, ref: AssetRef = ref) -> None:
                     run.received[ref.hex] = received
                     self.publish(run.report("downloading"))
 
-                await downloader.fetch(ref, progress)
+                try:
+                    await downloader.fetch(ref, progress)
+                finally:
+                    run.active.remove(ref)
                 run.received[ref.hex] = ref.size_bytes
                 run.files_done += 1
                 self.publish(run.report("downloading"), urgent=True)

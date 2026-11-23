@@ -6,6 +6,7 @@ Time is virtual (`FakeClock`): backoffs and report intervals pass instantly, so 
 """
 
 import asyncio
+import itertools
 import json
 import logging
 import os
@@ -289,10 +290,11 @@ async def test_at_most_two_downloads_run_at_once_smallest_first(
         assert w.storage.max_inflight == 2
         order = [d for d, _ in w.storage.requests]
         by_size = [w.digest(content(i, n)) for i, n in sorted(enumerate(sizes), key=lambda p: p[1])]
-        # The first two start with the two smallest; every later one is not smaller than those.
-        assert set(order[:2]) == set(by_size[:2])
-        assert order == by_size or set(order[:2]) == set(by_size[:2])
-        assert order[-1] == by_size[-1]
+        # Smallest first. Two workers pick the next file at nearly the same moment, so their
+        # requests may arrive swapped: no file starts more than one place from its rank.
+        assert sorted(order) == sorted(by_size)
+        for place, digest in enumerate(order):
+            assert abs(by_size.index(digest) - place) <= 1
 
 
 # URLs
@@ -302,9 +304,19 @@ async def test_urls_come_lazily_in_batches_of_at_most_100(world: Any, eventually
     async with world() as w:
         w.engine.request(w.publish([content(i, 100 + i) for i in range(230)]), None)
         await staged(w, eventually)
-        assert max(w.server.url_batches) <= 100
-        assert 3 <= len(w.server.url_batches) <= 5
-        assert sum(w.server.url_batches) >= 230
+        batches = w.server.url_batches
+        assert max(batches) <= 100
+        assert len(batches) >= 3  # lazily: not all 230 up front
+        issued: dict[str, list[float]] = {}
+        for at, digest in w.server.url_log:
+            issued.setdefault(digest, []).append(at)
+        assert len(issued) == 230  # every file got a URL
+        # A URL is asked for again only once the one in hand is within its 2 minute margin. The
+        # virtual clock moves with every report interval, so how often that happens varies; that
+        # it never happens early does not.
+        for times in issued.values():
+            for before, after in itertools.pairwise(times):
+                assert after - before >= w.server.url_lifetime - 120
 
 
 async def test_a_403_gets_a_new_url_and_the_download_resumes(world: Any, eventually: Any) -> None:
@@ -888,7 +900,7 @@ async def test_the_manifests_own_fallback_gates_the_manifest_like_an_item(
         fallback_digest = next(d for d, c in w.storage.objects.items() if len(c) == 900)
         w.storage.statuses[fallback_digest] = [500] * 40
         w.engine.request(desired, None)
-        await eventually(lambda: w.attempts())
+        await eventually(lambda: w.reports() and w.reports()[-1]["state"] == "failed")
         assert not w.cached
         assert w.reports()[-1]["errorCode"] == "download_failed"
 

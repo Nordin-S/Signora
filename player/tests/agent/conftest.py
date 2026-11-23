@@ -106,6 +106,7 @@ class FakeServer:
         self.denied: set[str] = set()  # checksums /media-urls refuses
         self.url_lifetime = 900  # seconds, on the server's clock
         self.url_batches: list[int] = []
+        self.url_log: list[tuple[float, str]] = []  # (virtual time, checksum) per URL issued
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
@@ -272,6 +273,7 @@ class FakeServer:
             if checksum in self.denied or digest not in self.storage.objects:
                 denied.append(checksum)
                 continue
+            self.url_log.append((self.clock.t, digest))
             urls.append(
                 {
                     "checksum": checksum,
