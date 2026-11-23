@@ -6487,15 +6487,13 @@
             "type": [
               "null",
               "string"
-            ],
-            "format": "uuid"
+            ]
           },
           "deploymentId": {
             "type": [
               "null",
               "string"
-            ],
-            "format": "uuid"
+            ]
           },
           "manifestHash": {
             "type": [
@@ -6507,15 +6505,13 @@
             "type": [
               "null",
               "string"
-            ],
-            "format": "uuid"
+            ]
           },
           "advertisementId": {
             "type": [
               "null",
               "string"
-            ],
-            "format": "uuid"
+            ]
           },
           "assetChecksum": {
             "type": [

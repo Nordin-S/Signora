@@ -10,8 +10,8 @@ namespace Signora.Core.Data.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // playback_event is partitioned and has no foreign keys (database-schema.md §2.7), so it is raw SQL
-            // and not an EF entity: the ingest endpoint inserts with a multi-row INSERT ... ON CONFLICT.
+            // playback_event is partitioned and has no foreign keys (database-schema.md §2.7), so its DDL is raw SQL
+            // (the model maps it read-only with ExcludeFromMigrations); ingest writes it with a multi-row INSERT.
             migrationBuilder.Sql("""
                 CREATE TABLE playback_event (
                   id                uuid NOT NULL,
@@ -41,18 +41,21 @@ namespace Signora.Core.Data.Migrations
                 """);
 
             // The worker connects as signora_app, which may neither create nor drop tables. The partition job calls this
-            // function, which runs as its owner, signora_owner (the migration role), and does nothing else: it is
-            // idempotent, and the advisory lock makes two overlapping runs take turns.
+            // function, which runs as its owner, signora_owner (the migration role). Because it runs with the owner's
+            // rights it trusts nothing the caller can influence: it uses no temporary object, resolves every name in
+            // pg_catalog or public (pg_temp last), qualifies the tables it touches, and refuses arguments outside what
+            // the job passes. It is idempotent, and the advisory lock makes two overlapping runs take turns.
             migrationBuilder.Sql("""
-                CREATE FUNCTION playback_event_maintain(p_now timestamptz, p_months_ahead integer, p_retention_months integer)
+                CREATE FUNCTION playback_event_maintain(p_months_ahead integer, p_retention_months integer)
                 RETURNS TABLE (created integer, dropped integer, deleted bigint)
                 LANGUAGE plpgsql
                 SECURITY DEFINER
-                SET search_path = public, pg_temp
+                SET search_path = pg_catalog, public, pg_temp
                 AS $fn$
                 DECLARE
-                  v_month      timestamp := date_trunc('month', p_now AT TIME ZONE 'UTC');
-                  v_cutoff     timestamptz := p_now - make_interval(months => p_retention_months);
+                  v_now        timestamptz := now();
+                  v_month      timestamp := date_trunc('month', now() AT TIME ZONE 'UTC');
+                  v_cutoff     timestamptz;
                   v_start      timestamptz;
                   v_end        timestamptz;
                   v_name       text;
@@ -61,6 +64,14 @@ namespace Signora.Core.Data.Migrations
                   v_dropped    integer := 0;
                   v_deleted    bigint := 0;
                 BEGIN
+                  IF p_months_ahead IS NULL OR p_months_ahead NOT BETWEEN 0 AND 12 THEN
+                    RAISE EXCEPTION 'p_months_ahead must be between 0 and 12';
+                  END IF;
+                  IF p_retention_months IS NULL OR p_retention_months NOT BETWEEN 13 AND 120 THEN
+                    RAISE EXCEPTION 'p_retention_months must be between 13 and 120';
+                  END IF;
+                  v_cutoff := v_now - make_interval(months => p_retention_months);
+
                   PERFORM pg_advisory_xact_lock(hashtext('playback_event_maintain'));
 
                   -- Create the partitions of this month and of the months ahead.
@@ -70,17 +81,16 @@ namespace Signora.Core.Data.Migrations
                     v_name := 'playback_event_' || to_char(v_month + make_interval(months => i), 'YYYY_MM');
                     CONTINUE WHEN to_regclass(format('public.%I', v_name)) IS NOT NULL;
 
-                    -- A partition cannot be added over rows the default partition holds (an outlier from a wrong
-                    -- clock): hold the default partition, move those rows out and put them back into the new one.
-                    LOCK TABLE playback_event_default IN ACCESS EXCLUSIVE MODE;
-                    CREATE TEMP TABLE IF NOT EXISTS playback_event_moved (LIKE playback_event_default) ON COMMIT DROP;
-                    TRUNCATE playback_event_moved;
-                    WITH moved AS (
-                      DELETE FROM playback_event_default WHERE started_at >= v_start AND started_at < v_end RETURNING *
-                    )
-                    INSERT INTO playback_event_moved SELECT * FROM moved;
-                    EXECUTE format('CREATE TABLE %I PARTITION OF playback_event FOR VALUES FROM (%L) TO (%L)', v_name, v_start, v_end);
-                    INSERT INTO playback_event SELECT * FROM playback_event_moved;
+                    -- A partition cannot be attached over rows the default partition holds (an outlier from a clock that
+                    -- ran ahead). Build the month as a table of its own, move those rows into it, then attach it. The
+                    -- parent is locked before the default partition, the order an insert takes them in.
+                    LOCK TABLE public.playback_event IN ACCESS EXCLUSIVE MODE;
+                    LOCK TABLE public.playback_event_default IN ACCESS EXCLUSIVE MODE;
+                    EXECUTE format('CREATE TABLE public.%I (LIKE public.playback_event_default INCLUDING DEFAULTS INCLUDING CONSTRAINTS)', v_name);
+                    EXECUTE format(
+                      'WITH moved AS (DELETE FROM public.playback_event_default WHERE started_at >= %L AND started_at < %L RETURNING *) '
+                      'INSERT INTO public.%I SELECT * FROM moved', v_start, v_end, v_name);
+                    EXECUTE format('ALTER TABLE public.playback_event ATTACH PARTITION public.%I FOR VALUES FROM (%L) TO (%L)', v_name, v_start, v_end);
                     v_created := v_created + 1;
                   END LOOP;
 
@@ -94,24 +104,24 @@ namespace Signora.Core.Data.Migrations
                   LOOP
                     v_end := (to_date(substr(v_child.relname, 16), 'YYYY_MM') + interval '1 month')::timestamp AT TIME ZONE 'UTC';
                     IF v_end <= v_cutoff THEN
-                      EXECUTE format('ALTER TABLE playback_event DETACH PARTITION %I', v_child.relname);
-                      EXECUTE format('DROP TABLE %I', v_child.relname);
+                      EXECUTE format('ALTER TABLE public.playback_event DETACH PARTITION public.%I', v_child.relname);
+                      EXECUTE format('DROP TABLE public.%I', v_child.relname);
                       v_dropped := v_dropped + 1;
                     END IF;
                   END LOOP;
 
-                  DELETE FROM playback_event_default WHERE received_at < v_cutoff;
+                  DELETE FROM public.playback_event_default WHERE received_at < v_cutoff;
                   GET DIAGNOSTICS v_deleted = ROW_COUNT;
 
                   RETURN QUERY SELECT v_created, v_dropped, v_deleted;
                 END
                 $fn$;
 
-                REVOKE ALL ON FUNCTION playback_event_maintain(timestamptz, integer, integer) FROM PUBLIC;
-                GRANT EXECUTE ON FUNCTION playback_event_maintain(timestamptz, integer, integer) TO signora_app;
+                REVOKE ALL ON FUNCTION playback_event_maintain(integer, integer) FROM PUBLIC;
+                GRANT EXECUTE ON FUNCTION playback_event_maintain(integer, integer) TO signora_app;
 
                 -- The current and the next month, so that events have a partition from the first request.
-                SELECT * FROM playback_event_maintain(now(), 1, 13);
+                SELECT * FROM playback_event_maintain(1, 13);
                 """);
         }
 
@@ -119,7 +129,7 @@ namespace Signora.Core.Data.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.Sql("""
-                DROP FUNCTION playback_event_maintain(timestamptz, integer, integer);
+                DROP FUNCTION playback_event_maintain(integer, integer);
                 DROP TABLE playback_event;
                 """);
         }

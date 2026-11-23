@@ -10,8 +10,9 @@ namespace Signora.Api.Devices;
 /// <summary>
 /// <c>POST /device/v1/playback-events</c> (api-spec.md §8.6, sync-protocol.md §11, database-schema.md §2.7): the
 /// proof-of-play batches. The device and the tenant come from the token only. An event is stored only when its
-/// deployment was assigned to this device and its item, advertisement and checksum are one item of that
-/// deployment (security.md DEV-5); the rest is counted as rejected. The device's own plays of its own content
+/// deployment was assigned to this device and its manifest hash, item, advertisement and checksum belong to that
+/// deployment (security.md DEV-5); the rest, and any event with a malformed value, is counted as rejected and the
+/// batch carries on, so one bad event never blocks a device's upload queue. A device's own plays of its own content
 /// are self-asserted by design (DEV-6, accepted). A batch costs a constant number of queries and one INSERT.
 /// </summary>
 internal static class DevicePlayback
@@ -31,18 +32,21 @@ internal static class DevicePlayback
         PlaybackEventsRequest request, SignoraDbContext db, HttpContext http, CancellationToken ct)
     {
         var errors = new Dictionary<string, string[]>();
-        var events = Validate(request, errors);
-        if (events is null)
+        var parsed = Parse(request, errors);
+        if (parsed is null)
         {
             return TypedResults.ValidationProblem(errors);
         }
 
+        var events = parsed.OfType<Event>().ToList();
         var deviceId = Guid.Parse(http.User.FindFirstValue(SignoraClaimTypes.DeviceId)!);
         var organizationId = db.Tenant.OrganizationId ?? throw new InvalidOperationException("A device request has a tenant.");
-        var known = await LoadKnownItemsAsync(db, deviceId, [.. events.Select(e => e.DeploymentId).Distinct()], ct);
+        var known = await LoadKnownAsync(db, deviceId, [.. events.Select(e => e.DeploymentId).Distinct()], ct);
 
         var matching = events.Where(e =>
-            known.TryGetValue(e.DeploymentId, out var items) && items.Contains(new KnownItem(e.ItemId, e.AdvertisementId, e.Checksum))).ToList();
+            known.TryGetValue(e.DeploymentId, out var k)
+            && k.Hashes.Contains(e.ManifestHash)
+            && k.Items.Contains(new KnownItem(e.ItemId, e.AdvertisementId, e.Checksum))).ToList();
         var accepted = 0;
         if (matching.Count > 0)
         {
@@ -66,56 +70,71 @@ internal static class DevicePlayback
                 """, ct);
         }
 
-        return TypedResults.Ok(new PlaybackEventsResponse(accepted, matching.Count - accepted, events.Count - matching.Count));
+        return TypedResults.Ok(new PlaybackEventsResponse(accepted, matching.Count - accepted, parsed.Count - matching.Count));
     }
 
     private readonly record struct KnownItem(Guid ItemId, Guid AdvertisementId, string Checksum);
 
+    /// <summary>What a deployment's events may name: its items and the hashes of its manifests (both with the <c>sha256:</c> prefix).</summary>
+    private sealed class Known
+    {
+        public HashSet<KnownItem> Items { get; } = [];
+        public HashSet<string> Hashes { get; } = new(StringComparer.Ordinal);
+    }
+
     /// <summary>
-    /// What the device may report plays of, per deployment: the items of the deployments it has a
-    /// <c>device_deployment</c> row for (open or past), as the snapshot has them (the rotation-0 files) and as the
-    /// device's manifests name them (the rotated files of a rotated display). The manifests are those of its rows
-    /// and those it reports by hash (<see cref="DeviceSync.LoadReportedAsync"/>), as the manifest fetch resolves them.
-    /// Three queries whatever the batch size.
+    /// What the device may report plays of, per deployment it has a <c>device_deployment</c> row for (open or past):
+    /// the items of the snapshot (the rotation-0 files) and of every manifest of that deployment (all the rotations
+    /// generated for it, so a play of a manifest a display change has since replaced still counts), with those
+    /// manifests' hashes. Three queries whatever the batch size.
     /// </summary>
-    private static async Task<Dictionary<Guid, HashSet<KnownItem>>> LoadKnownItemsAsync(
+    private static async Task<Dictionary<Guid, Known>> LoadKnownAsync(
         SignoraDbContext db, Guid deviceId, Guid[] deploymentIds, CancellationToken ct)
     {
-        var assigned = await db.DeviceDeployments.AsNoTracking()
+        var assignedIds = await db.DeviceDeployments.AsNoTracking()
             .Where(d => d.DeviceId == deviceId && deploymentIds.Contains(d.DeploymentId))
-            .Select(d => new { d.DeploymentId, d.ManifestId })
+            .Select(d => d.DeploymentId)
+            .Distinct()
             .ToListAsync(ct);
-        var known = new Dictionary<Guid, HashSet<KnownItem>>();
-        if (assigned.Count == 0)
+        var known = new Dictionary<Guid, Known>();
+        if (assignedIds.Count == 0)
         {
             return known;
         }
-
-        var assignedIds = assigned.Select(a => a.DeploymentId).Distinct().ToArray();
-        var manifestIds = assigned.Select(a => a.ManifestId).Distinct().ToArray();
-        var reportedHashes = (await DeviceSync.LoadReportedAsync(db, deviceId, ct))?.Hashes ?? [];
 
         foreach (var deployment in await db.Deployments.AsNoTracking()
             .Where(d => assignedIds.Contains(d.Id))
             .Select(d => new { d.Id, d.Snapshot })
             .ToListAsync(ct))
         {
-            AddItems(deployment.Snapshot, known, deployment.Id);
+            AddItems(deployment.Snapshot, For(known, deployment.Id).Items);
         }
 
         foreach (var manifest in await db.DeploymentManifests.AsNoTracking()
-            .Where(m => assignedIds.Contains(m.DeploymentId) && (manifestIds.Contains(m.Id) || reportedHashes.Contains(m.ContentHash)))
-            .Select(m => new { m.DeploymentId, m.ManifestJson })
+            .Where(m => assignedIds.Contains(m.DeploymentId))
+            .Select(m => new { m.DeploymentId, m.ContentHash, m.ManifestJson })
             .ToListAsync(ct))
         {
-            AddItems(manifest.ManifestJson, known, manifest.DeploymentId);
+            var entry = For(known, manifest.DeploymentId);
+            entry.Hashes.Add("sha256:" + manifest.ContentHash);
+            AddItems(manifest.ManifestJson, entry.Items);
         }
 
         return known;
     }
 
+    private static Known For(Dictionary<Guid, Known> known, Guid deploymentId)
+    {
+        if (!known.TryGetValue(deploymentId, out var entry))
+        {
+            known[deploymentId] = entry = new Known();
+        }
+
+        return entry;
+    }
+
     /// <summary>Adds the <c>items</c> of a snapshot or a manifest (the same shape; checksums bare or <c>sha256:</c>-prefixed).</summary>
-    private static void AddItems(string json, Dictionary<Guid, HashSet<KnownItem>> known, Guid deploymentId)
+    private static void AddItems(string json, HashSet<KnownItem> set)
     {
         using var document = JsonDocument.Parse(json);
         if (document.RootElement is not { ValueKind: JsonValueKind.Object } root
@@ -123,11 +142,6 @@ internal static class DevicePlayback
             || items.ValueKind != JsonValueKind.Array)
         {
             return;
-        }
-
-        if (!known.TryGetValue(deploymentId, out var set))
-        {
-            known[deploymentId] = set = [];
         }
 
         foreach (var item in items.EnumerateArray())
@@ -158,8 +172,11 @@ internal static class DevicePlayback
         string? ErrorCode,
         bool ClockSynced);
 
-    /// <summary>The events, or null with <paramref name="errors"/> filled (a bad event is a <c>400</c> for the batch).</summary>
-    private static List<Event>? Validate(PlaybackEventsRequest request, Dictionary<string, string[]> errors)
+    /// <summary>
+    /// One entry per event of the batch, null for an event with a malformed value (it is rejected). Null itself, with
+    /// <paramref name="errors"/> filled, when the batch has no 1 to 1000 events or an event misses a member (a <c>400</c>).
+    /// </summary>
+    private static List<Event?>? Parse(PlaybackEventsRequest request, Dictionary<string, string[]> errors)
     {
         if (request.Events is not { Count: > 0 } list)
         {
@@ -173,79 +190,67 @@ internal static class DevicePlayback
             return null;
         }
 
-        var events = new List<Event>(list.Count);
         for (var i = 0; i < list.Count; i++)
         {
-            var field = $"events[{i}]";
             if (list[i] is not { } e)
             {
-                errors[field] = ["Required."];
+                errors[$"events[{i}]"] = ["Required."];
                 continue;
             }
 
-            var before = errors.Count;
-            Required(errors, field, "id", e.Id);
-            Required(errors, field, "deploymentId", e.DeploymentId);
-            Required(errors, field, "itemId", e.ItemId);
-            Required(errors, field, "advertisementId", e.AdvertisementId);
-            Required(errors, field, "startedAt", e.StartedAt);
-            Required(errors, field, "endedAt", e.EndedAt);
-            Required(errors, field, "durationMs", e.DurationMs);
-            Required(errors, field, "clockSynced", e.ClockSynced);
-            Checksum(errors, field, "manifestHash", e.ManifestHash);
-            Checksum(errors, field, "assetChecksum", e.AssetChecksum);
-            if (e.Status is null || !Statuses.Contains(e.Status))
-            {
-                errors[$"{field}.status"] = ["One of completed, interrupted, failed."];
-            }
-
-            if (e.DurationMs < 0)
-            {
-                errors[$"{field}.durationMs"] = ["At least 0."];
-            }
-
-            if (e.StartedAt is { } started && e.EndedAt is { } ended && ended < started)
-            {
-                errors[$"{field}.endedAt"] = ["Not before startedAt."];
-            }
-
-            var code = new Dictionary<string, string[]>();
-            DeviceInfo.Text(code, "errorCode", e.ErrorCode, MaxTextLength);
-            foreach (var (_, messages) in code)
-            {
-                errors[$"{field}.errorCode"] = messages;
-            }
-
-            if (errors.Count == before)
-            {
-                events.Add(new Event(
-                    e.Id!.Value, e.DeploymentId!.Value, e.ManifestHash!, e.ItemId!.Value, e.AdvertisementId!.Value, e.AssetChecksum!,
-                    e.StartedAt!.Value.ToUniversalTime(), e.EndedAt!.Value.ToUniversalTime(), e.DurationMs!.Value, e.Status!, e.ErrorCode, e.ClockSynced!.Value));
-            }
+            Missing(errors, i, "id", e.Id);
+            Missing(errors, i, "deploymentId", e.DeploymentId);
+            Missing(errors, i, "manifestHash", e.ManifestHash);
+            Missing(errors, i, "itemId", e.ItemId);
+            Missing(errors, i, "advertisementId", e.AdvertisementId);
+            Missing(errors, i, "assetChecksum", e.AssetChecksum);
+            Missing(errors, i, "startedAt", e.StartedAt);
+            Missing(errors, i, "endedAt", e.EndedAt);
+            Missing(errors, i, "durationMs", e.DurationMs);
+            Missing(errors, i, "status", e.Status);
+            Missing(errors, i, "clockSynced", e.ClockSynced);
         }
 
-        return errors.Count > 0 ? null : events;
+        return errors.Count > 0 ? null : [.. list.Select(Value)];
     }
 
-    private static void Required<T>(Dictionary<string, string[]> errors, string field, string name, T? value)
-        where T : struct
+    /// <summary>The event, or null when a value is malformed (every member is present here).</summary>
+    private static Event? Value(PlaybackEventItem? e)
+    {
+        var errors = new Dictionary<string, string[]>();
+        DeviceInfo.Text(errors, "errorCode", e!.ErrorCode, MaxTextLength);
+        if (errors.Count > 0
+            || !Guid.TryParse(e.Id, out var id)
+            || !Guid.TryParse(e.DeploymentId, out var deploymentId)
+            || !Guid.TryParse(e.ItemId, out var itemId)
+            || !Guid.TryParse(e.AdvertisementId, out var advertisementId)
+            || !CheckIn.ChecksumPattern().IsMatch(e.ManifestHash!)
+            || !CheckIn.ChecksumPattern().IsMatch(e.AssetChecksum!)
+            || !Statuses.Contains(e.Status!)
+            || e.DurationMs < 0
+            || e.EndedAt < e.StartedAt)
+        {
+            return null;
+        }
+
+        return new Event(
+            id, deploymentId, e.ManifestHash!, itemId, advertisementId, e.AssetChecksum!,
+            e.StartedAt!.Value.ToUniversalTime(), e.EndedAt!.Value.ToUniversalTime(), e.DurationMs!.Value, e.Status!, e.ErrorCode, e.ClockSynced!.Value);
+    }
+
+    private static void Missing<T>(Dictionary<string, string[]> errors, int index, string name, T? value)
     {
         if (value is null)
         {
-            errors[$"{field}.{name}"] = ["Required."];
-        }
-    }
-
-    private static void Checksum(Dictionary<string, string[]> errors, string field, string name, string? value)
-    {
-        if (value is null || !CheckIn.ChecksumPattern().IsMatch(value))
-        {
-            errors[$"{field}.{name}"] = ["sha256:<64 lowercase hex>."];
+            errors[$"events[{index}].{name}"] = ["Required."];
         }
     }
 }
 
-/// <summary>api-spec.md §8.6. Members are nullable here and checked in <c>Validate</c>, so a missing one is a 400.</summary>
+/// <summary>
+/// api-spec.md §8.6. Members are nullable here and checked in <c>Parse</c>, so a missing one is a 400. The ids are text
+/// here: a value that is not a UUID rejects its event instead of failing the whole body.
+/// </summary>
 internal sealed class PlaybackEventsRequest
 {
     public List<PlaybackEventItem?>? Events { get; init; }
@@ -253,11 +258,11 @@ internal sealed class PlaybackEventsRequest
 
 internal sealed class PlaybackEventItem
 {
-    public Guid? Id { get; init; }
-    public Guid? DeploymentId { get; init; }
+    public string? Id { get; init; }
+    public string? DeploymentId { get; init; }
     public string? ManifestHash { get; init; }
-    public Guid? ItemId { get; init; }
-    public Guid? AdvertisementId { get; init; }
+    public string? ItemId { get; init; }
+    public string? AdvertisementId { get; init; }
     public string? AssetChecksum { get; init; }
     public DateTimeOffset? StartedAt { get; init; }
     public DateTimeOffset? EndedAt { get; init; }

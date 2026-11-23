@@ -3972,14 +3972,10 @@ export interface components {
             itemId: null | string;
         };
         PlaybackEventItem: {
-            /** Format: uuid */
             id?: null | string;
-            /** Format: uuid */
             deploymentId?: null | string;
             manifestHash?: null | string;
-            /** Format: uuid */
             itemId?: null | string;
-            /** Format: uuid */
             advertisementId?: null | string;
             assetChecksum?: null | string;
             /** Format: date-time */

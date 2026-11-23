@@ -175,7 +175,58 @@ public sealed class PlaybackEventsTests(PostgresFixture postgres)
     }
 
     [Fact]
-    public async Task Malformed_batches_are_refused_whole()
+    public async Task A_play_of_an_earlier_rotated_manifest_of_the_deployment_is_accepted_and_an_unknown_manifest_hash_is_not()
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var plan = await world.PlanAsync();
+        await world.AssignAsync(device.Id, plan);
+        // A display change generated another manifest of the deployment, with the rotated file; the device row names only the first.
+        var rotated = "sha256:" + Seed.Checksum();
+        var second = await world.AddManifestAsync(plan, rotated);
+
+        var result = await world.IngestAsync(
+            token,
+            [
+                plan.Event(Start, manifestHash: second, checksum: rotated),
+                plan.Event(Start.AddSeconds(15), manifestHash: "sha256:" + Seed.Checksum()),
+                plan.Event(Start.AddSeconds(30), manifestHash: second),                       // the rotated manifest's hash with the rotation-0 file: the snapshot has it
+            ]);
+
+        Assert.Equal((2, 0, 1), result);
+    }
+
+    [Fact]
+    public async Task A_malformed_value_rejects_that_event_only_and_the_rest_of_the_batch_is_stored()
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var plan = await world.PlanAsync();
+        await world.AssignAsync(device.Id, plan);
+        var good = plan.Event(Start);
+
+        var result = await world.IngestAsync(
+            token,
+            [
+                good,
+                plan.Event(Start, status: "paused"),
+                plan.Event(Start, status: "Completed"),
+                plan.Event(Start, durationMs: -1),
+                plan.Event(Start, endedAt: Start.AddSeconds(-1)),
+                plan.Event(Start, manifestHash: "sha256:ABC"),
+                plan.Event(Start, checksum: "abc"),
+                plan.Event(Start, errorCode: new string('x', 201)),
+                plan.Event(Start, errorCode: "bad\0code"),
+                new Dictionary<string, object?>(plan.Event(Start)) { ["id"] = "not-a-guid" },
+                new Dictionary<string, object?>(plan.Event(Start)) { ["itemId"] = "nope" },
+            ]);
+
+        Assert.Equal((1, 0, 10), result);
+        Assert.Equal(1L, await world.CountAsync(device.Id));
+    }
+
+    [Fact]
+    public async Task A_batch_that_is_not_one_to_1000_events_or_misses_a_member_or_has_the_wrong_types_is_a_400()
     {
         await using var world = await World.StartAsync(postgres);
         var (device, token) = await world.PairedDeviceAsync();
@@ -187,17 +238,10 @@ public sealed class PlaybackEventsTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { }));
         Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = Enumerable.Range(0, 1001).Select(i => plan.Event(Start.AddSeconds(i))) }));
         Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new object?[] { good, null } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { plan.Event(Start, status: "paused") } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { plan.Event(Start, status: "Completed") } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { plan.Event(Start, durationMs: -1) } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { plan.Event(Start, endedAt: Start.AddSeconds(-1)) } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { plan.Event(Start, manifestHash: "sha256:ABC") } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { plan.Event(Start, checksum: "abc") } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { plan.Event(Start, errorCode: new string('x', 201)) } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { plan.Event(Start, errorCode: "bad\0code") } }));
-        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { new Dictionary<string, object?>(good) { ["id"] = "not-a-guid" } } }));
         Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { new Dictionary<string, object?>(good) { ["clockSynced"] = null } } }));
+        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { new Dictionary<string, object?>(good) { ["id"] = null } } }));
         Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { new Dictionary<string, object?>(good) { ["status"] = 0 } } }));
+        Assert.Equal(HttpStatusCode.BadRequest, await world.StatusAsync(token, new { events = new[] { new Dictionary<string, object?>(good) { ["startedAt"] = "yesterday" } } }));
         Assert.Equal(0L, await world.CountAsync(device.Id));
     }
 
@@ -312,6 +356,28 @@ public sealed class PlaybackEventsTests(PostgresFixture postgres)
             db.DeploymentManifests.Add(row);
             await db.SaveChangesAsync(Ct);
             return new Plan(deployment.Id, row.Id, "sha256:" + hash, planned);
+        }
+
+        /// <summary>Another manifest of the plan's deployment, naming <paramref name="checksum"/> for its first item; returns its hash (with the prefix).</summary>
+        public async Task<string> AddManifestAsync(Plan plan, string checksum)
+        {
+            var json = JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                nonce = Guid.NewGuid(),
+                items = plan.Items.Select((p, i) => new
+                {
+                    id = p.ItemId,
+                    advertisementId = p.AdvertisementId,
+                    type = "image",
+                    asset = new { checksum = i == 0 ? checksum : p.Checksum, mimeType = "image/jpeg", sizeBytes = 10 },
+                }),
+            });
+            var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
+            await using var db = postgres.CreateContext(tenant.Organization.Id);
+            db.DeploymentManifests.Add(new DeploymentManifest { DeploymentId = plan.DeploymentId, ContentHash = hash, ManifestJson = json });
+            await db.SaveChangesAsync(Ct);
+            return "sha256:" + hash;
         }
 
         public async Task<Guid> AssignAsync(Guid deviceId, Plan plan)

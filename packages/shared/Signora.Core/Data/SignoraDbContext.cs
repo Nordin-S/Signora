@@ -7,6 +7,7 @@ using Signora.Core.Deployments;
 using Signora.Core.Devices;
 using Signora.Core.Media;
 using Signora.Core.Organizations;
+using Signora.Core.Playback;
 using Signora.Core.Playlists;
 using Signora.Core.Tenancy;
 
@@ -59,6 +60,9 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<DeploymentManifest> DeploymentManifests => Set<DeploymentManifest>();
     public DbSet<DeviceDeployment> DeviceDeployments => Set<DeviceDeployment>();
     public DbSet<DevicePendingAssignment> DevicePendingAssignments => Set<DevicePendingAssignment>();
+
+    /// <summary>Read only: ingest writes the partitioned table with raw SQL (database-schema.md §2.7).</summary>
+    public DbSet<PlaybackEvent> PlaybackEvents => Set<PlaybackEvent>();
 
     /// <summary>
     /// No automatic index per foreign key: every index is declared, named and justified by a query
