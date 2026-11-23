@@ -88,7 +88,7 @@ def render_standby(rotation: int = 0) -> Rendered:
     else:
         width, height = OUTPUT_SIZE
         canvas = _Canvas(width, height)
-        canvas.image = _asset("wallpaper.png").convert("RGB")
+        canvas.image.paste(_asset("wallpaper.png").convert("RGB"))
     return canvas.finish(rotation)
 
 

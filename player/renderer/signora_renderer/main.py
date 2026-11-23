@@ -126,7 +126,7 @@ class Controller:
         self._inbox: asyncio.Queue[AgentMessage | _MpvClosed | _MpvEvent | _LinkEnded] = (
             asyncio.Queue()
         )
-        # Nothing to play yet: black until the agent asks for pairing or idle (§7.5 step 2).
+        # Nothing to play yet: standby until the agent asks for pairing or idle (§7.5 step 2).
         self._request: ShowPairing | ShowPairingUnavailable | ShowIdle | ShowBlack = ShowBlack()
         self._standby_rotation = 0  # the standby screen follows the last show_idle
         self._rendered: dict[str, object] = {}  # screen name → key of the PNG on disk
@@ -255,6 +255,8 @@ class Controller:
             case ShowPairing() | ShowPairingUnavailable() | ShowBlack():
                 # The device has no content any more (pairing again, wiped): stop playing.
                 self._request = message
+                if not isinstance(message, ShowBlack):
+                    self._standby_rotation = 0  # a new claim has its own rotation
                 self._playback.stop()
             case Activate(manifest_hash=manifest_hash):
                 await self._guarded(self._playback.activate(manifest_hash))

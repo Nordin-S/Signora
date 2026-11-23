@@ -212,6 +212,13 @@ def test_standby_screen_follows_the_rotation_of_the_last_idle(
         )
         await eventually(lambda: run.statuses()[-1].state == "black")
 
+        # A new pairing starts over: standby is landscape again.
+        run.agent.send(encode(PAIRING))
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 1)
+        run.agent.send(encode(ShowBlack()))
+        await eventually(lambda: loads(mpv_commands, run, "standby") == 3)
+        assert (run.screens / "standby.png").read_bytes() == landscape
+
     run_controller(run_dir, fake_mpv_args, fake_agent, body)
 
 

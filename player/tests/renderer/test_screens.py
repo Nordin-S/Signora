@@ -268,7 +268,7 @@ def test_qr_code_has_no_logo_and_a_white_quiet_zone() -> None:
     tile = rendered.image.crop((left, top, right, bottom)).convert("RGB")
 
     # Only black and white pixels: nothing blue from the logo inside the code.
-    assert {colour for _, colour in tile.getcolors(10)} == {(0, 0, 0), (255, 255, 255)}
+    assert {colour for _, colour in tile.getcolors(1 << 20)} == {(0, 0, 0), (255, 255, 255)}
     scale = (right - left) // segno.make(PAIRING.claim_url, error="m", micro=False).symbol_size(
         1, 4
     )[0]
@@ -276,7 +276,7 @@ def test_qr_code_has_no_logo_and_a_white_quiet_zone() -> None:
     assert tile.crop((0, 0, tile.width, quiet)).getcolors() == [
         (tile.width * quiet, (255, 255, 255))
     ]
-    assert left + (right - left) == right <= 1920 - round(0.08 * 1080)
+    assert right == 1920 - round(0.08 * 1080)
 
 
 def test_png_round_trips() -> None:
