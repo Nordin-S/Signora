@@ -261,12 +261,19 @@ stateDiagram-v2
   [*] --> pending: deploy / redeploy / display change
   pending --> downloading: sync-status downloading
   pending --> staged: sync-status staged
-  downloading --> staged
-  staged --> active: sync-status active, or check-in active.manifestHash matches
-  downloading --> failed
-  staged --> failed
   pending --> failed
+  pending --> active: sync-status active, or check-in active.manifestHash matches
+  downloading --> downloading: progress
+  downloading --> staged
+  downloading --> failed
+  downloading --> active: sync-status active, or check-in active.manifestHash matches
+  staged --> staged
+  staged --> downloading: re-download after a failed check
+  staged --> failed
+  staged --> active: sync-status active, or check-in active.manifestHash matches
+  failed --> failed: error updated
   failed --> downloading: device retries
+  failed --> staged: retry with everything cached
   failed --> active: device retries and succeeds
   active --> pending: display change re-resolves manifest
   pending --> [*]: superseded
@@ -276,7 +283,7 @@ stateDiagram-v2
   failed --> [*]: superseded
 ```
 
-Superseding closes the row (`superseded_at`) and does not change its last status, which keeps history readable.
+An `active` row ignores every report but a repeated `active`; every other row accepts every report (the arrows above are the ones a player sends). Superseding closes the row (`superseded_at`) and does not change its last status, which keeps history readable.
 
 **Waiting for rotated renditions** (D26). An assignment whose device rotation lacks renditions creates no row here. It waits in `device_pending_assignment` (`preparing`, or `failed` with `rendition_failed`) while the open row, its manifest and the device's sync stay exactly as they were, so the device keeps playing and can still fetch what it plays (D20). When the renditions are ready, the worker makes the assignment as a deploy would: a new `pending` row, or the open row repointed for a display change (D7). The dashboard shows "Preparing media" for such a device. After a rotation change the device draws its own screens in the new rotation at once (`device.rotation` in the check-in), while its content stays in the old rotation until the new renditions arrive.
 

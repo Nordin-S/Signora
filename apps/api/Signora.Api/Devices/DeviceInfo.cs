@@ -77,7 +77,8 @@ internal sealed partial class DeviceInfo
             return;
         }
 
-        if (value.Length > maxLength)
+        // Code points, not UTF-16 units: an emoji counts once. A string that is short in units is short in runes.
+        if (value.Length > maxLength && value.EnumerateRunes().Count() > maxLength)
         {
             errors[field] = [$"At most {maxLength} characters."];
         }
