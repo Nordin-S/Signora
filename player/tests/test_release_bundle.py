@@ -18,17 +18,28 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "release" / "build-bundle.sh"
-NAME = "signora-player-1.2.3-linux-aarch64"
+VERSION = "0.1.0"  # what the three pyproject.toml files declare; the builder insists on it
+NAME = f"signora-player-{VERSION}-linux-aarch64"
 EPOCH = 1700000000
 
+
+def has_gnu_tar() -> bool:
+    tar = shutil.which("tar")
+    if tar is None:
+        return False
+    return "GNU tar" in subprocess.run([tar, "--version"], capture_output=True, text=True).stdout
+
+
 needs_tools = pytest.mark.skipif(
-    not all(shutil.which(tool) for tool in ("bash", "tar", "zstd", "sha256sum")),
-    reason="needs bash, tar, zstd and sha256sum",
+    not (
+        all(shutil.which(tool) for tool in ("bash", "zstd", "sha256sum", "git")) and has_gnu_tar()
+    ),
+    reason="needs bash, GNU tar, zstd, sha256sum and git",
 )
 
 
 def build(
-    out: Path, version: str = "1.2.3", stub: Path | None = None, check: bool = True
+    out: Path, version: str = VERSION, stub: Path | None = None, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
     env = {**os.environ, "SOURCE_DATE_EPOCH": str(EPOCH)}
     if stub is not None:
@@ -64,14 +75,15 @@ def test_stub_bundle_layout_and_launchers(tmp_path: Path, stub_python: Path) -> 
 
     root = tmp_path / "unpacked"
     unpack(archive, root)
-    assert (root / "VERSION").read_text() == "1.2.3\n"
+    assert (root / "VERSION").read_text() == f"{VERSION}\n"
     assert (root / "python" / "bin" / "python3").is_file()
     assert (root / "site-packages").is_dir()
     # The launchers (§9), and the .pth that lets `python -I` find site-packages.
     for module in ("agent", "renderer"):
         launcher = root / "bin" / f"signora-{module}"
         assert launcher.read_text() == (
-            f'#!/bin/sh\nexec "$(dirname "$0")/../python/bin/python3" -I -m signora_{module} "$@"\n'
+            '#!/bin/sh\nexec "$(dirname "$0")/../python/bin/python3"'
+            f' -B -I -m signora_{module} "$@"\n'
         )
         assert os.access(launcher, os.X_OK)
     pth = root / "python" / "lib" / "python3.13" / "site-packages" / "signora.pth"
@@ -83,7 +95,7 @@ def test_stub_bundle_layout_and_launchers(tmp_path: Path, stub_python: Path) -> 
     result = subprocess.run(
         [str(link / "bin" / "signora-agent"), "--flag"], capture_output=True, text=True, check=True
     )
-    assert result.stdout.strip() == "-I -m signora_agent --flag"
+    assert result.stdout.strip() == "-B -I -m signora_agent --flag"
 
     # Normalized entries: numeric owner 0/0, the fixed mtime, no bytecode caches.
     tar_bytes = subprocess.run(["zstd", "-dc", str(archive)], capture_output=True, check=True)
@@ -107,7 +119,8 @@ def test_stub_bundle_is_reproducible(tmp_path: Path, stub_python: Path) -> None:
 
 @needs_tools
 @pytest.mark.parametrize(
-    "version", ["", "1.2", "v1.2.3", "1.2.3/../x", "1.2.3 4", "../1.2.3", "1.2.3-", "1.2.3\n"]
+    "version",
+    ["", "1.2", "v1.2.3", "1.2.3/../x", "1.2.3 4", "../1.2.3", "1.2.3-rc.1", "01.2.3", "1.2.3\n"],
 )
 def test_invalid_version_is_rejected(tmp_path: Path, stub_python: Path, version: str) -> None:
     result = build(tmp_path / "out", version=version, stub=stub_python, check=False)
@@ -117,9 +130,10 @@ def test_invalid_version_is_rejected(tmp_path: Path, stub_python: Path, version:
 
 
 @needs_tools
-def test_prerelease_version_is_accepted(tmp_path: Path, stub_python: Path) -> None:
-    build(tmp_path / "out", version="1.2.3-rc.1", stub=stub_python)
-    assert (tmp_path / "out" / "signora-player-1.2.3-rc.1-linux-aarch64.tar.zst").is_file()
+def test_version_must_match_the_packages(tmp_path: Path, stub_python: Path) -> None:
+    result = build(tmp_path / "out", version="9.9.9", stub=stub_python, check=False)
+    assert result.returncode != 0
+    assert "pyproject.toml has version" in result.stderr
 
 
 @needs_tools
@@ -137,6 +151,11 @@ def test_full_bundle(tmp_path: Path) -> None:
     for package in ("signora_agent", "signora_renderer", "signora_common", "pydantic", "PIL"):
         assert (site / package).is_dir(), package
     assert (site / "signora_renderer" / "profiles").is_dir()
+    assert any((site / "signora_renderer" / "assets").iterdir())
+    # Bytecode is shipped, validated by hash only, never by mtime (flags 0b01 = hash-based).
+    pyc = next((site / "signora_agent" / "__pycache__").glob("main.*.pyc"))
+    assert int.from_bytes(pyc.read_bytes()[4:8], "little") == 0b01
+    assert list((root / "python" / "lib" / "python3.13" / "__pycache__").glob("os.*.pyc"))
     # Third-party native code is built for aarch64, never for this machine.
     libs = list((site / "cryptography").rglob("*.so"))
     assert libs
