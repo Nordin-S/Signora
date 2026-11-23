@@ -20,10 +20,10 @@ CONNECT_TIMEOUT = 3.0  # player-spec.md §7.5: connect IPC, retry for 3 s
 COMMAND_TIMEOUT = 1.0
 _READ_LIMIT = 1024 * 1024
 
-# Board → profile file in signora_renderer/profiles/. The Pi 5 profile follows from #29.
 # The events playback follows (player-spec.md §7.3).
 PLAYBACK_EVENTS = frozenset({"start-file", "file-loaded", "end-file"})
 
+# Board → profile file in signora_renderer/profiles/. The Pi 5 profile follows from #29.
 _BOARDS = {"Raspberry Pi 4": "pi4", "Raspberry Pi 5": "pi5"}
 
 

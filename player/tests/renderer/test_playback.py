@@ -800,3 +800,147 @@ def test_a_playing_video_keeps_the_watchdog_going(
         await eventually(lambda: "WATCHDOG=1" in run.notes, timeout=2.0)
 
     run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_after_pairing_nothing_from_disk_plays_until_an_activate_succeeds(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    built = build_deployment(data_dir, [media("image", b"one", seconds=600)])
+    pairing = ShowPairing(
+        display_code="7KQ3-M9XD",
+        claim_url="https://app.example.com/devices/claim#code=7KQ3M9XD",
+        expires_at=T0 + timedelta(minutes=15),
+        network=Network(kind="ethernet", address=None, ssid=None),
+        dashboard_hint="app.example.com",
+    )
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        run.agent.send(encode(pairing))
+        await eventually(lambda: run.status().state == "pairing")
+        started = len(run.of(PlayStarted))
+
+        # A restarted mpv shows the screen, not the previous organization's content.
+        first = run.mpv()
+        first.process.kill()
+        await eventually(lambda: run.mpv() is not first)
+        await asyncio.sleep(0.5)
+        assert run.status().state == "pairing"
+
+        # A refused activate does not fall back to `previous` either.
+        run.agent.send(encode(Activate(manifest_hash="sha256:" + "cd" * 32)))
+        await eventually(lambda: run.of(ActivationFailed))
+        await asyncio.sleep(0.3)
+        assert run.status().state == "pairing"
+        assert len(run.of(PlayStarted)) == started
+
+        run.activate(built)  # a good one plays again
+        await eventually(lambda: run.of(Activated))
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_fallback_image_that_does_not_open_gives_the_black_screen(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("image", b"GONE")], fallback=b"GONE fallback")
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "fallback")
+        black = str(data_dir / "screens" / "black.png")
+        await eventually(lambda: ["loadfile", black, "replace"] in run.commands(mpv_commands))
+        assert run.status().manifest_hash is None
+        await eventually(lambda: "WATCHDOG=1" in run.notes[-3:], timeout=3.0)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+class StubMpv:
+    """Just enough of mpv to drive `Playback` by hand, recording what it is asked."""
+
+    def __init__(self, survivor: int) -> None:
+        self.survivor = survivor
+        self.commands: list[list[object]] = []
+        self.properties: list[str] = []
+        self._ids = iter(range(100, 1000))
+
+    async def command(self, *args: object, timeout: float = 1.0) -> object:
+        self.commands.append(list(args))
+        return {"playlist_entry_id": next(self._ids)} if args[0] == "loadfile" else None
+
+    async def get_property(self, name: str) -> object:
+        self.properties.append(name)
+        return {"playlist-count": 1, "playlist/0/id": self.survivor, "playlist-pos": 1}.get(name)
+
+
+def manual_playback(data_dir: Path, sent: list[Any], stub: StubMpv) -> playback.Playback:
+    pb = playback.Playback(
+        data_dir=data_dir,
+        send=sent.append,
+        now=lambda: T0,
+        monotonic=lambda: 0.0,
+        clock_synced=lambda: True,
+    )
+    pb._mpv = stub  # type: ignore[assignment]
+    return pb
+
+
+def test_a_switch_tracks_the_entry_that_survives_the_clear(
+    data_dir: Path, build_deployment: Any, media: Any
+) -> None:
+    """The item ended just before `playlist-clear`: mpv had started the next old entry (id 6),
+    which is the one the clear keeps. It is the one to remove, and the whole `playlist`
+    property (too big for a large deployment) is never read."""
+    from signora_renderer.playlist import read_deployment
+
+    build_deployment(data_dir, [media("image", b"a"), media("image", b"b")])
+    old = read_deployment(data_dir, "active")
+    new = build_deployment(data_dir, [media("image", b"c")])
+    sent: list[Any] = []
+    stub = StubMpv(survivor=6)
+    pb = manual_playback(data_dir, sent, stub)
+    pb.mode = "items"
+    pb._current = old
+    pb._entries = {
+        5: playback._Entry(old, old.manifest.items[0], "a"),
+        6: playback._Entry(old, old.manifest.items[1], "b"),
+    }
+
+    async def scenario() -> None:
+        await pb.activate(new.hash)
+        assert pb._stale == 6 and set(pb._entries) == {6, 100}
+        await pb.on_event(
+            playback.Event("end-file", {"playlist_entry_id": 6, "reason": "eof"}, T0, 0)
+        )
+        assert ["playlist-remove", 0] in stub.commands
+
+    asyncio.run(scenario())
+    assert "playlist" not in stub.properties
+
+
+def test_activate_of_the_deployment_on_screen_is_answered_between_items(
+    data_dir: Path, build_deployment: Any, media: Any
+) -> None:
+    from signora_renderer.playlist import read_deployment
+
+    built = build_deployment(data_dir, [media("image", b"a")])
+    sent: list[Any] = []
+    stub = StubMpv(survivor=1)
+    pb = manual_playback(data_dir, sent, stub)
+    pb.mode = "items"
+    pb._current = read_deployment(data_dir, "active")  # between two items: nothing is playing
+
+    asyncio.run(pb.activate(built.hash))
+    assert sent == [Activated(manifest_hash=built.hash)]
+    assert stub.commands == []

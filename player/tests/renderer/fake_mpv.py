@@ -159,6 +159,13 @@ def answer(command: list[object]) -> tuple[str, object]:
                 }
                 for e in playlist
             ]
+        case ["get_property", "playlist-count"]:
+            return "success", len(playlist)
+        case ["get_property", "playlist/0/id"] if playlist:
+            return "success", playlist[0]["id"]
+        case ["get_property", "playlist-pos"]:
+            index = next((i for i, e in enumerate(playlist) if e is current), None)
+            return ("success", index) if index is not None else ("success", -1)
         case ["get_property", "mpv-version"]:
             return "success", "mpv v0.40.0"
         case ["get_property", "path"]:

@@ -123,6 +123,9 @@ class Playback:
         self._pending: Deployment | None = None  # queued, no item on screen yet
         self._awaiting: str | None = None  # a hash the agent asked for and has no answer to yet
         self._resume: Deployment | None = None  # what to play again after an mpv restart
+        # No content any more (pairing again, wiped): nothing from disk plays until an
+        # `activate` succeeds, not even after an mpv restart.
+        self._stopped = False
         self._entries: dict[int, _Entry] = {}  # playlist_entry_id → what it plays
         self._stale: int | None = None  # the entry of the old deployment that is finishing
         self._playing: _Play | None = None
@@ -188,7 +191,7 @@ class Playback:
         self.mode = "off"
         target = self._resume
         self._resume = None
-        if target is None:
+        if target is None and not self._stopped:
             target = await asyncio.to_thread(first_valid, self._data_dir)
         if target is not None:
             await self._begin(target)
@@ -208,6 +211,7 @@ class Playback:
         screen is cut and nothing plays until the next `activate`. The caller loads a screen."""
         self._interrupt()
         self._current = self._pending = self._resume = None
+        self._stopped = True
         self._awaiting = None
         self._entries.clear()
         self._stale = None
@@ -245,7 +249,7 @@ class Playback:
         except DeploymentError as error:
             log.warning("cannot activate: %s", error.reason)
             self._fail(requested, error.reason)
-            if self._mpv is not None and self.mode == "off":
+            if self._mpv is not None and self.mode == "off" and not self._stopped:
                 target = await asyncio.to_thread(first_valid, self._data_dir)
                 if target is not None:
                     await self._begin(target)
@@ -253,14 +257,11 @@ class Playback:
         if self._mpv is None:
             self._fail(requested, "mpv_unavailable")
             return
-        playing = self._playing
         if (
             self.mode == "items"
             and self._pending is None
             and self._current is not None
             and self._current.hash == requested
-            and playing is not None
-            and playing.loaded
         ):
             self._send(Activated(manifest_hash=requested))  # it is on screen already
             return
@@ -268,6 +269,7 @@ class Playback:
             self._awaiting = requested  # on its way
             return
         self._awaiting = requested
+        self._stopped = False
         try:
             if self.mode == "items" and self._current is not None:
                 await self._queue(deployment)
@@ -299,13 +301,13 @@ class Playback:
         when that item ends."""
         mpv = self._mpv
         assert mpv is not None
-        playlist = await mpv.get_property("playlist")
-        shown = None
-        if isinstance(playlist, list):
-            shown = next(
-                (e.get("id") for e in playlist if isinstance(e, dict) and e.get("current")), None
-            )
         await mpv.command("playlist-clear")  # keeps the entry on screen
+        # Which entry survived is read after the clear: the item may have ended just before it,
+        # and then the survivor is the next old entry. Single properties only: the whole
+        # `playlist` of a large deployment would not fit mpv.py's read limit.
+        shown = None
+        if await mpv.get_property("playlist-count") not in (None, 0):
+            shown = await mpv.get_property("playlist/0/id")
         self._entries = {i: e for i, e in self._entries.items() if i == shown}
         self._stale = shown if isinstance(shown, int) else None
         self._pending = deployment
@@ -398,6 +400,11 @@ class Playback:
         if reason != "error":
             self._finish(play, "interrupted", None, event.mono)
             return
+        if item is None:  # the fallback image itself does not open: black instead
+            log.warning("the fallback image failed to open")
+            self._entries.clear()
+            self.mode = "fallback_black"
+            return
         code = "open_failed"
         if item is not None:
             checksum = item.asset.checksum
@@ -453,13 +460,10 @@ class Playback:
         """Drops the finished entry of the old deployment from mpv's playlist, so the loop
         does not play it again."""
         assert self._mpv is not None
-        playlist = await self._mpv.get_property("playlist")
-        if not isinstance(playlist, list):
-            return
-        for index, entry in enumerate(playlist):
-            if isinstance(entry, dict) and entry.get("id") == entry_id and not entry.get("current"):
-                await self._mpv.command("playlist-remove", index)
-                break
+        # The old entry survived `playlist-clear` alone, so it is entry 0.
+        first = await self._mpv.get_property("playlist/0/id")
+        if first == entry_id and await self._mpv.get_property("playlist-pos") != 0:
+            await self._mpv.command("playlist-remove", 0)
         self._entries.pop(entry_id, None)
 
     # Proof of play

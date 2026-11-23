@@ -75,9 +75,7 @@ def item_options(item: Item) -> str:
     return ",".join(options)
 
 
-def loadfile_commands(
-    deployment: Deployment, *, first: str, rest: str = "append-play"
-) -> list[list[Any]]:
+def loadfile_commands(deployment: Deployment, *, first: str) -> list[list[Any]]:
     """One `loadfile <path> <flag> -1 <options>` per item, in playback order. The first uses
     `first` (`replace` starts at once, `append-play` queues behind what plays)."""
     return [
