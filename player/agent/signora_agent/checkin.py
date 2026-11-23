@@ -1,6 +1,6 @@
 """The check-in loop of `Running` (sync-protocol.md §4, M1 subset): health, status and inventory
-up; device name, rotation and config down. No deployments, commands or releases yet (M4, #50,
-M6): the agent reports none and ignores what the server sends for them.
+up; device name, rotation and config down. The active and previous deployment are reported from
+`Deployments`; commands and releases are not handled yet (#50, M6): the agent ignores them.
 """
 
 import json
@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from signora_agent import system
 from signora_agent.api import CHECK_IN, ApiError, DeviceApi, Reply, Unreachable
 from signora_agent.config import ServerState, intervals
+from signora_agent.deployments import Deployments
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import Revoked, Tokens
 from signora_agent.sync import SyncEngine, parse_desired, parse_fallback
@@ -50,6 +51,7 @@ class CheckIn:
         *,
         player_version: str | None = None,
         sync: SyncEngine | None = None,
+        deployments: Deployments | None = None,
         network: Callable[[], Network] | None = None,
         health: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
         inventory: Callable[[str | None, str | None], dict[str, Any]] | None = None,
@@ -57,7 +59,7 @@ class CheckIn:
     ) -> None:
         self._api, self._tokens, self._clock, self._link = api, tokens, clock, link
         self._data_dir, self._state = data_dir, server_state
-        self._sync = sync
+        self._sync, self._deployments = sync, deployments
         self._version = player_version or metadata.version("signora-agent")
         # Resolved here, not as defaults, so tests can replace the probes in `system`.
         self._network = network or system.network
@@ -141,8 +143,8 @@ class CheckIn:
                 "clockSynced": facts["clockSynced"],
                 "deviceTime": _utc(self._clock.now()),
                 "status": _player_status(self._link),
-                "active": None,
-                "previous": None,
+                "active": self._deployed("active"),
+                "previous": self._deployed("previous"),
                 "currentItem": None,
                 "sync": self._sync.check_in_block() if self._sync else _IDLE_SYNC,
                 "lastPlaybackError": None,
@@ -152,6 +154,14 @@ class CheckIn:
                 "commandResults": [],
             }
         )
+
+    def _deployed(self, which: str) -> dict[str, str] | None:
+        """`active` or `previous` as the renderer last confirmed it (api-spec.md §8.2)."""
+        if self._deployments is None:
+            return None
+        active, previous = self._deployments.reported()
+        deployed = active if which == "active" else previous
+        return deployed.block() if deployed else None
 
     async def _apply(self, reply: Reply) -> None:
         body = reply.body

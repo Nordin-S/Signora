@@ -14,7 +14,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from signora_agent.db import Database
@@ -92,6 +92,14 @@ class Cache:
             " (checksum, ext, size_bytes, added_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
             (ref.hex, EXTENSIONS[ref.mime_type], ref.size_bytes, now, now),
         )
+
+    def touch(self, refs: Iterable[AssetRef]) -> None:
+        """Marks files as used now: a manifest that uses them was activated (player-spec §6.4)."""
+        now = self._clock.now().isoformat()
+        for ref in refs:
+            self._db.run(
+                "UPDATE cache_entry SET last_used_at = ? WHERE checksum = ?", (now, ref.hex)
+            )
 
     def drop(self, hex_digest: str) -> None:
         """Removes a file and its row."""
