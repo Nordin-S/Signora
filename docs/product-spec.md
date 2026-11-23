@@ -1150,6 +1150,15 @@ Must have
 - Playback analytics.
 - Improved device diagnostics.
 - Emergency content override.
+- Multiple screens per player and synchronized playback (see below).
+
+#### **Multiple screens and video walls (direction, not committed)**
+
+Raised during the M4 demo (#123). Nothing in the MVP is built for these; this records the direction so the MVP does not build against it.
+
+- **Independent screens on one player:** the Pi 4 and Pi 5 have two HDMI outputs, and one box driving two TVs (for example a menu board and a promotion screen) halves the hardware. The renderer would run one mpv per connector. The data model would change from "a device is one screen" to "a device has one or more screens", with deployments, rotation, status and proof of play per screen; existing devices get one screen each. Whether the boards can decode two videos at once is open: spike #140.
+- **Loose synchronized playback across players:** players showing the same deployment play the same item at the same moment. The manifest carries a fixed start time and each player computes its position in the loop from its NTP-synced clock, with no player-to-player traffic, so it works offline. Items line up within about a frame to a few hundred milliseconds: enough for a row of screens in a shop, not for a video wall. A skipped item keeps its time slot, and a device without a synced clock does not take part.
+- **Video walls:** one picture split across screens. Signora does not synchronize players frame by frame for this. Instead one player plays the whole picture, and the displays' own video-wall (tiling) mode or a video-wall controller splits it. This already works with the MVP; at most it needs a "wall" hint for content resolution.
 
 ### **Phase 3 — Commercial platform**
 
