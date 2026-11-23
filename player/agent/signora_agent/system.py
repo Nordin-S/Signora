@@ -208,7 +208,7 @@ def health(data_dir: Path, display: dict[str, Any]) -> dict[str, Any]:
         "throttledFlags": throttled_flags(),
         "diskFreeBytes": free,
         "diskTotalBytes": total,
-        "droppedPlaybackEvents": 0,  # no playback before M4
+        "droppedPlaybackEvents": 0,  # the check-in replaces it with the buffer's count
         "display": display,
     }
 

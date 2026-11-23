@@ -107,6 +107,10 @@ class FakeServer:
         self.url_lifetime = 900  # seconds, on the server's clock
         self.url_batches: list[int] = []
         self.url_log: list[tuple[float, str]] = []  # (virtual time, checksum) per URL issued
+        # proof of play (api-spec.md §8.6)
+        self.played: dict[str, dict[str, Any]] = {}  # event id → the event, once stored
+        self.playback_batches: list[list[str]] = []  # the event ids of each request
+        self.rejected_ids: set[str] = set()  # events the server judges not to be this device's
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
@@ -158,6 +162,7 @@ class FakeServer:
         handler = {
             "/device/v1/media-urls": self._media_urls,
             "/device/v1/sync-status": self._sync_status,
+            "/device/v1/playback-events": self._playback_events,
             "/device/v1/pairing": self._pairing,
             "/device/v1/token/challenge": self._challenge,
             "/device/v1/token": self._token,
@@ -286,6 +291,27 @@ class FakeServer:
 
     def _sync_status(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         return self._bearer(request) or httpx.Response(204)
+
+    def _playback_events(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        refused = self._bearer(request)
+        if refused:
+            return refused
+        events = body["events"]
+        if not 1 <= len(events) <= 1000:
+            return problem(400, "validation_failed")
+        self.playback_batches.append([event["id"] for event in events])
+        accepted = duplicates = rejected = 0
+        for event in events:
+            if event["id"] in self.rejected_ids:
+                rejected += 1
+            elif event["id"] in self.played:
+                duplicates += 1
+            else:
+                self.played[event["id"]] = event
+                accepted += 1
+        return httpx.Response(
+            200, json={"accepted": accepted, "duplicates": duplicates, "rejected": rejected}
+        )
 
     def sync_reports(self) -> list[dict[str, Any]]:
         return self.bodies("/device/v1/sync-status")
@@ -435,6 +461,21 @@ def pytest_pyfunc_call(pyfuncitem: pytest.Function) -> bool | None:
 
 
 TEST_TIMEOUT = 30.0
+
+
+@pytest.fixture(autouse=True)
+def idle_uploader(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent's upload loop sleeps on the shared virtual clock, which would shift the timing
+    other tests measure; only tests marked `playback_upload` (or `real_system`) run it."""
+    if request.node.get_closest_marker("playback_upload") or request.node.get_closest_marker(
+        "real_system"
+    ):
+        return
+
+    async def idle(self: Any) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("signora_agent.playback.PlaybackUploader.run", idle)
 
 
 @pytest.fixture

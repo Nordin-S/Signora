@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -23,7 +24,9 @@ from signora_agent.ipc import RendererLink
 from signora_agent.main import Agent
 from signora_common.ipc import (
     Display,
+    ItemError,
     Network,
+    PlayEnded,
     ShowBlack,
     ShowIdle,
     ShowPairing,
@@ -697,3 +700,50 @@ async def test_a_revoked_device_stops_syncing_and_loses_its_cache(
         server.revoke()
         await eventually(lambda: len(h.link.screens(ShowPairing)) >= 2)
         assert not (h.data_dir / "cache").exists() and not (h.data_dir / "state").exists()
+
+
+@pytest.mark.playback_upload
+async def test_proof_of_play_is_persisted_uploaded_and_reported(
+    harness: Any, eventually: Any
+) -> None:
+    """A real session: what the link persists reaches the server, and the check-in carries the
+    last playback error and the dropped count."""
+    event = PlayEnded(
+        id=uuid4(),
+        deployment_id=uuid4(),
+        manifest_hash="sha256:" + "a" * 64,
+        item_id=uuid4(),
+        advertisement_id=uuid4(),
+        asset_checksum="sha256:" + "b" * 64,
+        started_at=DEVICE_T0,
+        ended_at=DEVICE_T0 + timedelta(seconds=15),
+        duration_ms=15000,
+        status="completed",
+        error_code=None,
+        clock_synced=True,
+    )
+    async with harness() as h:
+        await paired(h, eventually)
+        await eventually(lambda: h.link.playback is not None)
+        playback = h.link.playback
+        assert playback is not None
+        assert await playback.store([event]) == [event.id]
+        await eventually(lambda: str(event.id) in h.server.played)
+        assert h.server.played[str(event.id)]["durationMs"] == 15000
+        await eventually(lambda: playback.buffered() == 0)
+
+        h.link._item_error(
+            ItemError(
+                item_id=event.item_id,
+                checksum=event.asset_checksum,
+                code="decode_failed",
+                detail=None,
+            )
+        )
+        count = len(h.check_ins())
+        await eventually(lambda: len(h.check_ins()) > count + 1)
+        last = h.check_ins()[-1]
+        assert last["lastPlaybackError"]["code"] == "decode_failed"
+        assert last["lastPlaybackError"]["itemId"] == str(event.item_id)
+        assert last["currentItem"] is None
+        assert last["health"]["droppedPlaybackEvents"] == 0

@@ -51,3 +51,4 @@ class Backoff:
 # sync-protocol.md §2
 CHECK_IN_BACKOFF = (30.0, 300.0)
 TOKEN_BACKOFF = (5.0, 120.0)
+PLAYBACK_BACKOFF = (30.0, 300.0)  # the proof-of-play upload, like the check-in

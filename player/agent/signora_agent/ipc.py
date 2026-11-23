@@ -11,16 +11,26 @@ import asyncio
 import contextlib
 import logging
 import os
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
+from uuid import UUID
 
+from signora_agent.timing import Clock
 from signora_common.ipc import (
+    MAX_ACK_EVENT_IDS,
     MAX_LINE_BYTES,
+    Ack,
     Activate,
     Activated,
     ActivationFailed,
     AgentMessage,
     Hello,
+    ItemError,
     LineSplitter,
+    PlayEnded,
+    PlayStarted,
     ShowBlack,
     ShowIdle,
     ShowPairing,
@@ -31,7 +41,28 @@ from signora_common.ipc import (
     encode,
 )
 
+if TYPE_CHECKING:
+    from signora_agent.playback import ProofOfPlay
+
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class ItemErrorReport:
+    code: str
+    at: datetime
+    item_id: UUID
+
+
+@dataclass
+class PlaybackState:
+    """What the renderer last said about playback, for the check-in. It lives as long as the
+    link (the agent process), not a session: a session restart forgets nothing, and a renderer
+    that reconnects says again which item is on screen."""
+
+    started: tuple[UUID, datetime] | None = None  # the latest play_started
+    error: ItemErrorReport | None = None  # the latest item_error
+
 
 Screen = ShowPairing | ShowPairingUnavailable | ShowIdle | ShowBlack
 
@@ -40,14 +71,19 @@ MAX_WRITE_BUFFER = 1024 * 1024
 
 
 class RendererLink:
-    def __init__(self, socket: Path) -> None:
+    def __init__(self, socket: Path, clock: Clock | None = None) -> None:
         self._socket = socket
+        self._clock = clock or Clock()
+        self.state = PlaybackState()
         self._server: asyncio.Server | None = None
         self._writer: asyncio.StreamWriter | None = None
         self.screen: Screen | None = None
         self.hello: Hello | None = None
         self.status: Status | None = None  # the latest, while the renderer is connected
         self.wanted: str | None = None  # the manifest the renderer should play (`active`)
+        # Where proof of play goes; set while a session has its database. Without it the events
+        # are not acked, so the renderer keeps them for the next connection.
+        self.playback: ProofOfPlay | None = None
         self._waiting: tuple[str, asyncio.Future[Activated | ActivationFailed]] | None = None
 
     @property
@@ -154,6 +190,7 @@ class RendererLink:
         lines = LineSplitter()
         while data := await reader.read(MAX_LINE_BYTES):
             dropped = lines.dropped
+            ended: list[PlayEnded] = []
             for line in lines.feed(data):
                 try:
                     message = decode_renderer_message(line)
@@ -173,8 +210,32 @@ class RendererLink:
                         self.status = message
                     case Activated() | ActivationFailed():
                         self._answered(message)
-                    case _:
-                        # Proof of play arrives with its own issue (M4).
-                        log.debug("ignored %s from the renderer", message.type)
+                    case PlayStarted():
+                        self.state.started = (message.item_id, message.started_at)
+                    case ItemError():
+                        self._item_error(message)
+                    case PlayEnded():
+                        ended.append(message)
+            if ended:
+                await self._ack(ended)
             if lines.dropped > dropped:
                 log.warning("dropped a renderer message over %d bytes", MAX_LINE_BYTES)
+
+    def _item_error(self, message: ItemError) -> None:
+        self.state.error = ItemErrorReport(message.code, self._clock.now(), message.item_id)
+        log.warning("item %s failed to play: %s", message.item_id, message.code)
+        if message.code == "suspect_file":
+            # sync-protocol.md §13 has the agent re-hash the file; that is not built yet (the
+            # cache only checks sizes; #132), so for now the failure is reported and nothing more.
+            log.warning("a file that played before failed; it is not re-verified yet")
+
+    async def _ack(self, events: list[PlayEnded]) -> None:
+        """Persists what one read brought, then acks it: the ack never goes out before the
+        commit, so an event the renderer dropped from its queue is on disk."""
+        playback = self.playback
+        if playback is None:
+            log.debug("no database yet; %d play events stay with the renderer", len(events))
+            return
+        ids = await playback.store(events)
+        for start in range(0, len(ids), MAX_ACK_EVENT_IDS):
+            self._send(Ack(event_ids=ids[start : start + MAX_ACK_EVENT_IDS]))

@@ -1073,9 +1073,9 @@ async def test_a_storage_url_with_a_foreign_scheme_is_refused(world: Any, eventu
 async def test_the_database_is_wal_with_a_schema_version(world: Any) -> None:
     async with world(run=False) as w:
         assert w.db.run("PRAGMA journal_mode") == [("wal",)]
-        assert w.db.run("PRAGMA user_version") == [(1,)]
+        assert w.db.run("PRAGMA user_version") == [(2,)]
         tables = {r[0] for r in w.db.run("SELECT name FROM sqlite_master WHERE type = 'table'")}
-        assert {"kv", "cache_entry", "manifest_attempt"} <= tables
+        assert {"kv", "cache_entry", "manifest_attempt", "playback_event"} <= tables
 
 
 async def test_a_corrupt_database_file_is_replaced(tmp_path: Path) -> None:
@@ -1083,7 +1083,7 @@ async def test_a_corrupt_database_file_is_replaced(tmp_path: Path) -> None:
     path.parent.mkdir()
     path.write_bytes(b"this is not a database" * 100)
     db = Database(path)
-    assert db.run("PRAGMA user_version") == [(1,)]
+    assert db.run("PRAGMA user_version") == [(2,)]
     db.close()
     sqlite3.connect(path).close()
 

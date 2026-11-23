@@ -331,7 +331,7 @@ CREATE TABLE playback_event (
 CREATE TABLE executed_command (id TEXT PRIMARY KEY, executed_at TEXT NOT NULL);
 ```
 
-Only the tables a milestone needs exist, each added by its own migration step (`db.MIGRATIONS`, `PRAGMA user_version`): `kv`, `cache_entry` and `manifest_attempt` so far. A file that is not a database (SQLITE_NOTADB or SQLITE_CORRUPT) is deleted and recreated, because everything in it can be rebuilt; any other error (busy, full, I/O) fails startup and systemd restarts the agent. SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files (or with a file of the wrong size), indexes files named `<64 hex>.<ext>` that have no row (they were verified before the rename, so a lost index never costs the cache), deletes other files, and deletes `tmp/` parts older than 7 days.
+Only the tables a milestone needs exist, each added by its own migration step (`db.MIGRATIONS`, `PRAGMA user_version`): `kv`, `cache_entry`, `manifest_attempt` and `playback_event` so far. A file that is not a database (SQLITE_NOTADB or SQLITE_CORRUPT) is deleted and recreated, because nearly everything in it can be rebuilt (only proof-of-play events not uploaded yet are lost); any other error (busy, full, I/O) fails startup and systemd restarts the agent. SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files (or with a file of the wrong size), indexes files named `<64 hex>.<ext>` that have no row (they were verified before the rename, so a lost index never costs the cache), deletes other files, and deletes `tmp/` parts older than 7 days.
 
 ### 6.5 Cache eviction
 
@@ -460,15 +460,15 @@ Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660,
 | R → A | `status` | `state` (`pairing`/`idle`/`playing`/`fallback`/`black`), `manifestHash`, `itemId`, `display {width,height,refreshHz,connected}` (sent on change and every 10 s) |
 | R → A | `activated` | `manifestHash` |
 | R → A | `activation_failed` | `manifestHash`, `reason` |
-| R → A | `play_started` | `eventId`, `itemId`, `startedAt` |
-| R → A | `play_ended` | full proof-of-play event (sync-protocol.md §11) |
+| R → A | `play_started` | `eventId`, `itemId`, `startedAt` (sent again after `hello` and `status` on every connection while an item is on screen) |
+| R → A | `play_ended` | full proof-of-play event (sync-protocol.md §11); sent again at every connection and, while unacknowledged, every 60 s (at most 100 per second) |
 | R → A | `item_error` | `itemId`, `checksum`, `code` (`open_failed`/`decode_failed`/`suspect_file`), `detail` |
 | A → R | `activate` | `manifestHash` (renderer reads `active`) |
 | A → R | `show_pairing` | `displayCode`, `claimUrl`, `expiresAt`, `network`, `dashboardHint` |
 | A → R | `show_pairing_unavailable` | `retryAt`, `network` |
 | A → R | `show_idle` | `deviceName`, `rotation`, `network` |
 | A → R | `show_black` | — |
-| A → R | `ack` | `eventIds` (persisted proof-of-play events; renderer drops them from its queue) |
+| A → R | `ack` | `eventIds` (proof-of-play events the agent committed to SQLite, at most 1000 per message; renderer drops them from its queue) |
 
 Field rules:
 - Names are camelCase. Checksums and manifest hashes use the API form `sha256:<64 lowercase hex>`. IDs are canonical lowercase UUIDs (`8-4-4-4-12`). Times are ISO 8601 in UTC: `Z` (or `+00:00` on input), any other offset is rejected, and the encoder always writes `Z`.

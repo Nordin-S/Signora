@@ -147,7 +147,11 @@ class Controller:
         if self._resend_task is not None:
             self._resend_task.cancel()
         self._resend_task = asyncio.create_task(self._resend())
-        return [hello, self._status]
+        greeting: list[RendererMessage] = [hello, self._status]
+        # An agent that restarted has not seen the item on screen start.
+        if (started := self._playback.current_start()) is not None:
+            greeting.append(started)
+        return greeting
 
     async def _resend(self) -> None:
         """Sends the events the agent has not acknowledged, in batches the link can hold."""
@@ -357,8 +361,16 @@ class Controller:
             self._stale_since = now
         return now - self._stale_since < health.STALE_GRACE
 
+    def _resend_stale(self) -> None:
+        """Events the agent left unacknowledged for a minute go out again (the agent ignores
+        what it stored already), a batch per tick."""
+        if self._link.connected:
+            for event in self._playback.stale_unacked(RESEND_BATCH):
+                self._link.send(event)
+
     async def _tick(self) -> None:
         assert self._mpv is not None
+        self._resend_stale()
         await self._guarded(self._playback.tick())
         await self._show()
         names = (

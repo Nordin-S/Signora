@@ -33,9 +33,10 @@ from signora_agent.config import (
 from signora_agent.db import Database
 from signora_agent.deployments import Deployments
 from signora_agent.download import STORAGE_TIMEOUT
-from signora_agent.identity import load_or_create, record_device, wipe
+from signora_agent.identity import Identity, load_or_create, record_device, wipe
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import NeedsPairing, Pairing, Revoked, Tokens, authenticate
+from signora_agent.playback import PlaybackUploader, ProofOfPlay
 from signora_agent.sync import SyncEngine
 from signora_agent.timing import Clock
 from signora_agent.watchdog import blocking
@@ -64,6 +65,7 @@ class Agent:
         self._version = player_version
         self._media_transport = media_transport
         self.identity_dir = data_dir / "identity"
+        self._db: Database | None = None  # this session's
 
     async def run(self) -> NoReturn:
         while True:
@@ -82,6 +84,26 @@ class Agent:
         await blocking("agent-config.json", state.load)
         # A paired device shows its name at once, also when it starts offline.
         await show_idle(self._link, state)
+        # Proof of play is stored as soon as there is a database: storing needs no token, so an
+        # offline boot, a session restart and a renderer that reconnects first lose nothing. A
+        # device that is pairing has no database yet; the renderer keeps its events.
+        try:
+            if not created:
+                await self._open_db()
+            await self._authenticated(identity, created, state)
+        finally:
+            self._link.playback = None  # before the database closes
+            if self._db is not None:
+                await blocking("agent.db", self._db.close)
+                self._db = None
+
+    async def _open_db(self) -> None:
+        self._db = await blocking("agent.db", Database, self._data_dir / "state" / "agent.db")
+        self._link.playback = ProofOfPlay(self._db, self._clock, self._data_dir, self._link.state)
+
+    async def _authenticated(
+        self, identity: Identity, created: bool, state: ServerState
+    ) -> NoReturn:
         token = None if created else await authenticate(self._api, identity, self._clock)
         paired = token is None
         if token is None:
@@ -113,7 +135,10 @@ class Agent:
             )
         log.info("authenticated as device %s", token.device_id)
         tokens = Tokens(self._api, identity, self._clock, token)
-        db = await blocking("agent.db", Database, self._data_dir / "state" / "agent.db")
+        if self._db is None:
+            await self._open_db()
+        db, proof = self._db, self._link.playback
+        assert db is not None and proof is not None
         media = httpx.AsyncClient(
             # Storage is authorized by the presigned URL alone: no auth, no redirects, raw bytes.
             headers={
@@ -124,7 +149,7 @@ class Agent:
             follow_redirects=False,
             transport=self._media_transport,
         )
-        sync_task = None
+        sync_task = upload_task = None
         try:
             cache = Cache(self._data_dir, db, self._clock)
             await blocking("cache", cache.reconcile)
@@ -153,6 +178,11 @@ class Agent:
             await blocking("sync state", engine.load)
             # Its own task: a long download never delays a check-in (sync-protocol.md §4).
             sync_task = asyncio.create_task(engine.run())
+            # Proof of play: the link persists and acks what the renderer reports, one loop
+            # uploads it.
+            upload_task = asyncio.create_task(
+                PlaybackUploader(self._api, tokens, self._clock, proof, state).run()
+            )
             check_in = CheckIn(
                 self._api,
                 tokens,
@@ -163,15 +193,16 @@ class Agent:
                 player_version=self._version,
                 sync=engine,
                 deployments=deployments,
+                playback=proof,
             )
             await check_in.run()
         finally:
-            if sync_task is not None:
-                sync_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await sync_task
+            for task in (upload_task, sync_task):
+                if task is not None:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
             await media.aclose()
-            await blocking("agent.db", db.close)
 
 
 async def watchdog_loop(notify: Callable[[str], None] = sd_notify) -> NoReturn:
@@ -195,12 +226,13 @@ async def watchdog_loop(notify: Callable[[str], None] = sd_notify) -> NoReturn:
 async def _run(settings: Settings, data_dir: Path, run_dir: Path) -> None:
     version = metadata.version("signora-agent")
     data_dir.mkdir(mode=0o750, parents=True, exist_ok=True)
-    link = RendererLink(run_dir / "agent.sock")
+    clock = Clock()
+    link = RendererLink(run_dir / "agent.sock", clock)
     api = DeviceApi(
         settings.api_base_url,
         f"Signora-Player/{version} ({await blocking('model', system.model)})",
     )
-    agent = Agent(settings, data_dir, api, link, Clock(), player_version=version)
+    agent = Agent(settings, data_dir, api, link, clock, player_version=version)
     task = asyncio.current_task()
     assert task is not None
     for signum in (signal.SIGTERM, signal.SIGINT):

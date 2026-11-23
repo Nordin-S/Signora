@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 FALLBACK_RETRY = 300.0  # the fallback screen retries the playlist this often (§7.3)
 VIDEO_STALL = 10.0  # a video whose time does not advance for this long is stalled (§7.5)
 MAX_UNACKED = 10_000  # play_ended events kept for the agent (§8)
+RESEND_AFTER = 60.0  # an event still unacknowledged this long is sent again, at most this often
 LOAD_TIMEOUT = 5.0  # a `loadfile` of a large playlist is answered well within this
 
 Mode = Literal["off", "items", "fallback_image", "fallback_black"]
@@ -133,6 +134,7 @@ class Playback:
         self._good: set[str] = set()  # checksums that loaded in this deployment
         self._fallback_since = 0.0
         self._unacked: dict[UUID, PlayEnded] = {}
+        self._sent_at: dict[UUID, float] = {}  # event id → when it was last sent (monotonic)
 
     # What the controller needs to know
 
@@ -175,9 +177,33 @@ class Playback:
     def unacked(self) -> list[PlayEnded]:
         return list(self._unacked.values())
 
+    def stale_unacked(self, limit: int) -> list[PlayEnded]:
+        """Up to `limit` events the agent has not acknowledged for `RESEND_AFTER` seconds since
+        they were last sent, marked as sent now: the agent may have failed to store them (a full
+        disk) or have no database yet, and it only asks again when it reconnects."""
+        now = self._monotonic()
+        due = [
+            event
+            for event in self._unacked.values()
+            if now - self._sent_at.get(event.id, float("-inf")) >= RESEND_AFTER
+        ][:limit]
+        for event in due:
+            self._sent_at[event.id] = now
+        return due
+
+    def current_start(self) -> PlayStarted | None:
+        """The `play_started` of the item on screen, for an agent that connects after it."""
+        play = self._playing
+        if play is None or play.entry.item is None:
+            return None
+        return PlayStarted(
+            event_id=play.event_id, item_id=play.entry.item.id, started_at=play.started_at
+        )
+
     def ack(self, event_ids: list[UUID]) -> None:
         for event_id in event_ids:
             self._unacked.pop(event_id, None)
+            self._sent_at.pop(event_id, None)
 
     # mpv's lifecycle
 
@@ -507,6 +533,8 @@ class Playback:
         if len(self._unacked) >= MAX_UNACKED:
             oldest = next(iter(self._unacked))
             del self._unacked[oldest]
+            self._sent_at.pop(oldest, None)
             log.warning("the agent has not acknowledged %d events; dropped the oldest", MAX_UNACKED)
         self._unacked[event.id] = event
+        self._sent_at[event.id] = self._monotonic()
         self._send(event)
