@@ -22,6 +22,8 @@ function listItem(overrides: Partial<DeviceListItem> = {}): DeviceListItem {
     reported: null,
     health: null,
     player: { version: '1.0.0', updateState: null },
+    desired: null,
+    hasPendingAssignment: false,
     createdAt: '2026-11-01T08:00:00.000Z',
     ...overrides,
   }
@@ -78,6 +80,47 @@ describe('device list', () => {
     expect(links[0]).toHaveAttribute('href', `/devices/${id}`)
     expect(screen.getByRole('table')).toBeInTheDocument()
     expect(screen.getAllByText('Online')).not.toHaveLength(0)
+  })
+
+  it('says whether a device with a deployment is in sync', async () => {
+    const desired = (status: 'active' | 'downloading'): NonNullable<DeviceListItem['desired']> => ({
+      deploymentId: 'd',
+      deploymentVersion: 2,
+      campaign: { id: 'c', name: 'Reception' },
+      playlist: null,
+      manifestHash: 'sha256:aa',
+      assignedAt: '2026-11-01T08:00:00.000Z',
+      status,
+      error: null,
+    })
+    const reported = (inSync: boolean | null): NonNullable<DeviceListItem['reported']> => ({
+      playerStatus: 'playing',
+      deploymentId: null,
+      manifestHash: null,
+      inSync,
+      lastSyncAt: null,
+      clockSynced: true,
+    })
+    stubApi({
+      'GET /api/v1/devices': () =>
+        json({
+          items: [
+            listItem({ id: 'a', name: 'Synced TV', desired: desired('active'), reported: reported(true) }),
+            listItem({ id: 'b', name: 'Behind TV', desired: desired('downloading'), reported: reported(false) }),
+            listItem({ id: 'c', name: 'Empty TV' }),
+            listItem({ id: 'd', name: 'Waiting TV', desired: desired('active'), reported: reported(true), hasPendingAssignment: true }),
+          ],
+          nextCursor: null,
+        }),
+    })
+    renderApp('/devices')
+
+    await screen.findAllByRole('link', { name: /Synced TV/ })
+    // Cards and table rows both render under jsdom.
+    expect(screen.getAllByText('In sync')).toHaveLength(2)
+    expect(screen.getAllByText('Preparing new content')).toHaveLength(2)
+    expect(screen.getAllByText('Out of sync')).toHaveLength(2)
+    expect(screen.getAllByText('Downloading')).toHaveLength(2)
   })
 
   it('sends the filters from the URL to the API', async () => {
@@ -202,7 +245,7 @@ describe('device detail', () => {
       [`GET /api/v1/devices/${id}`]: () =>
         json(
           detail({
-            reported: { playerStatus: 'playing', deploymentId: null, manifestHash: null, lastSyncAt: null, clockSynced: true },
+            reported: { playerStatus: 'playing', deploymentId: null, manifestHash: null, inSync: null, lastSyncAt: null, clockSynced: true },
             health: {
               cpuPercent: 15,
               memoryPercent: 42,

@@ -12,6 +12,7 @@ import { hasRole, useMe } from '@/lib/session'
 import { type DeviceListItem, useDeviceList } from './deviceApi'
 import { StaleWarning } from './DeviceDetailPage'
 import { DeviceStatusBadge } from './DeviceStatusBadge'
+import { DeviceSyncBadge } from './DeviceSyncBadge'
 import { formatLastSeen, formatResolution, formatRotation, statuses, statusLabels } from './format'
 
 const filterKeys = ['q', 'status', 'location'] as const
@@ -225,6 +226,11 @@ function DeviceCards({ devices }: { devices: DeviceListItem[] }) {
               {device.location ?? 'No location'}
             </span>
             <span className="mt-1 block text-sm text-muted-foreground">Last seen: {lastSeen(device)}</span>
+            {(device.desired || device.hasPendingAssignment) && (
+              <span className="mt-2 block text-sm">
+                <DeviceSyncBadge device={device} />
+              </span>
+            )}
           </Link>
         </li>
       ))}
@@ -242,6 +248,7 @@ function DeviceTable({ devices }: { devices: DeviceListItem[] }) {
             <TableHead>Status</TableHead>
             <TableHead>Location</TableHead>
             <TableHead>Last seen</TableHead>
+            <TableHead>Content</TableHead>
             <TableHead>Player</TableHead>
             <TableHead className="px-4">Display</TableHead>
           </TableRow>
@@ -262,6 +269,9 @@ function DeviceTable({ devices }: { devices: DeviceListItem[] }) {
               </TableCell>
               <TableCell className="max-w-56 whitespace-normal wrap-anywhere">{device.location ?? '—'}</TableCell>
               <TableCell>{lastSeen(device)}</TableCell>
+              <TableCell className="whitespace-normal">
+                <DeviceSyncBadge device={device} empty="—" />
+              </TableCell>
               <TableCell>{device.player?.version ?? '—'}</TableCell>
               <TableCell className="px-4">
                 {formatResolution(device.display.effective)}, {formatRotation(device.display.rotation)}

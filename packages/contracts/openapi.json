@@ -2230,6 +2230,45 @@
         }
       }
     },
+    "/api/v1/dashboard": {
+      "get": {
+        "tags": [
+          "DashboardEndpoints"
+        ],
+        "responses": {
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/media/uploads": {
       "post": {
         "tags": [
@@ -4323,6 +4362,150 @@
           }
         }
       },
+      "DashboardAlert": {
+        "required": [
+          "type",
+          "deviceId",
+          "deviceName",
+          "code",
+          "since"
+        ],
+        "type": "object",
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/DashboardAlertType"
+          },
+          "deviceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deviceName": {
+            "type": "string"
+          },
+          "code": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "since": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "DashboardAlertType": {
+        "enum": [
+          "device_offline",
+          "sync_failed",
+          "display_disconnected"
+        ]
+      },
+      "DashboardDeployment": {
+        "required": [
+          "id",
+          "campaign",
+          "version",
+          "createdAt",
+          "summary"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "campaign": {
+            "$ref": "#/components/schemas/CampaignRef"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/DeploymentDeviceCounts"
+          }
+        }
+      },
+      "DashboardDevices": {
+        "required": [
+          "total",
+          "online",
+          "offline",
+          "degraded",
+          "pending"
+        ],
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "online": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "offline": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "degraded": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "DashboardResponse": {
+        "required": [
+          "devices",
+          "activeCampaigns",
+          "mediaAssets",
+          "recentDeployments",
+          "alerts",
+          "alertDeviceCount"
+        ],
+        "type": "object",
+        "properties": {
+          "devices": {
+            "$ref": "#/components/schemas/DashboardDevices"
+          },
+          "activeCampaigns": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "mediaAssets": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "recentDeployments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DashboardDeployment"
+            }
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DashboardAlert"
+            }
+          },
+          "alertDeviceCount": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
       "DeployBlocker": {
         "required": [
           "code"
@@ -5524,6 +5707,62 @@
           }
         }
       },
+      "DeviceListDesired": {
+        "required": [
+          "deploymentId",
+          "deploymentVersion",
+          "campaign",
+          "playlist",
+          "manifestHash",
+          "assignedAt",
+          "status",
+          "error"
+        ],
+        "type": "object",
+        "properties": {
+          "deploymentId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "deploymentVersion": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "campaign": {
+            "$ref": "#/components/schemas/CampaignRef"
+          },
+          "playlist": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PlaylistRef"
+              }
+            ]
+          },
+          "manifestHash": {
+            "type": "string"
+          },
+          "assignedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceDeploymentStatus"
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DesiredError"
+              }
+            ]
+          }
+        }
+      },
       "DeviceListDisplay": {
         "required": [
           "rotation",
@@ -5575,6 +5814,8 @@
           "reported",
           "health",
           "player",
+          "desired",
+          "hasPendingAssignment",
           "createdAt"
         ],
         "type": "object",
@@ -5648,6 +5889,19 @@
                 "$ref": "#/components/schemas/DevicePlayer"
               }
             ]
+          },
+          "desired": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceListDesired"
+              }
+            ]
+          },
+          "hasPendingAssignment": {
+            "type": "boolean"
           },
           "createdAt": {
             "type": "string",
@@ -5768,6 +6022,7 @@
           "playerStatus",
           "deploymentId",
           "manifestHash",
+          "inSync",
           "lastSyncAt",
           "clockSynced"
         ],
@@ -5794,6 +6049,12 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "inSync": {
+            "type": [
+              "null",
+              "boolean"
             ]
           },
           "lastSyncAt": {
@@ -7579,6 +7840,9 @@
     },
     {
       "name": "DeploymentEndpoints"
+    },
+    {
+      "name": "DashboardEndpoints"
     },
     {
       "name": "MediaEndpoints"

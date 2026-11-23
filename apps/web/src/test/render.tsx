@@ -12,13 +12,26 @@ export const owner: Me = {
   role: 'owner',
 }
 
-/** `GET /api/v1/me` answers with `me`, or with `status` when it is not 200. */
+const emptyDashboard = {
+  devices: { total: 0, online: 0, offline: 0, degraded: 0, pending: 0 },
+  activeCampaigns: 0,
+  mediaAssets: 0,
+  recentDeployments: [],
+  alerts: [],
+  alertDeviceCount: 0,
+}
+
+/**
+ * `GET /api/v1/me` answers with `me`, or with `status` when it is not 200. The home page, which
+ * every test that opens `/` shows, gets an empty dashboard.
+ */
 export function stubMe(me: Me | null = owner, status = me ? 200 : 401) {
-  const fetchMock = vi.fn(async (_request: Request) =>
-    me && status === 200
-      ? new Response(JSON.stringify(me), { status, headers: { 'Content-Type': 'application/json' } })
-      : new Response(null, { status }),
-  )
+  const fetchMock = vi.fn(async (request: Request) => {
+    const body = new URL(request.url).pathname === '/api/v1/dashboard' ? emptyDashboard : me
+    return body && status === 200
+      ? new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+      : new Response(null, { status })
+  })
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
 }

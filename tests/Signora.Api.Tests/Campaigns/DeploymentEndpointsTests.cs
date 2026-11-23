@@ -448,4 +448,82 @@ public sealed class DeploymentEndpointsTests(PostgresFixture postgres)
         var pending = other.GetProperty("pendingAssignment");
         Assert.Equal((id, "preparing"), (pending.GetProperty("deploymentId").GetGuid(), pending.GetProperty("status").GetString()));
     }
+
+    // ---- desired and inSync in GET /devices
+
+    [Fact]
+    public async Task The_device_list_has_a_compact_desired_and_whether_the_device_is_in_sync()
+    {
+        await using var api = await Harness.StartAsync(postgres);
+        var content = await api.ContentAsync();
+        var (synced, behind, bare, unseen) = (await api.DeviceAsync("A synced"), await api.DeviceAsync("B behind"), await api.DeviceAsync("C bare"), await api.DeviceAsync("D unseen"));
+        var campaign = await api.CampaignAsync("Reception", content, synced, behind, unseen);
+        var id = await DeployIdAsync(api, campaign);
+        await using (var db = api.Db())
+        {
+            var hash = await db.DeploymentManifests.AsNoTracking()
+                .Where(m => db.DeviceDeployments.Any(r => r.DeviceId == synced && r.ManifestId == m.Id))
+                .Select(m => m.ContentHash).SingleAsync(Ct);
+            await db.DeviceDeployments.Where(r => r.DeviceId == behind).ExecuteUpdateAsync(
+                s => s.SetProperty(r => r.Status, DeviceDeploymentStatus.Failed).SetProperty(r => r.ErrorCode, "insufficient_storage")
+                    .SetProperty(r => r.BytesDone, 5L).SetProperty(r => r.BytesTotal, 10L), Ct);
+            db.DeviceStates.Add(new DeviceState { DeviceId = synced, ActiveManifestHash = hash, LastSeenAt = DateTimeOffset.UtcNow });
+            db.DeviceStates.Add(new DeviceState { DeviceId = behind, ActiveManifestHash = new string('1', 64), LastSeenAt = DateTimeOffset.UtcNow });
+            db.DeviceStates.Add(new DeviceState { DeviceId = bare, ActiveManifestHash = new string('2', 64), LastSeenAt = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        using var response = await api.SendAsync(HttpMethod.Get, "/devices");
+
+        var items = (await ReadAsync(response)).GetProperty("items").EnumerateArray().ToDictionary(i => i.GetProperty("name").GetString()!);
+        var desired = items["A synced"].GetProperty("desired");
+        Assert.Equal(id, desired.GetProperty("deploymentId").GetGuid());
+        Assert.Equal("Reception", desired.GetProperty("campaign").GetProperty("name").GetString());
+        Assert.Equal(content.PlaylistId, desired.GetProperty("playlist").GetProperty("id").GetGuid());
+        Assert.False(desired.TryGetProperty("progress", out _));
+        Assert.True(items["A synced"].GetProperty("reported").GetProperty("inSync").GetBoolean());
+        Assert.False(items["B behind"].GetProperty("reported").GetProperty("inSync").GetBoolean());
+        Assert.Equal("insufficient_storage", items["B behind"].GetProperty("desired").GetProperty("error").GetProperty("code").GetString());
+        // Nothing assigned: no desired and nothing to be in sync with.
+        Assert.Equal(JsonValueKind.Null, items["C bare"].GetProperty("desired").ValueKind);
+        Assert.Equal(JsonValueKind.Null, items["C bare"].GetProperty("reported").GetProperty("inSync").ValueKind);
+        // Assigned but never checked in: no reported state.
+        Assert.Equal(JsonValueKind.Null, items["D unseen"].GetProperty("reported").ValueKind);
+        Assert.Equal("pending", items["D unseen"].GetProperty("desired").GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task The_device_detail_has_in_sync_too()
+    {
+        await using var api = await Harness.StartAsync(postgres);
+        var content = await api.ContentAsync();
+        var device = await api.DeviceAsync("A");
+        var campaign = await api.CampaignAsync(content, device);
+        await DeployIdAsync(api, campaign);
+        await using (var db = api.Db())
+        {
+            db.DeviceStates.Add(new DeviceState { DeviceId = device, ActiveManifestHash = new string('1', 64), LastSeenAt = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync(Ct);
+        }
+
+        using var response = await api.SendAsync(HttpMethod.Get, $"/devices/{device}");
+
+        Assert.False((await ReadAsync(response)).GetProperty("reported").GetProperty("inSync").GetBoolean());
+    }
+
+    [Fact]
+    public async Task The_device_list_says_when_a_newer_assignment_waits_for_renditions()
+    {
+        await using var api = await Harness.StartAsync(postgres);
+        var content = await api.ContentAsync();
+        var (plain, turned) = (await api.DeviceAsync("A plain"), await api.DeviceAsync("B turned", rotation: 90));
+        var campaign = await api.CampaignAsync("Reception", content, plain, turned);
+        await DeployIdAsync(api, campaign);
+
+        using var response = await api.SendAsync(HttpMethod.Get, "/devices");
+
+        var items = (await ReadAsync(response)).GetProperty("items").EnumerateArray().ToDictionary(i => i.GetProperty("name").GetString()!);
+        Assert.False(items["A plain"].GetProperty("hasPendingAssignment").GetBoolean());
+        Assert.True(items["B turned"].GetProperty("hasPendingAssignment").GetBoolean());
+    }
 }

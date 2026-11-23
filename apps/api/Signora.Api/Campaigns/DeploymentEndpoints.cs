@@ -222,7 +222,7 @@ internal static class DeploymentEndpoints
             campaign.Version);
     }
 
-    private static DeploymentDeviceStatus Open(DeviceDeploymentStatus status) => status switch
+    internal static DeploymentDeviceStatus Open(DeviceDeploymentStatus status) => status switch
     {
         DeviceDeploymentStatus.Pending => DeploymentDeviceStatus.Pending,
         DeviceDeploymentStatus.Downloading => DeploymentDeviceStatus.Downloading,

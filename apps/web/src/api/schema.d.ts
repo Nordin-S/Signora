@@ -2065,6 +2065,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DashboardResponse"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Forbidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/media/uploads": {
         parameters: {
             query?: never;
@@ -3469,6 +3522,50 @@ export interface components {
             /** Format: int32 */
             deploymentVersion: number;
         };
+        DashboardAlert: {
+            type: components["schemas"]["DashboardAlertType"];
+            /** Format: uuid */
+            deviceId: string;
+            deviceName: string;
+            code: null | string;
+            /** Format: date-time */
+            since: null | string;
+        };
+        /** @enum {unknown} */
+        DashboardAlertType: "device_offline" | "sync_failed" | "display_disconnected";
+        DashboardDeployment: {
+            /** Format: uuid */
+            id: string;
+            campaign: components["schemas"]["CampaignRef"];
+            /** Format: int32 */
+            version: number;
+            /** Format: date-time */
+            createdAt: string;
+            summary: components["schemas"]["DeploymentDeviceCounts"];
+        };
+        DashboardDevices: {
+            /** Format: int32 */
+            total: number;
+            /** Format: int32 */
+            online: number;
+            /** Format: int32 */
+            offline: number;
+            /** Format: int32 */
+            degraded: number;
+            /** Format: int32 */
+            pending: number;
+        };
+        DashboardResponse: {
+            devices: components["schemas"]["DashboardDevices"];
+            /** Format: int32 */
+            activeCampaigns: number;
+            /** Format: int32 */
+            mediaAssets: number;
+            recentDeployments: components["schemas"]["DashboardDeployment"][];
+            alerts: components["schemas"]["DashboardAlert"][];
+            /** Format: int32 */
+            alertDeviceCount: number;
+        };
         DeployBlocker: {
             code: string;
             /** Format: uuid */
@@ -3741,6 +3838,19 @@ export interface components {
             items: components["schemas"]["DeviceListItem"][];
             nextCursor: null | string;
         };
+        DeviceListDesired: {
+            /** Format: uuid */
+            deploymentId: string;
+            /** Format: int32 */
+            deploymentVersion: number;
+            campaign: components["schemas"]["CampaignRef"];
+            playlist: null | components["schemas"]["PlaylistRef"];
+            manifestHash: string;
+            /** Format: date-time */
+            assignedAt: string;
+            status: components["schemas"]["DeviceDeploymentStatus"];
+            error: null | components["schemas"]["DesiredError"];
+        };
         DeviceListDisplay: {
             /** Format: int32 */
             rotation: number;
@@ -3764,6 +3874,8 @@ export interface components {
             reported: null | components["schemas"]["DeviceReported"];
             health: null | components["schemas"]["DeviceHealth"];
             player: null | components["schemas"]["DevicePlayer"];
+            desired: null | components["schemas"]["DeviceListDesired"];
+            hasPendingAssignment: boolean;
             /** Format: date-time */
             createdAt: string;
         };
@@ -3794,6 +3906,7 @@ export interface components {
             /** Format: uuid */
             deploymentId: null | string;
             manifestHash: null | string;
+            inSync: null | boolean;
             /** Format: date-time */
             lastSyncAt: null | string;
             clockSynced: null | boolean;

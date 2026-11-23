@@ -123,10 +123,65 @@ internal static class DeviceEndpoints
                 || (r.Device.Name == after.Name && r.Device.Id.CompareTo(after.Id) > 0));
         }
 
-        var rows = await query.OrderBy(r => r.Device.Name).ThenBy(r => r.Device.Id).Take(size + 1).ToListAsync(ct);
+        // One query: the page of devices, each with its open device_deployment as a correlated subquery.
+        var rows = await query.OrderBy(r => r.Device.Name).ThenBy(r => r.Device.Id).Take(size + 1)
+            .Select(r => new
+            {
+                Row = r,
+                Waiting = db.DevicePendingAssignments.Any(a => a.DeviceId == r.Device.Id),
+                Desired = (
+                    from dd in db.DeviceDeployments
+                    where dd.DeviceId == r.Device.Id && dd.SupersededAt == null
+                    join d in db.Deployments on dd.DeploymentId equals d.Id
+                    join c in db.Campaigns on d.CampaignId equals c.Id
+                    join m in db.DeploymentManifests on dd.ManifestId equals m.Id
+                    select new DesiredRow
+                    {
+                        DeploymentId = dd.DeploymentId,
+                        Version = d.Version,
+                        CampaignId = c.Id,
+                        CampaignName = c.Name,
+                        PlaylistId = d.PlaylistId,
+                        PlaylistName = db.Playlists.Where(p => p.Id == d.PlaylistId).Select(p => p.Name).FirstOrDefault(),
+                        ContentHash = m.ContentHash,
+                        AssignedAt = dd.AssignedAt,
+                        Status = dd.Status,
+                        ErrorCode = dd.ErrorCode,
+                        ErrorMessage = dd.ErrorMessage,
+                    }).FirstOrDefault(),
+            })
+            .AsNoTracking()
+            .ToListAsync(ct);
         var page = rows.Take(size).ToList();
-        var next = rows.Count > size ? new NameCursor(page[^1].Device.Name, page[^1].Device.Id).Encode() : null;
-        return TypedResults.Ok(new DeviceList([.. page.Select(DeviceListItem.From)], next));
+        var next = rows.Count > size ? new NameCursor(page[^1].Row.Device.Name, page[^1].Row.Device.Id).Encode() : null;
+        return TypedResults.Ok(new DeviceList([.. page.Select(p => DeviceListItem.From(p.Row, p.Desired?.ToListDesired(), p.Waiting))], next));
+    }
+
+    /// <summary>A device's open <c>device_deployment</c> with what the list shows of it.</summary>
+    private sealed class DesiredRow
+    {
+        public Guid DeploymentId { get; init; }
+        public int Version { get; init; }
+        public Guid CampaignId { get; init; }
+        public string CampaignName { get; init; } = "";
+        public Guid PlaylistId { get; init; }
+        public string? PlaylistName { get; init; }
+        public string ContentHash { get; init; } = "";
+        public DateTimeOffset AssignedAt { get; init; }
+        public DeviceDeploymentStatus Status { get; init; }
+        public string? ErrorCode { get; init; }
+        public string? ErrorMessage { get; init; }
+
+        /// <summary>The playlist is null if it was deleted since (the query filter hides it).</summary>
+        public DeviceListDesired ToListDesired() => new(
+            DeploymentId,
+            Version,
+            new CampaignRef(CampaignId, CampaignName),
+            PlaylistName is null ? null : new PlaylistRef(PlaylistId, PlaylistName),
+            "sha256:" + ContentHash,
+            AssignedAt,
+            Status,
+            ErrorCode is null ? null : new DesiredError(ErrorCode, ErrorMessage));
     }
 
     private static async Task<Results<Created<DeviceDetail>, ValidationProblem>> CreateAsync(

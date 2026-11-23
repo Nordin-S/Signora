@@ -8,8 +8,8 @@ using Signora.Core.Organizations;
 namespace Signora.Api.Devices;
 
 // Shapes of api-spec.md §4.2. Fields of the spec's device detail that are not here yet
-// (reported.inSync and currentAdvertisement, player.targetVersion) are added with what they need.
-// desired and pendingAssignment are on the detail only; the list does not carry them yet.
+// (reported.currentAdvertisement, player.targetVersion) are added with what they need.
+// pendingAssignment is on the detail only; the list carries a compact desired (no progress).
 
 internal sealed record Resolution(int Width, int Height);
 
@@ -50,7 +50,7 @@ internal sealed record DeviceDetail(
                 d.DefaultFit,
                 s is null ? null : new DetectedDisplay(s.DisplayConnected, s.DisplayWidth, s.DisplayHeight, s.DisplayRefreshHz),
                 Effective(d, s)),
-            DeviceReported.From(s),
+            DeviceReported.From(s, links.Desired?.ManifestHash),
             DeviceHealth.From(s),
             DevicePlayer.From(s),
             DeviceJson.Parse<DeviceInventory>(s?.Inventory),
@@ -109,9 +109,12 @@ internal sealed record DeviceListItem(
     DeviceReported? Reported,
     DeviceHealth? Health,
     DevicePlayer? Player,
+    DeviceListDesired? Desired,
+    bool HasPendingAssignment,
     DateTimeOffset CreatedAt)
 {
-    public static DeviceListItem From(DeviceWithStatus row)
+    /// <param name="waiting">A newer assignment waits for rotated renditions (D26): <c>pendingAssignment</c> on the detail.</param>
+    public static DeviceListItem From(DeviceWithStatus row, DeviceListDesired? desired, bool waiting)
     {
         var (d, s) = (row.Device, row.State);
         return new(
@@ -123,12 +126,25 @@ internal sealed record DeviceListItem(
             d.ActivatedAt,
             d.RevokedAt,
             new DeviceListDisplay(d.Rotation, DeviceDetail.Override(d), d.DefaultFit, DeviceDetail.Effective(d, s)),
-            DeviceReported.From(s),
+            DeviceReported.From(s, desired?.ManifestHash),
             DeviceHealth.From(s),
             DevicePlayer.From(s),
+            desired,
+            waiting,
             d.CreatedAt);
     }
 }
+
+/// <summary>The device's desired state in the list: <see cref="DeviceDesired"/> without <c>progress</c>.</summary>
+internal sealed record DeviceListDesired(
+    Guid DeploymentId,
+    int DeploymentVersion,
+    CampaignRef Campaign,
+    PlaylistRef? Playlist,
+    string ManifestHash,
+    DateTimeOffset AssignedAt,
+    DeviceDeploymentStatus Status,
+    DesiredError? Error);
 
 internal sealed record DeviceList(IReadOnlyList<DeviceListItem> Items, string? NextCursor);
 
@@ -149,12 +165,30 @@ internal sealed record DeviceReported(
     PlayerStatus? PlayerStatus,
     Guid? DeploymentId,
     string? ManifestHash,
+    bool? InSync,
     DateTimeOffset? LastSyncAt,
     bool? ClockSynced)
 {
-    public static DeviceReported? From(DeviceState? s) => s is null
-        ? null
-        : new(s.PlayerStatus, s.ActiveDeploymentId, Checksum(s.ActiveManifestHash), s.LastSyncAt, s.ClockSynced);
+    /// <param name="desiredHash">
+    /// The manifest hash of the device's desired state (<c>sha256:&lt;hex&gt;</c>), or null when nothing is
+    /// assigned. <c>InSync</c> is then null; otherwise whether the device reports playing exactly that manifest.
+    /// </param>
+    public static DeviceReported? From(DeviceState? s, string? desiredHash)
+    {
+        if (s is null)
+        {
+            return null;
+        }
+
+        var reported = Checksum(s.ActiveManifestHash);
+        return new(
+            s.PlayerStatus,
+            s.ActiveDeploymentId,
+            reported,
+            desiredHash is null ? null : reported == desiredHash,
+            s.LastSyncAt,
+            s.ClockSynced);
+    }
 
     /// <summary>Stored as bare hex (database-schema.md §1), sent as <c>sha256:&lt;hex&gt;</c> (api-spec.md §2).</summary>
     private static string? Checksum(string? hex) => hex is null ? null : "sha256:" + hex;
