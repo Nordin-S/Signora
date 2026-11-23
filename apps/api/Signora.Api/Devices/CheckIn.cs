@@ -11,6 +11,7 @@ using Npgsql;
 using Signora.Api.Hosting;
 using Signora.Core.Auth;
 using Signora.Core.Data;
+using Signora.Core.Deployments;
 using Signora.Core.Devices;
 using Signora.Core.Media;
 
@@ -117,6 +118,14 @@ internal static partial class CheckIn
             var previousStatus = state.PlayerStatus;
             var lastSample = state.LastHeartbeatAt;
             Apply(state, request, status, syncState, inventory, now, ip);
+            // The desired state and the open row's activation, in this transaction (sync-protocol.md §4).
+            var desired = await ResolveDesiredAsync(db, deviceId, Hex(request.Active?.ManifestHash), now, ct);
+            if (desired is not null && request.Active?.ManifestHash == desired.ManifestHash)
+            {
+                // A no-op confirmation: the device plays what it should (database-schema.md §2.3).
+                state.LastSyncAt = now;
+            }
+
             var due = lastSample is not { } last || now - last > HeartbeatSampleInterval || previousStatus != state.PlayerStatus;
             // Concurrent check-ins sample once: only the one that moves last_heartbeat_at from the
             // value it read writes a sample. The row lock makes the others wait, then miss. A new
@@ -161,8 +170,8 @@ internal static partial class CheckIn
             var player = settings.Value;
             return TypedResults.Ok(new CheckInResponse(
                 now,
-                // No deployments before M3: the device shows its idle screen.
-                Desired: null,
+                // Null shows the idle screen (or keeps what is active).
+                desired,
                 // Player releases arrive with M6.
                 Release: null,
                 // Commands arrive with D17.
@@ -173,6 +182,55 @@ internal static partial class CheckIn
                     player.PlaybackUploadIntervalSeconds,
                     await ResolveFallbackAsync(db, row.Rotation, ct)),
                 new CheckInDevice(row.Name, row.Rotation)));
+        }
+    }
+
+    /// <summary>
+    /// The device's open <c>device_deployment</c> as <c>desired</c> (null without one), marked
+    /// <c>active</c> first when <paramref name="activeHash"/> is its manifest's hash. A device waiting in
+    /// <c>device_pending_assignment</c> keeps its open row: nothing here reads the pending row.
+    /// </summary>
+    /// <remarks>
+    /// The update checks the row again while it locks it (not superseded, same manifest, not active yet).
+    /// When it changes nothing, a deploy or display change or another check-in got there first, so the
+    /// row is read again and the answer follows what is open now. The tenant filter applies to both
+    /// statements, and the device is the token's.
+    /// </remarks>
+    private static async Task<DeploymentRef?> ResolveDesiredAsync(
+        SignoraDbContext db, Guid deviceId, string? activeHash, DateTimeOffset now, CancellationToken ct)
+    {
+        const int MaxReads = 3;
+        for (var read = 1; ; read++)
+        {
+            var open = await db.DeviceDeployments.AsNoTracking()
+                .Where(d => d.DeviceId == deviceId && d.SupersededAt == null)
+                .Join(db.DeploymentManifests, d => d.ManifestId, m => m.Id,
+                    (d, m) => new { d.Id, d.DeploymentId, d.ManifestId, d.Status, m.ContentHash })
+                .SingleOrDefaultAsync(ct);
+            if (open is null)
+            {
+                return null;
+            }
+
+            var desired = new DeploymentRef(open.DeploymentId, "sha256:" + open.ContentHash);
+            if (activeHash != open.ContentHash || open.Status == DeviceDeploymentStatus.Active || read == MaxReads)
+            {
+                return desired;
+            }
+
+            var marked = await db.DeviceDeployments
+                .Where(d => d.Id == open.Id && d.SupersededAt == null && d.ManifestId == open.ManifestId && d.Status != DeviceDeploymentStatus.Active)
+                .ExecuteUpdateAsync(
+                    u => u.SetProperty(d => d.Status, DeviceDeploymentStatus.Active)
+                        .SetProperty(d => d.StatusAt, now)
+                        .SetProperty(d => d.ActivatedAt, now)
+                        .SetProperty(d => d.ErrorCode, (string?)null)
+                        .SetProperty(d => d.ErrorMessage, (string?)null),
+                    ct);
+            if (marked == 1)
+            {
+                return desired;
+            }
         }
     }
 
@@ -260,7 +318,7 @@ internal static partial class CheckIn
     }
 
     /// <summary>Stored as bare hex (database-schema.md §1); validated before.</summary>
-    private static string? Hex(string? checksum) => checksum?["sha256:".Length..];
+    internal static string? Hex(string? checksum) => checksum?["sha256:".Length..];
 
     /// <summary>Checks the limits (security.md DEV-3) and returns the inventory as stored, or null without one.</summary>
     private static string? Validate(CheckInRequest r, Dictionary<string, string[]> errors)
@@ -446,7 +504,7 @@ internal static partial class CheckIn
     private static partial void LogUnknownValue(ILogger logger, string field, string value);
 
     [GeneratedRegex(@"^sha256:[0-9a-f]{64}\z", RegexOptions.CultureInvariant)]
-    private static partial Regex ChecksumPattern();
+    internal static partial Regex ChecksumPattern();
 }
 
 /// <summary>

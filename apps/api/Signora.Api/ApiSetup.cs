@@ -139,7 +139,8 @@ internal static class ApiSetup
             .MapDeviceAuthEndpoints();
         app.MapDeviceApi()
             .RequireDeviceToken()
-            .MapCheckInEndpoint();
+            .MapCheckInEndpoint()
+            .MapDeviceSyncEndpoints();
         app.MapSpa(hosts);
 
         return app;
