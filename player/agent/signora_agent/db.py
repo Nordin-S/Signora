@@ -38,6 +38,9 @@ MIGRATIONS: Sequence[str] = (
       created_at TEXT NOT NULL
     );
     """,
+    # A cached file that failed re-verification stays in place (the renderer and the boot check
+    # still use it) until a verified download replaces it (sync-protocol.md §13.1).
+    "ALTER TABLE cache_entry ADD COLUMN repair INTEGER NOT NULL DEFAULT 0;",
 )
 
 

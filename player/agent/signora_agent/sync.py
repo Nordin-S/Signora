@@ -229,7 +229,8 @@ class SyncEngine:
         self._changed = asyncio.Event()  # `desired` changed: aborts a running manifest sync
         self._wake = asyncio.Event()  # desired or the config fallback changed
         self._done: str | None = None  # the manifest hash that is cached and handed on
-        self._stale = False  # a cached file was dropped: plan the idle manifest again
+        self._stale = False  # a cached file awaits repair: plan the idle manifest again
+        self._quiet = False  # a cache repair runs: no reports (sync-protocol.md §13.1)
         self._fb_key: str | None = None  # the config fallback being tried, and its backoff
         self._fb_backoff: Backoff | None = None
         self._fb_next = 0.0  # monotonic
@@ -259,23 +260,24 @@ class SyncEngine:
             self._changed.set()
             self._wake.set()
 
-    def invalidate(self) -> None:
-        """A cached file turned out to be bad and was dropped (sync-protocol.md §13). The engine
-        plans the manifest it is idle for once more and downloads what is missing; when that is
-        the manifest on screen it stages and activates nothing, the deployment is unchanged."""
+    def invalidate(self, hex_digest: str) -> None:
+        """A cached file failed re-verification and is flagged for repair (sync-protocol.md
+        §13.1). When the desired manifest names it, the engine plans that manifest once more and
+        downloads what is flagged or missing, although its hash is already active. Nothing is
+        staged, activated or reported (§9: the deployment row stays `active`); the check-in's
+        `sync` block shows `downloading` meanwhile. A file only `previous` names stays flagged
+        until a desired manifest names it."""
+        desired, copy = self._desired, self._manifest_copy
+        if desired is None:
+            return
+        if copy is not None and copy[0] == desired.manifest_hash:
+            try:
+                names = {ref.hex for ref in parse_manifest(copy[1]).assets().values()}
+            except ManifestError:
+                names = set()
+            if hex_digest not in names:
+                return
         self._stale = True
-        desired = self._desired
-        if desired is not None and self._at(desired):
-            self.publish(
-                Report(
-                    "failed",
-                    desired.deployment_id,
-                    desired.manifest_hash,
-                    error_code="checksum_mismatch",
-                    error_message="a cached file failed re-verification",
-                ),
-                urgent=True,
-            )
         self._wake.set()
 
     def check_in_block(self) -> dict[str, Any]:
@@ -284,6 +286,7 @@ class SyncEngine:
     def load(self) -> None:
         """Restores the last persisted report (blocking). A sync that was running when the agent
         stopped is not running now."""
+        self._stale = bool(self._cache.repairs())  # a repair pending at shutdown goes on
         rows = self._db.run("SELECT value FROM kv WHERE key = 'last_sync_report'")
         if not rows:
             return
@@ -356,15 +359,20 @@ class SyncEngine:
     async def _sync_manifest(self, desired: Desired) -> None:
         run = _Run(desired)
         refetch = self._stale and self._at(desired)
-        self._stale = False  # a drop during this run sets it again
-        cached = await self._run_one(run)
+        self._stale = False  # a flag set during this run sets it again
+        before = self.report
+        self._quiet = refetch
+        try:
+            cached = await self._run_one(run)
+        finally:
+            self._quiet = False
         if cached is None or self._desired != desired:  # failed, aborted or changed meanwhile
-            self._stale = self._stale or refetch  # not known to be fetched: look again
+            self._stale = self._stale or refetch  # not known to be repaired: look again
             return
         if refetch:
-            # The missing files are back where the deployment on disk and on screen expects them.
+            # The repaired files are where the deployment on disk and on screen expects them.
             await blocking("sync backoff", self._forget_attempts, desired)
-            self.publish(run.report("active"), urgent=True, persist=True)
+            self.report = before
             return
         try:
             if self._stage is not None:
@@ -648,6 +656,8 @@ class SyncEngine:
         """Makes `report` the latest: sent to the server at most every 10 s, or at once when
         `urgent` (a file finished, or the sync ended); `active` is published the same way."""
         self.report = report
+        if self._quiet:
+            return
         if persist:
             self._seq += 1
             self._to_persist = (self._seq, report)

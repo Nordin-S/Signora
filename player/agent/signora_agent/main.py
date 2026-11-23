@@ -204,7 +204,12 @@ class Agent:
             await check_in.run()
         finally:
             self._link.on_suspect = None
-            for task in (suspect_task, upload_task, sync_task):
+            if suspect_task is not None:
+                suspect_task.cancel()
+                # Its own failure must not mask what check_in.run() raised (NeedsPairing, Revoked).
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await suspect_task
+            for task in (upload_task, sync_task):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

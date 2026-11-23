@@ -311,7 +311,8 @@ CREATE TABLE cache_entry (
   ext          TEXT NOT NULL,
   size_bytes   INTEGER NOT NULL,
   added_at     TEXT NOT NULL,
-  last_used_at TEXT NOT NULL            -- bumped when a manifest using it is activated
+  last_used_at TEXT NOT NULL,           -- bumped when a manifest using it is activated
+  repair       INTEGER NOT NULL DEFAULT 0  -- 1: failed re-verification, a download will replace it (sync-protocol.md §13.1)
 );
 
 CREATE TABLE manifest_attempt (
@@ -425,7 +426,7 @@ mpv accepts any per-file option string in `loadfile` and reports a bad option on
 
 **Item tracking:** the controller keeps `playlist_entry_id → item` from the `loadfile` replies. It handles `start-file`, `file-loaded` and `end-file` (with `reason` and `file_error`) after the command that registered the entry returned. `start-file` emits `play_started` with a new UUIDv7 (the player is pinned to Python 3.13, which has none: `playback.uuid7`) and the `clockSynced` of that moment (the renderer probes `timedatectl` every 60 s; false until the first probe). `end-file` emits `play_ended`: `eof` is `completed`, `error` is `failed`, anything else (`stop`, `quit`, `redirect`) is `interrupted`. `ended_at` is `started_at` plus the monotonic duration, so a clock step cannot make an event end before it starts. An item cut by a switch to a screen, an mpv restart or shutdown is `interrupted`.
 
-**Errors:** `end-file reason=error` → `item_error` + `play_ended failed` (`errorCode` is the same code). `loading failed` is `open_failed`, any other `file_error` `decode_failed`. mpv advances on its own. If `items` consecutive entries fail (the whole list; a file that loads resets the count), the controller loads the fallback image (`loop-file=inf`, fit `contain` on black), sends `status fallback` (with the manifest hash) and starts the playlist again from item 0 every 5 min. Without a cached fallback image the fallback screen is `black.png` and `status` is `fallback` without a manifest hash. A failure on an entry whose checksum loaded fine earlier in this deployment gets `suspect_file`, and the agent re-verifies that checksum (sync-protocol.md §13.1). The renderer sends it again on every pass while the file is bad or missing, and learns nothing when the file is back: the next pass plays it.
+**Errors:** `end-file reason=error` → `item_error` + `play_ended failed` (`errorCode` is the same code). `loading failed` is `open_failed`, any other `file_error` `decode_failed`. mpv advances on its own. If `items` consecutive entries fail (the whole list; a file that loads resets the count), the controller loads the fallback image (`loop-file=inf`, fit `contain` on black), sends `status fallback` (with the manifest hash) and starts the playlist again from item 0 every 5 min. Without a cached fallback image the fallback screen is `black.png` and `status` is `fallback` without a manifest hash. A failure on an entry whose checksum loaded fine earlier in this deployment gets `suspect_file`, and the agent re-verifies that checksum (sync-protocol.md §13.1). The renderer sends it again on every pass while the file is bad or missing, and learns nothing when the file is repaired: the file keeps its path, and the next pass plays it.
 
 **Screens and content:** `show_idle` is sent at every check-in, also while content plays, so it only sets the screen shown when nothing plays. `show_pairing`, `show_pairing_unavailable` and `show_black` mean the device has no content any more (pairing again, wiped): the item on screen is reported `interrupted`, playback stops and the screen shows; the next successful `activate` plays again (until then not even an mpv restart plays `active` from disk).
 
