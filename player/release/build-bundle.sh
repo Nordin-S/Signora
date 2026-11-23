@@ -121,7 +121,7 @@ find "$site" "$root/python" -name __pycache__ -type d -prune -exec rm -rf {} +
 if [ -z "${SIGNORA_BUNDLE_STUB:-}" ]; then
   host_python=$(cd "$player" && uv python find 3.13) || die "no host Python 3.13 (uv python install 3.13)"
   "$host_python" -I -m compileall -q -j 1 --invalidation-mode unchecked-hash -s "$root" \
-    -x 'bad_coding|badsyntax|site-packages' "$pylib/.." >/dev/null ||
+    -x 'bad_coding|badsyntax|site-packages' "$(dirname "$pylib")" >/dev/null ||
     die "compiling the standard library failed"
   "$host_python" -I -m compileall -q -j 1 --invalidation-mode unchecked-hash -s "$root" \
     "$site" >/dev/null || die "compiling the dependencies failed"
