@@ -718,7 +718,7 @@ class StubTokens:
 @pytest.fixture
 def engine_rig(rig: Any, server: Any, clock: Any) -> Callable[..., Any]:
     @asynccontextmanager
-    async def start() -> AsyncIterator[tuple[Rig, SyncEngine]]:
+    async def start(resume: Any = None) -> AsyncIterator[tuple[Rig, SyncEngine]]:
         async with rig() as r:
             api = DeviceApi(
                 "https://device.example.com",
@@ -738,6 +738,7 @@ def engine_rig(rig: Any, server: Any, clock: Any) -> Callable[..., Any]:
                 media,
                 stage=r.activator.stage,
                 on_cached=r.activator.activate,
+                resume=resume,
                 active_hash=lambda: (
                     deployments.active.manifest_hash if deployments.active else None
                 ),
@@ -1075,6 +1076,95 @@ async def test_a_boot_deployment_nobody_can_play_leaves_idle(rig: Any) -> None:
         assert [f[1] for f in failed] == [a.manifest_hash]
         assert r.links() == (None, None) and d.reported() == (None, None)
         await eventually(lambda: any(isinstance(m, ShowBlack) for m in r.renderer.received))
+
+
+async def test_a_boot_renderer_that_is_not_ready_is_asked_again(rig: Any) -> None:
+    """`timeout` and `mpv_unavailable` say nothing about the deployment: the links stay."""
+    async with rig() as r:
+        a, b = r.build(1), r.build(2)
+        await r.deploy(a)
+        await r.deploy(b)
+        d = fresh(r)
+        r.activator._deployments = d
+        answers = iter(["mpv_unavailable", "silent", "activated"])
+
+        def answer(manifest_hash: str) -> None:
+            kind = next(answers)
+            if kind == "mpv_unavailable":
+                r.renderer.send(ActivationFailed(manifest_hash=manifest_hash, reason=kind))
+            elif kind == "activated":
+                r.renderer.send(Activated(manifest_hash=manifest_hash))
+
+        r.renderer._answer = answer  # type: ignore[method-assign]
+        before = len(r.timer.waits)  # the deploys above waited too
+        task = asyncio.create_task(r.activator.resume())
+        await eventually(lambda: len(r.timer.waits) == before + 2)  # the 2nd ask: no answer
+        r.timer.fire.set()
+        assert await task == []
+        assert len(r.timer.waits) == before + 3
+        assert r.links() == (b.manifest_hash, a.manifest_hash)
+        active = d.reported()[0]
+        assert active is not None and active.manifest_hash == b.manifest_hash
+
+
+async def test_a_slow_boot_resume_does_not_hold_back_downloads(
+    engine_rig: Any, server: Any
+) -> None:
+    """A new deployment downloads while the renderer has not confirmed the old one yet; only
+    staging and activation wait for the resume (one activation at a time)."""
+    gate = asyncio.Event()
+
+    async def resume() -> list[tuple[str, str, str]]:
+        await gate.wait()
+        return []
+
+    async with engine_rig(resume) as (r, engine):
+        desired = publish(server, 1)
+        engine.request(desired, None)
+        digests = list(server.storage.objects)
+        cached = r.data_dir / "cache" / "sha256"
+        await eventually(lambda: all(any(cached.glob(f"{d}.*")) for d in digests))
+        assert "staged" not in [report["state"] for report in server.sync_reports()]
+        gate.set()
+        await eventually(
+            lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "active"
+        )
+
+
+async def test_a_boot_resume_that_raises_is_logged_and_the_engine_goes_on(
+    engine_rig: Any, server: Any, caplog: Any
+) -> None:
+    async def resume() -> list[tuple[str, str, str]]:
+        raise RuntimeError("boom")
+
+    async with engine_rig(resume) as (_r, engine):
+        engine.request(publish(server, 1), None)
+        await eventually(
+            lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "active"
+        )
+    assert "the boot resume hit an unexpected error" in caplog.text
+
+
+async def test_a_boot_failure_of_a_manifest_nobody_wants_is_not_reported(
+    engine_rig: Any, server: Any
+) -> None:
+    """Desired moved on before the resume failed: backoff is kept, but no `failed` report about
+    the old manifest stays in every check-in."""
+    gate = asyncio.Event()
+    old = "sha256:" + "cd" * 32
+
+    async def resume() -> list[tuple[str, str, str]]:
+        await gate.wait()
+        return [(str(uuid4()), old, "file_missing")]
+
+    async with engine_rig(resume) as (_r, engine):
+        desired = publish(server, 1)
+        engine.request(desired, None)
+        gate.set()
+        await eventually(
+            lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "active"
+        )
+        assert all(report["manifestHash"] != old for report in server.sync_reports())
 
 
 async def test_the_engine_reports_and_backs_off_a_boot_deployment_that_failed(

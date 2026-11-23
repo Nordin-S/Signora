@@ -224,6 +224,7 @@ class SyncEngine:
         self._allow_http = allow_http
         self._stage, self._on_cached, self._active_hash = stage, on_cached, active_hash
         self._resume = resume
+        self._resumed: asyncio.Task[None] | None = None
         self._desired: Desired | None = None
         self._fallback: FallbackRef | None = None
         self._changed = asyncio.Event()  # `desired` changed: aborts a running manifest sync
@@ -302,13 +303,10 @@ class SyncEngine:
     async def run(self) -> None:
         reporter = asyncio.create_task(self._reporter())
         persister = asyncio.create_task(self._persister())
+        # The boot resume runs beside the loop: a renderer that is slow to answer delays staging
+        # and activation (which wait for it), never the downloads of a new deployment.
+        self._resumed = asyncio.create_task(self._resume_boot())
         try:
-            if self._resume is not None:
-                for deployment_id, checksum, reason in await self._resume():
-                    await self._failed(
-                        _Run(Desired(deployment_id, checksum)),
-                        SyncFailure("activation_failed", reason),
-                    )
             while True:
                 try:
                     await self._step()
@@ -320,9 +318,36 @@ class SyncEngine:
         finally:
             reporter.cancel()
             persister.cancel()
-            await asyncio.gather(reporter, persister, return_exceptions=True)
+            self._resumed.cancel()
+            await asyncio.gather(reporter, persister, self._resumed, return_exceptions=True)
             if self._to_persist:  # flushed before the caller closes the database
                 await blocking("sync state", self._persist, *self._to_persist)
+
+    async def _resume_boot(self) -> None:
+        """Confirms the deployment on disk with the renderer (sync-protocol.md §8.2) and reports
+        and backs off each one that failed. A failure is published only while it concerns the
+        desired manifest (or none is known yet): a report about a manifest the server no longer
+        wants would stay in every check-in. An error is logged; it never stops the engine."""
+        if self._resume is None:
+            return
+        try:
+            for deployment_id, checksum, reason in await self._resume():
+                desired = self._desired
+                run = _Run(Desired(deployment_id, checksum))
+                failure = SyncFailure("activation_failed", reason)
+                if desired is None or desired.manifest_hash == checksum:
+                    await self._failed(run, failure)
+                else:
+                    log.warning("boot deployment %s… failed: %s", checksum[7:19], failure)
+                    await blocking(
+                        "sync backoff", self._record_failure, run.desired, failure.code, reason
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("the boot resume hit an unexpected error")
+        finally:
+            self._wake.set()  # `active` may have changed: look at `desired` again
 
     async def _step(self) -> None:
         # Cleared before the target is read, with no await between: a change after this point is
@@ -375,6 +400,10 @@ class SyncEngine:
             self.report = before
             return
         try:
+            if self._resumed is not None and not self._resumed.done():
+                await asyncio.shield(self._resumed)  # one activation at a time (§8.2)
+                if self._desired != desired:
+                    return
             if self._stage is not None:
                 await self._stage(cached)
             if self._desired != desired:  # superseded while staging: sync the newer one

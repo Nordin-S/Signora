@@ -41,6 +41,9 @@ log = logging.getLogger(__name__)
 BASE_WAIT = 60.0  # seconds, plus the longest item of the outgoing manifest ...
 MAX_ITEM_WAIT = 3600.0  # ... up to this much of it
 MAX_REASON = 200
+# Boot resume: answers about the renderer, not the deployment, are asked again after a pause.
+TRANSIENT = frozenset({"timeout", "mpv_unavailable"})
+RETRY_PAUSE = 5.0  # seconds
 
 
 class Activator:
@@ -172,7 +175,8 @@ class Activator:
     async def resume(self) -> list[tuple[str, str, str]]:
         """Boot: the renderer is asked to play `active` and must confirm it, like any activation
         (nothing is reported as active before). A deployment it cannot play falls back to
-        `previous`, or to nothing. Returns the deployments that failed, with their reasons, for
+        `previous`, or to nothing; a renderer that is not ready (no answer, mpv restarting) is
+        asked again and the links stay. Returns the deployments that failed, with their reasons, for
         the engine to report and back off."""
         deployments = self._deployments
         failed: list[tuple[str, str, str]] = []
@@ -183,6 +187,12 @@ class Activator:
             if reason is None:
                 deployments.confirmed = True
                 return failed
+            if reason in TRANSIENT:
+                # The renderer is not ready, which says nothing about the deployment: it plays
+                # `active` by itself once it is, so the links stay and it is asked again.
+                log.info("the renderer is not ready (%s); asking again", reason)
+                await self._clock.sleep(RETRY_PAUSE)
+                continue
             failed.append((active.deployment_id, active.manifest_hash, reason))
             try:
                 await self._shielded("activation", deployments.fall_back)

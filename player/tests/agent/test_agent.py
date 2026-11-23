@@ -60,11 +60,13 @@ class RecordingLink(RendererLink):
 
 
 class ConfirmingLink(RecordingLink):
-    """A connected renderer that confirms every `activate` at once, and records the hashes."""
+    """A connected renderer that confirms every `activate` (once `hold` is set, if given), and
+    records the hashes."""
 
-    def __init__(self) -> None:
+    def __init__(self, hold: asyncio.Event | None = None) -> None:
         super().__init__()
         self.activations: list[str] = []
+        self._hold = hold
 
     @property
     def connected(self) -> bool:
@@ -73,7 +75,15 @@ class ConfirmingLink(RecordingLink):
     def activate_and_wait(self, manifest_hash: str) -> asyncio.Future[Activated | ActivationFailed]:
         self.activations.append(manifest_hash)
         answer = super().activate_and_wait(manifest_hash)
-        answer.set_result(Activated(manifest_hash=manifest_hash))
+        hold = self._hold
+
+        async def confirm() -> None:
+            if hold is not None:
+                await hold.wait()
+            if not answer.done():
+                answer.set_result(Activated(manifest_hash=manifest_hash))
+
+        self._confirming = asyncio.ensure_future(confirm())
         return answer
 
 
@@ -707,11 +717,14 @@ async def test_a_restart_reports_active_once_the_renderer_confirms_it(
         await paired(h, eventually)
         await eventually(lambda: (h.check_ins()[-1]["active"] or {}).get("manifestHash") == wanted)
     server.requests.clear()
-    link = ConfirmingLink()
+    hold = asyncio.Event()
+    link = ConfirmingLink(hold)
     async with harness(link) as h:
-        await eventually(lambda: h.check_ins())
+        await eventually(lambda: len(h.check_ins()) >= 2 and link.activations)
+        assert set(link.activations) == {wanted}  # asked again while unanswered
+        assert all(check_in["active"] is None for check_in in h.check_ins())  # not confirmed
+        hold.set()
         await eventually(lambda: (h.check_ins()[-1]["active"] or {}).get("manifestHash") == wanted)
-        assert link.activations[0] == wanted  # asked before it was reported
 
 
 async def test_check_ins_go_on_while_a_download_is_stuck(
