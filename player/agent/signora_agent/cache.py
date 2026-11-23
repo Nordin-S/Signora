@@ -107,9 +107,9 @@ class Cache:
         return free - int(total * FREE_RESERVE)
 
     def reconcile(self) -> None:
-        """Startup (player-spec.md §6.4): drop rows without a (right-sized) file, delete files
-        without rows, delete `tmp/` parts older than 7 days and anything in `tmp/` that is not a
-        part."""
+        """Startup (player-spec.md §6.4): drop rows without a (right-sized) file, index files
+        named `<hex>.<ext>` that have no row, delete other files, delete `tmp/` parts older than
+        7 days and anything in `tmp/` that is not a part."""
         self.ensure_dirs()
         rows = self._db.run("SELECT checksum, ext, size_bytes FROM cache_entry")
         indexed = set()
@@ -125,9 +125,21 @@ class Cache:
                 log.warning("cache entry %s… has no usable file; dropping it", str(checksum)[:12])
                 self._db.run("DELETE FROM cache_entry WHERE checksum = ?", (checksum,))
                 path.unlink(missing_ok=True)
+        now_text = self._clock.now().isoformat()
         for path in self.media_dir.iterdir():
-            if path.name not in indexed or not _MEDIA_FILE.match(path.name):
-                log.warning("deleting unindexed cache file %s", path.name[:80])
+            if path.name in indexed:
+                continue
+            if _MEDIA_FILE.match(path.name) and path.is_file() and not path.is_symlink():
+                # Renamed into place only after verification, so a lost index (or a power cut
+                # between rename and insert) never costs the file: index it again.
+                hex_digest, ext = path.name.split(".")
+                self._db.run(
+                    "INSERT OR REPLACE INTO cache_entry"
+                    " (checksum, ext, size_bytes, added_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
+                    (hex_digest, ext, path.stat().st_size, now_text, now_text),
+                )
+            else:
+                log.warning("deleting cache file with an unexpected name %s", path.name[:80])
                 _remove(path)
         now = time.time()
         for path in self.tmp_dir.iterdir():

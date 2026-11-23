@@ -111,7 +111,7 @@ class CheckIn:
             if error.status != 401:
                 raise
             log.info("access token refused (%s); requesting a new one", error.code)
-            self._tokens.invalidate()
+            self._tokens.invalidate(token)
             token = await self._tokens.get()
             payload["deviceTime"] = _utc(self._clock.now())
             reply = await self._api.post(CHECK_IN, payload, token=token)

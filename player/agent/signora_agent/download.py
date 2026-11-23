@@ -16,7 +16,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import urlsplit
 
 import httpx
@@ -140,6 +140,7 @@ class UrlPool:
         return None
 
     async def _fetch(self, ref: AssetRef) -> None:
+        self._urls.pop(ref.hex, None)  # a refresh that omits it must not fall back to this one
         batch = [ref]
         for other in self._queue():
             if len(batch) >= BATCH_SIZE:
@@ -226,7 +227,7 @@ class Downloader:
     async def _attempt(self, ref: AssetRef, progress: Callable[[int], None]) -> None:
         url = await self._urls.url_for(ref)
         part = self._cache.part(ref)
-        have, digest = await blocking("hash part", _rehash, part, ref.size_bytes)
+        have, digest = await _rehash(part, ref.size_bytes)
         progress(have)
         if have < ref.size_bytes:
             headers = {"Range": f"bytes={have}-"} if have else {}
@@ -288,22 +289,39 @@ class Downloader:
         self._cache.add(ref)
 
 
-def _rehash(part: Path, size: int) -> tuple[int, Digest]:
-    """The length and running hash of an existing part. A part longer than the file is not ours:
-    it is deleted."""
-    digest = hashlib.sha256()
+# One read per `blocking` call: no single call grows with the file, so the watchdog (120 s) never
+# sees a multi-gigabyte re-hash as a wedge.
+HASH_CHUNK = 4 << 20
+
+
+def _open_part(part: Path, size: int) -> BinaryIO | None:
+    """The part for reading, or None when there is none. A part longer than the file is not
+    ours: it is deleted."""
     try:
         fd = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except FileNotFoundError:
+        return None
+    file = os.fdopen(fd, "rb")
+    if os.fstat(fd).st_size > size:
+        file.close()
+        part.unlink(missing_ok=True)
+        return None
+    return file
+
+
+async def _rehash(part: Path, size: int) -> tuple[int, Digest]:
+    """The length and running hash of an existing part."""
+    digest = hashlib.sha256()
+    file = await blocking("open part", _open_part, part, size)
+    if file is None:
         return 0, digest
-    with os.fdopen(fd, "rb") as file:
-        if os.fstat(fd).st_size > size:
-            part.unlink(missing_ok=True)
-            return 0, digest
-        total = 0
-        while chunk := file.read(1 << 20):
+    total = 0
+    try:
+        while chunk := await blocking("hash part", file.read, HASH_CHUNK):
             digest.update(chunk)
             total += len(chunk)
+    finally:
+        file.close()
     return total, digest
 
 

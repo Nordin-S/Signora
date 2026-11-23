@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
@@ -39,7 +40,7 @@ from signora_agent.cache import Cache
 from signora_agent.db import Database
 from signora_agent.download import Downloader, DownloadFailed, UrlPool
 from signora_agent.pairing import NeedsPairing, Revoked, Tokens
-from signora_agent.timing import Clock
+from signora_agent.timing import Backoff, Clock
 from signora_agent.watchdog import blocking
 from signora_common.manifest import (
     AssetRef,
@@ -60,6 +61,7 @@ FAILURE_BACKOFF = (60.0, 300.0, 900.0, 3600.0)
 STORAGE_RETRY = 900.0  # insufficient_storage: space may free up
 MAX_BACKOFF_SECONDS = 3600.0  # a wall clock stepped backwards must not park a manifest for long
 UNEXPECTED_ERROR_PAUSE = 60.0
+FALLBACK_BACKOFF = (60.0, 3600.0)  # the config fallback's own retries (best effort)
 
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 _CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -113,15 +115,14 @@ def parse_fallback(value: object) -> FallbackRef | None:
 class CachedManifest:
     """Manifest M, fully cached and verified: every file in `assets` is in `cache/sha256/` with
     the right size and hash (`Cache.path(ref)`). `raw` is the exact bytes that hash to
-    `manifest_hash`, for `deployments/<hex>/manifest.json`. `fallback` is the config fallback that
-    was synced with it, if it is not part of the manifest."""
+    `manifest_hash`, for `deployments/<hex>/manifest.json`. The manifest's own `fallback` is one of
+    `assets`; `config.fallback` is not part of it (it is synced on its own, best effort)."""
 
     deployment_id: str
     manifest_hash: str
     raw: bytes
     manifest: Manifest
     assets: dict[str, AssetRef]
-    fallback: AssetRef | None
 
 
 OnCached = Callable[[CachedManifest], Awaitable[None]]
@@ -176,8 +177,8 @@ class SyncFailure(Exception):
 class _Run:
     """The scratch of one sync run."""
 
-    def __init__(self, desired: Desired, fallback: FallbackRef | None) -> None:
-        self.desired, self.fallback = desired, fallback
+    def __init__(self, desired: Desired) -> None:
+        self.desired = desired
         self.queue: deque[AssetRef] = deque()
         self.received: dict[str, int] = {}  # bytes on disk per file in flight or done
         self.bytes_total = self.files_total = self.files_done = 0
@@ -214,24 +215,37 @@ class SyncEngine:
         self._on_cached, self._active_hash = on_cached, active_hash
         self._desired: Desired | None = None
         self._fallback: FallbackRef | None = None
-        self._changed = asyncio.Event()
-        self._done: tuple[str, str | None] | None = None  # (manifest hash, fallback) cached
+        self._changed = asyncio.Event()  # `desired` changed: aborts a running manifest sync
+        self._wake = asyncio.Event()  # desired or the config fallback changed
+        self._done: str | None = None  # the manifest hash that is cached and handed on
+        self._fb_key: str | None = None  # the config fallback being tried, and its backoff
+        self._fb_backoff: Backoff | None = None
+        self._fb_next = 0.0  # monotonic
         self._manifest_copy: tuple[str, bytes] | None = None  # for If-None-Match
         self.report = Report("idle")  # what the check-in repeats
         self._dirty = asyncio.Event()  # a report is waiting to be sent
         self._urgent = asyncio.Event()  # ... and must not wait for the interval
         self._sent_at: float | None = None
+        self._seq = self._persisted = 0  # report persistence: only the newest write counts
+        self._to_persist: tuple[int, Report] | None = None
+        self._persist_event = asyncio.Event()
+        self._persist_lock = threading.Lock()
 
     # The check-in side
 
     def request(self, desired: Desired | None, fallback: FallbackRef | None) -> None:
         """What the server wants now. Wakes the engine only when that differs from before, so a
-        check-in every 30 s does not abort a running sync."""
-        if (desired, fallback) != (self._desired, self._fallback):
-            self._desired, self._fallback = desired, fallback
+        check-in every 30 s does not abort a running sync. A changed `desired` aborts a running
+        manifest sync; a changed `config.fallback` never does (it is best effort)."""
+        if fallback != self._fallback:
+            self._fallback = fallback
+            self._wake.set()
+        if desired != self._desired:
+            self._desired = desired
             if self.report.manifest_hash != (desired.manifest_hash if desired else None):
                 self.report = Report("idle")  # nothing to repeat about a manifest nobody wants
             self._changed.set()
+            self._wake.set()
 
     def check_in_block(self) -> dict[str, Any]:
         return self.report.check_in_block()
@@ -253,6 +267,7 @@ class SyncEngine:
 
     async def run(self) -> None:
         reporter = asyncio.create_task(self._reporter())
+        persister = asyncio.create_task(self._persister())
         try:
             while True:
                 try:
@@ -264,44 +279,97 @@ class SyncEngine:
                     await self._clock.sleep(UNEXPECTED_ERROR_PAUSE)
         finally:
             reporter.cancel()
-            await asyncio.gather(reporter, return_exceptions=True)
+            persister.cancel()
+            await asyncio.gather(reporter, persister, return_exceptions=True)
+            if self._to_persist:  # flushed before the caller closes the database
+                await blocking("sync state", self._persist, *self._to_persist)
 
     async def _step(self) -> None:
         # Cleared before the target is read, with no await between: a change after this point is
         # seen by the next wait.
         self._changed.clear()
+        self._wake.clear()
         desired, fallback = self._desired, self._fallback
-        if desired is None or self._idle_for(desired, fallback):
-            await self._changed.wait()
-            return
-        delay = await blocking("sync backoff", self._backoff_remaining, desired)
-        if delay > 0:
-            await self._race(self._clock.sleep(delay), self._changed)
-            return
-        run = _Run(desired, fallback)
-        cached = await self._run_one(run)
-        stale = (self._desired, self._fallback) != (desired, fallback)  # changed meanwhile
-        if cached is not None and self._on_cached is not None and not stale:
-            # Not abortable: activation is not undone by a newer `desired` mid-way (§5).
-            await self._on_cached(cached)
+        # A different desired hash starts from a clean slate, run or not (§5).
+        await blocking("sync backoff", self._forget_other_manifests, desired)
+        waits: list[float] = []
+        if desired is not None and not self._idle_for(desired):
+            delay = await blocking("sync backoff", self._backoff_remaining, desired)
+            if delay <= 0:
+                await self._sync_manifest(desired)
+                return
+            waits.append(delay)
+        if fallback is not None:
+            wait = await self._fallback_step(fallback)
+            if wait == 0:
+                return  # a change interrupted it, or it just arrived: look again
+            if wait is not None:
+                waits.append(wait)
+        if waits:
+            await self._race(self._clock.sleep(min(waits)), self._wake)
+        else:
+            await self._wake.wait()
 
-    def _idle_for(self, desired: Desired, fallback: FallbackRef | None) -> bool:
-        if desired.manifest_hash == self._active_hash():
-            return True
-        return self._done == (desired.manifest_hash, fallback.checksum if fallback else None)
+    def _idle_for(self, desired: Desired) -> bool:
+        return desired.manifest_hash in (self._active_hash(), self._done)
+
+    async def _sync_manifest(self, desired: Desired) -> None:
+        cached = await self._run_one(_Run(desired))
+        if cached is None or self._desired != desired:  # failed, aborted or changed meanwhile
+            return
+        if self._on_cached is not None:
+            # Not abortable: activation is not undone by a newer `desired` mid-way (§5).
+            try:
+                await self._on_cached(cached)
+            except BaseException:
+                self._done = None  # not handed on: the next step tries again
+                raise
+        self._done = desired.manifest_hash
+
+    async def _fallback_step(self, fallback: FallbackRef) -> float | None:
+        """`config.fallback` (sync-protocol.md §4): fetched when nothing else is to do, with its
+        own backoff, and never reported as a sync failure. Returns None when it is cached, the
+        seconds until its next try when it failed, 0 when it was interrupted or just fetched."""
+        if fallback.checksum != self._fb_key:
+            self._fb_key, self._fb_next = fallback.checksum, 0.0
+            self._fb_backoff = Backoff(self._clock, *FALLBACK_BACKOFF)
+        known = await blocking("plan", self._cache.known, fallback.checksum, fallback.mime_type)
+        if known:
+            return None
+        remaining = self._fb_next - self._clock.monotonic()
+        if remaining > 0:
+            return remaining
+        outcome = await self._abortable(self._fetch_fallback(fallback), self._wake)
+        if outcome is True:
+            return 0.0
+        if outcome is False:
+            assert self._fb_backoff is not None
+            delay = self._fb_backoff.next()
+            self._fb_next = self._clock.monotonic() + delay
+            return delay
+        return 0.0  # interrupted
+
+    async def _fetch_fallback(self, fallback: FallbackRef) -> bool:
+        """True when the file is cached now. Every failure is logged and False."""
+        urls = UrlPool(self._authed_post, self._clock, list, allow_http=self._allow_http)
+        try:
+            sizeless = AssetRef(
+                checksum=fallback.checksum, mime_type=fallback.mime_type, size_bytes=1
+            )
+            ref = sizeless.model_copy(update={"size_bytes": await urls.size_of(sizeless)})
+            if ref.size_bytes > await blocking("space", self._cache.free_for_download):
+                log.warning("not enough space for the fallback image")
+                return False
+            await Downloader(self._cache, urls, self._media, self._clock).fetch(
+                ref, lambda _received: None
+            )
+        except (DownloadFailed, ApiError, Unreachable, Revoked, NeedsPairing, OSError) as error:
+            log.warning("could not fetch the fallback image: %s", type(error).__name__)
+            return False
+        return True
 
     async def _run_one(self, run: _Run) -> CachedManifest | None:
-        task = asyncio.create_task(self._sync(run))
-        waiter = asyncio.create_task(self._changed.wait())
-        try:
-            await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            waiter.cancel()
-            if not task.done():
-                task.cancel()
-            # An abort: verified files stay, `.part` files stay for the next run.
-            results = await asyncio.gather(task, return_exceptions=True)
-        result = results[0]
+        result = await self._abortable(self._sync(run), self._changed)
         if isinstance(result, asyncio.CancelledError):
             log.info("sync of %s… aborted: desired changed", run.desired.manifest_hash[7:19])
             self.publish(Report("idle"))
@@ -312,6 +380,21 @@ class SyncEngine:
         if isinstance(result, BaseException):
             raise result
         return result
+
+    @staticmethod
+    async def _abortable(work: Awaitable[Any], event: asyncio.Event) -> Any:
+        """The result (or exception, or CancelledError when aborted) of `work`, cancelled as
+        soon as `event` is set. Verified files and `.part` files stay."""
+        task = asyncio.ensure_future(work)
+        waiter = asyncio.create_task(event.wait())
+        try:
+            await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiter.cancel()
+            if not task.done():
+                task.cancel()
+            results = await asyncio.gather(task, return_exceptions=True)
+        return results[0]
 
     async def _failed(self, run: _Run, failure: SyncFailure) -> None:
         log.warning("sync of %s… failed: %s", run.desired.manifest_hash[7:19], failure)
@@ -335,7 +418,6 @@ class SyncEngine:
     async def _sync(self, run: _Run) -> CachedManifest:
         """Fetch → plan → download, to a fully cached manifest or a SyncFailure."""
         desired = run.desired
-        await blocking("sync backoff", self._forget_other_manifests, desired)
         try:
             raw = await self._fetch_manifest(desired)
             try:
@@ -347,10 +429,8 @@ class SyncEngine:
             urls = UrlPool(
                 self._authed_post, self._clock, lambda: list(run.queue), allow_http=self._allow_http
             )
-            assets = manifest.assets()
-            fallback = await self._plan_fallback(run, assets, urls)
-            files = [*assets.values(), *([fallback] if fallback else [])]
-            missing = await blocking("plan", self._missing, files)
+            assets = manifest.assets()  # items and the manifest's own fallback
+            missing = await blocking("plan", self._missing, list(assets.values()))
             missing.sort(key=lambda ref: ref.size_bytes)  # small first: activate sooner
             needed = sum(ref.size_bytes for ref in missing)
             available = await blocking("space", self._cache.free_for_download) if missing else 0
@@ -371,10 +451,7 @@ class SyncEngine:
         except (Revoked, NeedsPairing):
             # The check-in loop finds out for itself; the sync just waits its backoff.
             raise SyncFailure("unauthorized", "no access token", reportable=False) from None
-        cached = CachedManifest(
-            desired.deployment_id, desired.manifest_hash, raw, manifest, assets, fallback
-        )
-        self._done = (desired.manifest_hash, run.fallback.checksum if run.fallback else None)
+        cached = CachedManifest(desired.deployment_id, desired.manifest_hash, raw, manifest, assets)
         await blocking("sync backoff", self._forget_attempts, desired)
         self.publish(run.report("staged"), urgent=True, persist=True)
         return cached
@@ -431,21 +508,6 @@ class SyncEngine:
 
     # Planning
 
-    async def _plan_fallback(
-        self, run: _Run, assets: dict[str, AssetRef], urls: UrlPool
-    ) -> AssetRef | None:
-        """`config.fallback` as a file to sync, when the manifest does not carry it. A cached one
-        is known by its index; otherwise the server tells the size with the first URL."""
-        fallback = run.fallback
-        if fallback is None or hex_of(fallback.checksum) in assets:
-            return None
-        known = await blocking("plan", self._cache.known, fallback.checksum, fallback.mime_type)
-        if known:
-            return known
-        sizeless = AssetRef(checksum=fallback.checksum, mime_type=fallback.mime_type, size_bytes=1)
-        size = await urls.size_of(sizeless)
-        return AssetRef(checksum=fallback.checksum, mime_type=fallback.mime_type, size_bytes=size)
-
     def _missing(self, files: list[AssetRef]) -> list[AssetRef]:
         return [ref for ref in files if not self._cache.has(ref)]
 
@@ -487,10 +549,11 @@ class SyncEngine:
         )
         return delay
 
-    def _forget_other_manifests(self, desired: Desired) -> None:
+    def _forget_other_manifests(self, desired: Desired | None) -> None:
         """A different desired hash starts from a clean slate (§5)."""
         self._db.run(
-            "DELETE FROM manifest_attempt WHERE manifest_hash != ?", (desired.manifest_hash,)
+            "DELETE FROM manifest_attempt WHERE manifest_hash != ?",
+            (desired.manifest_hash if desired else "",),
         )
 
     def _forget_attempts(self, desired: Desired) -> None:
@@ -508,7 +571,7 @@ class SyncEngine:
         except ApiError as error:
             if error.status != 401:
                 raise
-        self._tokens.invalidate()
+        self._tokens.invalidate(token)
         return await call(await self._tokens.get())
 
     async def _authed_post(self, path: str, body: dict[str, Any]) -> Reply:
@@ -521,23 +584,39 @@ class SyncEngine:
         `urgent` (a file finished, or the sync ended). #120 publishes `active` the same way."""
         self.report = report
         if persist:
-            asyncio.get_running_loop().run_in_executor(None, self._persist, report)
+            self._seq += 1
+            self._to_persist = (self._seq, report)
+            self._persist_event.set()
         self._dirty.set()
         if urgent:
             self._urgent.set()
 
-    def _persist(self, report: Report) -> None:
-        try:
-            self._db.run(
-                "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)",
-                (
-                    "last_sync_report",
-                    json.dumps(asdict(report), separators=(",", ":")),
-                    self._clock.now().isoformat(),
-                ),
-            )
-        except Exception as error:  # a closed database at shutdown, say
-            log.warning("could not persist the sync report: %s", type(error).__name__)
+    def _persist(self, seq: int, report: Report) -> None:
+        with self._persist_lock:  # writes of one report at a time, and never an older one last
+            if seq <= self._persisted:
+                return
+            try:
+                self._db.run(
+                    "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)",
+                    (
+                        "last_sync_report",
+                        json.dumps(asdict(report), separators=(",", ":")),
+                        self._clock.now().isoformat(),
+                    ),
+                )
+                self._persisted = seq
+            except Exception as error:  # a closed database at shutdown, say
+                log.warning("could not persist the sync report: %s", type(error).__name__)
+
+    async def _persister(self) -> None:
+        while True:
+            await self._persist_event.wait()
+            self._persist_event.clear()
+            pending = self._to_persist
+            if pending:
+                await blocking("sync state", self._persist, *pending)
+                if self._to_persist is pending:
+                    self._to_persist = None
 
     async def _reporter(self) -> None:
         while True:

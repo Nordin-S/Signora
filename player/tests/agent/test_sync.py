@@ -49,7 +49,7 @@ class StubTokens:
             raise self.fail
         return f"token{self.invalidated}"
 
-    def invalidate(self) -> None:
+    def invalidate(self, refused: str | None = None) -> None:
         self.invalidated += 1
 
 
@@ -877,34 +877,149 @@ async def test_the_last_report_survives_a_restart(world: Any, eventually: Any) -
         assert w.engine.check_in_block()["state"] == "failed"
 
 
-# The fallback from `config` (sync-protocol.md §4)
+# The fallback (sync-protocol.md §4)
 
 
-async def test_the_config_fallback_is_synced_with_a_manifest_that_lacks_it(
+async def test_the_manifests_own_fallback_gates_the_manifest_like_an_item(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        desired = w.publish([content(1, 100)], fallback=content(7, 900))
+        fallback_digest = next(d for d, c in w.storage.objects.items() if len(c) == 900)
+        w.storage.statuses[fallback_digest] = [500] * 40
+        w.engine.request(desired, None)
+        await eventually(lambda: w.attempts())
+        assert not w.cached
+        assert w.reports()[-1]["errorCode"] == "download_failed"
+
+
+async def test_the_config_fallback_is_fetched_when_idle_also_without_a_deployment(
     world: Any, eventually: Any
 ) -> None:
     async with world() as w:
         fallback = content(7, 900)
         digest = w.digest(fallback)
-        desired = w.publish([content(1, 100)])
-        w.engine.request(desired, FallbackRef(f"sha256:{digest}", "image/jpeg"))
-        result = await staged(w, eventually)
-        assert result.fallback is not None and result.fallback.size_bytes == 900
-        assert w.cache.path(result.fallback).read_bytes() == fallback
-        assert w.reports()[-1]["filesTotal"] == 2
+        w.engine.request(None, FallbackRef(f"sha256:{digest}", "image/jpeg"))
+        await eventually(lambda: (w.cache.media_dir / f"{digest}.jpg").exists())
+        assert (w.cache.media_dir / f"{digest}.jpg").read_bytes() == fallback
+        assert w.reports() == [] and not w.cached  # no sync, nothing reported
 
 
-async def test_a_fallback_the_server_does_not_allow_fails_the_sync(
+async def test_the_config_fallback_never_gates_aborts_or_resyncs_a_manifest(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        big = content(2, 90_000)
+        big_digest = w.digest(big)
+        w.storage.gates[big_digest] = asyncio.Event()
+        desired = w.publish([big])
+        w.engine.request(desired, None)
+        await eventually(lambda: big_digest in {d for d, _ in w.storage.requests})
+        # A fallback that can never be fetched, arriving mid-sync: the sync is not aborted.
+        w.engine.request(desired, FallbackRef("sha256:" + "5" * 64, "image/jpeg"))
+        await asyncio.sleep(0.05)
+        assert not w.cached and w.storage.requests.count((big_digest, None)) == 1
+        w.storage.gates[big_digest].set()
+        await staged(w, eventually)
+        # And a change to it alone does not start the manifest again.
+        before = len(w.server.requests)
+        w.engine.request(desired, FallbackRef("sha256:" + "6" * 64, "image/jpeg"))
+        await asyncio.sleep(0.05)
+        assert not [s for s in w.server.requests[before:] if "/deployments/" in s.path]
+        assert len(w.cached) == 1
+
+
+async def test_a_failing_config_fallback_is_retried_with_backoff_and_never_reported(
     world: Any, eventually: Any
 ) -> None:
     async with world() as w:
         digest = w.digest(content(7, 900))
         w.server.denied.add(f"sha256:{digest}")
-        w.engine.request(
-            w.publish([content(1, 100)]), FallbackRef(f"sha256:{digest}", "image/jpeg")
+        w.engine.request(None, FallbackRef(f"sha256:{digest}", "image/jpeg"))
+        await eventually(lambda: len(w.server.url_batches) >= 3)
+        waits = [x for x in w.clock.sleeps if x >= 25]
+        assert waits and waits[0] >= 30  # 60 s base, full jitter
+        assert w.reports() == [] and w.attempts() == []
+        assert w.engine.check_in_block()["state"] == "idle"
+        # Allowed after all: the next retry succeeds.
+        w.server.denied.clear()
+        await eventually(lambda: (w.cache.media_dir / f"{digest}.jpg").exists())
+
+
+async def test_a_cached_config_fallback_is_not_fetched_again(world: Any, eventually: Any) -> None:
+    async with world() as w:
+        digest = w.digest(content(7, 900))
+        ref = FallbackRef(f"sha256:{digest}", "image/jpeg")
+        w.engine.request(None, ref)
+        await eventually(lambda: (w.cache.media_dir / f"{digest}.jpg").exists())
+        await asyncio.sleep(0.05)
+        count = len(w.storage.requests)
+        w.engine.request(None, None)
+        w.engine.request(None, ref)
+        await asyncio.sleep(0.05)
+        assert len(w.storage.requests) == count
+
+
+# Hand-over to #120
+
+
+async def test_a_failing_on_cached_is_not_marked_done_and_is_tried_again(
+    world: Any, eventually: Any
+) -> None:
+    async with world(run=False) as w:
+        calls: list[str] = []
+
+        async def on_cached(manifest: CachedManifest) -> None:
+            calls.append(manifest.manifest_hash)
+            if len(calls) == 1:
+                raise RuntimeError("activation blew up")
+
+        w.engine._on_cached = on_cached
+        w.engine.request(w.publish([content(1, 100)]), None)
+        w.task = asyncio.create_task(w.engine.run())
+        await eventually(lambda: len(calls) >= 2)  # again after the engine's pause
+        assert calls[0] == calls[1]
+        await eventually(lambda: w.engine._done == calls[0])
+
+
+async def test_a_desired_that_flips_away_and_back_is_handed_on(world: Any, eventually: Any) -> None:
+    async with world() as w:
+        a, b = w.publish([content(1, 100)]), w.publish([content(2, 100)])
+        w.storage.gates[w.digest(content(1, 100))] = gate = asyncio.Event()
+        w.engine.request(a, None)
+        await eventually(lambda: w.storage.requests)
+        w.engine.request(b, None)
+        await staged(w, eventually)
+        w.engine.request(a, None)
+        gate.set()
+        await eventually(
+            lambda: [m.manifest_hash for m in w.cached] == [b.manifest_hash, a.manifest_hash]
         )
+
+
+async def test_the_backoff_of_other_manifests_is_forgotten_when_desired_changes(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        w.engine.request(w.publish([content(1, 100)], raw=b"not json"), None)
         await eventually(lambda: w.attempts())
-        assert not w.cached
+        w.engine.request(None, None)
+        await eventually(lambda: w.attempts() == [])
+
+
+# Persisting reports
+
+
+async def test_the_last_report_is_flushed_when_the_engine_stops(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        w.engine.request(w.publish([content(1, 100)]), None)
+        await staged(w, eventually)
+        w.task.cancel()
+        await asyncio.gather(w.task, return_exceptions=True)
+        rows = w.db.run("SELECT value FROM kv WHERE key = 'last_sync_report'")
+        assert json.loads(rows[0][0])["state"] == "staged"
 
 
 # Hygiene
@@ -959,3 +1074,114 @@ async def test_a_corrupt_database_file_is_replaced(tmp_path: Path) -> None:
     assert db.run("PRAGMA user_version") == [(1,)]
     db.close()
     sqlite3.connect(path).close()
+
+
+# Database and cache index
+
+
+def test_only_a_file_that_is_not_a_database_is_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "state" / "agent.db"
+    path.parent.mkdir()
+    path.mkdir()  # cannot be opened: an I/O-type error, not corruption
+    with pytest.raises(sqlite3.OperationalError):
+        Database(path)
+    assert path.is_dir()  # nothing was deleted
+
+
+async def test_a_lost_index_costs_no_cached_file(world: Any, eventually: Any) -> None:
+    async with world(run=False) as w:
+        w.cache.ensure_dirs()
+        good = content(1, 700)
+        digest = w.digest(good)
+        (w.cache.media_dir / f"{digest}.jpg").write_bytes(good)
+        (w.cache.media_dir / "notes.txt").write_bytes(b"x")  # not ours
+        (w.cache.media_dir / ("A" * 64 + ".jpg")).write_bytes(b"x")  # not a checksum name
+        w.cache.reconcile()
+        assert w.db.run("SELECT checksum, ext, size_bytes FROM cache_entry") == [
+            (digest, "jpg", 700)
+        ]
+        assert w.cached_files() == {f"{digest}.jpg"}
+        # A sync finds it cached.
+        w.engine.request(w.publish([good]), None)
+        w.task = asyncio.create_task(w.engine.run())
+        await staged(w, eventually)
+        assert w.storage.requests == []
+
+
+async def test_a_part_is_hashed_in_bounded_calls(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from signora_agent import download
+
+    monkeypatch.setattr(download, "HASH_CHUNK", 1000)
+    calls: list[str] = []
+    real = download.blocking
+
+    async def recording(what: str, function: Any, *args: Any) -> Any:
+        calls.append(what)
+        return await real(what, function, *args)
+
+    monkeypatch.setattr(download, "blocking", recording)
+    async with world() as w:
+        body = content(1, 20_000)
+        digest = w.digest(body)
+        w.cache.ensure_dirs()
+        (w.cache.tmp_dir / f"{digest}.part").write_bytes(body[:10_500])
+        w.engine.request(w.publish([body]), None)
+        await staged(w, eventually)
+        assert calls.count("hash part") >= 11  # 10 full reads and the last, empty one
+        assert w.storage.requests == [(digest, "bytes=10500-")]
+
+
+async def test_a_refresh_that_omits_a_checksum_does_not_reuse_the_old_url(clock: Any) -> None:
+    from signora_agent.api import Reply
+    from signora_agent.download import DownloadFailed, UrlPool
+    from signora_common.manifest import AssetRef
+
+    ref = AssetRef(checksum="sha256:" + "a" * 64, mime_type="image/jpeg", size_bytes=5)
+    replies = [
+        {
+            "urls": [
+                {
+                    "checksum": ref.checksum,
+                    "url": "https://s.example.com/x?sig=1",
+                    "sizeBytes": 5,
+                    "expiresAt": "2026-11-20T10:00:30Z",
+                }
+            ],
+            "denied": [],
+        },
+        {"urls": [], "denied": []},
+    ]
+
+    async def post(path: str, body: dict[str, Any]) -> Reply:
+        return Reply(200, replies.pop(0), None)
+
+    pool = UrlPool(post, clock, list, allow_http=False)
+    assert await pool.url_for(ref) == "https://s.example.com/x?sig=1"  # fetched, then stale
+    with pytest.raises(DownloadFailed):
+        await pool.url_for(ref)
+
+
+async def test_tokens_refresh_once_for_concurrent_callers_and_ignore_a_stale_invalidate(
+    clock: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from uuid import uuid4
+
+    from signora_agent import pairing
+
+    issued: list[str] = []
+
+    async def fake_authenticate(*_args: Any) -> pairing.Token:
+        await asyncio.sleep(0.01)
+        issued.append(f"t{len(issued)}")
+        return pairing.Token(issued[-1], clock.monotonic() + 720, uuid4(), uuid4())
+
+    monkeypatch.setattr(pairing, "authenticate", fake_authenticate)
+    tokens = pairing.Tokens(None, None, clock, None)  # type: ignore[arg-type]
+    first, second = await asyncio.gather(tokens.get(), tokens.get())
+    assert first == second == "t0" and len(issued) == 1
+    tokens.invalidate("an older token")  # someone else already replaced it: no-op
+    assert await tokens.get() == "t0"
+    tokens.invalidate("t0")
+    assert await tokens.get() == "t1"

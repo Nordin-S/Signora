@@ -40,9 +40,12 @@ class Database:
         self._lock = threading.Lock()
         try:
             self._open(path)
-        except sqlite3.DatabaseError:
-            # Not a database (a power cut mid-write on a bad card). Everything in it can be
-            # rebuilt: the cache index is reconciled with the files, backoffs start over.
+        except sqlite3.DatabaseError as error:
+            # Only a file that is not a database is replaced (a power cut on a bad card). A busy,
+            # full or unreadable disk is not: that fails startup and systemd tries again.
+            if error.sqlite_errorcode not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
+                raise
+            # Everything in it can be rebuilt: the cache files are re-indexed, backoffs reset.
             for suffix in ("", "-wal", "-shm"):
                 Path(f"{path}{suffix}").unlink(missing_ok=True)
             self._open(path)
@@ -50,9 +53,13 @@ class Database:
     def _open(self, path: Path) -> None:
         # isolation_level=None: autocommit, so a statement is durable when it returns.
         self._connection = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self._connection.execute("PRAGMA journal_mode = WAL")
-        self._connection.execute("PRAGMA synchronous = NORMAL")
-        self._migrate()
+        try:
+            self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.execute("PRAGMA synchronous = NORMAL")
+            self._migrate()
+        except BaseException:
+            self._connection.close()
+            raise
 
     def _migrate(self) -> None:
         with self._lock:
