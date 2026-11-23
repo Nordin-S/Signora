@@ -109,7 +109,8 @@ internal static class DeviceSync
     /// The stored text of every manifest the device may read, in a constant number of queries (api-spec.md
     /// §8.3 and §8.4): the manifest of its open row, those of its own deployments whose hash it reports as
     /// active or previous, and, when it reports a deployment ID as active without a hash match, the manifest
-    /// of its most recent row for that deployment. This is the set <see cref="GetManifestAsync"/> serves one by one.
+    /// of its most recent row for that deployment. A superset of what <see cref="GetManifestAsync"/> serves: that returns one
+    /// manifest per deployment, this every reported-hash one (a manifest the device still reports stays readable).
     /// </summary>
     internal static async Task<List<string>> ReadableManifestsAsync(SignoraDbContext db, Guid deviceId, CancellationToken ct)
     {

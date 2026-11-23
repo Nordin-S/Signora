@@ -203,6 +203,30 @@ public sealed class MediaUrlsTests(PostgresFixture postgres, GarageFixture garag
     }
 
     [Fact]
+    public async Task A_superseded_deployment_the_device_no_longer_reports_is_denied_on_the_next_call()
+    {
+        await using var world = await World.StartAsync(postgres, garage);
+        var (device, token) = await world.PairedDeviceAsync();
+        var oldFile = await world.RenditionAsync("old");
+        var newFile = await world.RenditionAsync("new");
+        var old = await world.SeedAsync(oldFile);
+        var oldRow = await world.AssignAsync(device.Id, old);
+        Assert.Equal(1, (await world.UrlsAsync(token, "sha256:" + oldFile.Checksum)).GetProperty("urls").GetArrayLength());
+
+        await world.SupersedeAsync(oldRow);
+        var current = await world.SeedAsync(newFile);
+        await world.AssignAsync(device.Id, current);
+        using (var checkIn = await world.CheckInAsync(token, new { status = "idle", active = new { deploymentId = current.DeploymentId, manifestHash = current.ManifestHash } }))
+        {
+            Assert.Equal(HttpStatusCode.OK, checkIn.StatusCode);
+        }
+
+        var body = await world.UrlsAsync(token, "sha256:" + oldFile.Checksum);
+        Assert.Empty(body.GetProperty("urls").EnumerateArray());
+        Assert.Single(body.GetProperty("denied").EnumerateArray());
+    }
+
+    [Fact]
     public async Task A_reported_hash_of_a_deployment_the_device_never_had_allows_nothing()
     {
         await using var world = await World.StartAsync(postgres, garage);
