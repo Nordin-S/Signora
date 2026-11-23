@@ -252,7 +252,9 @@ class SyncEngine:
         """What the server wants now. Wakes the engine only when that differs from before, so a
         check-in every 30 s does not abort a running sync. A changed `desired` aborts a running
         manifest sync; a changed `config.fallback` never does (it is best effort)."""
-        self._requested = True
+        first, self._requested = not self._requested, True
+        if first and self.report.manifest_hash != (desired.manifest_hash if desired else None):
+            self.report = Report("idle")  # a boot failure about a manifest the server dropped
         if fallback != self._fallback:
             self._fallback = fallback
             self._wake.set()
@@ -336,7 +338,8 @@ class SyncEngine:
             failed = await self._resume()
             for deployment_id, checksum, reason in failed:
                 desired = self._desired
-                if desired is None or desired.manifest_hash == checksum:
+                unknown = not self._requested  # no check-in answer yet
+                if unknown or (desired is not None and desired.manifest_hash == checksum):
                     await self._failed(
                         _Run(Desired(deployment_id, checksum)),
                         SyncFailure("activation_failed", reason),
@@ -412,8 +415,9 @@ class SyncEngine:
             await blocking("sync backoff", self._forget_attempts, desired)
             self.report = before
             return
+        cut = await self._replace_resume()
+        handed_on = False
         try:
-            cut = await self._replace_resume()
             if self._stage is not None:
                 await self._stage(cached)
             if self._desired != desired:  # superseded while staging: sync the newer one
@@ -422,14 +426,17 @@ class SyncEngine:
             if self._on_cached is not None:
                 # Not abortable: activation is not undone by a newer `desired` mid-way (§5).
                 await self._on_cached(cached)
+            handed_on = True
         except SyncFailure as failure:
             await self._failed(run, failure)  # an activation that failed was reverted
-            if cut:  # the deployment on disk again: it still needs the renderer's confirmation
-                self._resumed = asyncio.create_task(self._resume_boot())
             return
         except BaseException:
             self._done = None  # not handed on: the next step tries again
             raise
+        finally:
+            if cut and not handed_on:
+                # The deployment on disk is still (or again) `active`: it needs confirming.
+                self._resumed = asyncio.create_task(self._resume_boot())
         await blocking("sync backoff", self._forget_attempts, desired)
         self._done = desired.manifest_hash
         if self._on_cached is not None:

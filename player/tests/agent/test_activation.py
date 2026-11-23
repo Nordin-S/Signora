@@ -1174,6 +1174,41 @@ async def test_a_boot_failure_before_the_first_check_in_keeps_its_backoff(
         assert server.sync_reports()[-1]["state"] == "failed"  # not synced again at once
 
 
+async def test_a_boot_failure_is_dropped_when_the_first_check_in_wants_nothing(
+    engine_rig: Any, server: Any
+) -> None:
+    async def resume() -> list[tuple[str, str, str]]:
+        return [(str(uuid4()), "sha256:" + "ef" * 32, "file_missing")]
+
+    async with engine_rig(resume) as (_r, engine):
+        await eventually(lambda: engine.report.state == "failed")
+        engine.request(None, None)
+        assert engine.report.state == "idle"
+        assert engine.check_in_block()["state"] == "idle"
+
+
+async def test_a_boot_deployment_the_renderer_never_answers_falls_back_in_the_end(
+    rig: Any,
+) -> None:
+    """No answer at all, three times over: the renderer is stuck on it, so it is refused."""
+    async with rig() as r:
+        a, b = r.build(1), r.build(2)
+        await r.deploy(a)
+        await r.deploy(b)
+        d = fresh(r)
+        r.activator._deployments = d
+        r.renderer.behavior = "silent"
+        before = len(r.timer.waits)
+        task = asyncio.create_task(r.activator.resume())
+        for n in range(1, 5):  # four asks about b time out
+            await eventually(lambda n=n: len(r.timer.waits) == before + n)
+            r.timer.fire.set()
+        r.renderer.behavior = "activated"  # a is played
+        failed = await task
+        assert failed == [(b.deployment_id, b.manifest_hash, "timeout")]
+        assert r.links() == (a.manifest_hash, None)
+
+
 async def test_a_boot_resume_that_raises_is_logged_and_the_engine_goes_on(
     engine_rig: Any, server: Any, caplog: Any
 ) -> None:
