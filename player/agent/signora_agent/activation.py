@@ -41,6 +41,13 @@ log = logging.getLogger(__name__)
 BASE_WAIT = 60.0  # seconds, plus the longest item of the outgoing manifest ...
 MAX_ITEM_WAIT = 3600.0  # ... up to this much of it
 MAX_REASON = 200
+# Boot resume: answers about the renderer, not the deployment, are asked again after a pause.
+# A renderer that answers nothing at all, three times over, is stuck on the deployment: from
+# then on a timeout falls back like a refusal. `mpv_unavailable` is never about the deployment.
+TRANSIENT = frozenset({"timeout", "mpv_unavailable"})
+MAX_BOOT_TIMEOUTS = 3
+RETRY_PAUSE = 5.0  # seconds
+RETRY_WARN_EVERY = 12  # the first retry and every 12th after it are warnings
 
 
 class Activator:
@@ -172,10 +179,12 @@ class Activator:
     async def resume(self) -> list[tuple[str, str, str]]:
         """Boot: the renderer is asked to play `active` and must confirm it, like any activation
         (nothing is reported as active before). A deployment it cannot play falls back to
-        `previous`, or to nothing. Returns the deployments that failed, with their reasons, for
+        `previous`, or to nothing; a renderer that is not ready (no answer, mpv restarting) is
+        asked again and the links stay. Returns the deployments that failed, with their reasons, for
         the engine to report and back off."""
         deployments = self._deployments
         failed: list[tuple[str, str, str]] = []
+        retries = timeouts = 0
         while (active := deployments.active) is not None:
             while not self._link.connected:  # no renderer, nothing to confirm yet
                 await self._clock.sleep(1.0)
@@ -183,7 +192,20 @@ class Activator:
             if reason is None:
                 deployments.confirmed = True
                 return failed
+            if reason == "timeout":
+                timeouts += 1
+            if reason in TRANSIENT and timeouts <= MAX_BOOT_TIMEOUTS:
+                # The renderer is not ready, which says nothing about the deployment: it plays
+                # `active` by itself once it is, so the links stay and it is asked again.
+                retries += 1
+                level = logging.WARNING if retries % RETRY_WARN_EVERY == 1 else logging.INFO
+                log.log(
+                    level, "the renderer is not ready (%s, %d times); asking again", reason, retries
+                )
+                await self._clock.sleep(RETRY_PAUSE)
+                continue
             failed.append((active.deployment_id, active.manifest_hash, reason))
+            retries = timeouts = 0  # `previous` gets its own count
             try:
                 await self._shielded("activation", deployments.fall_back)
             except OSError as error:

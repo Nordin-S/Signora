@@ -172,6 +172,7 @@ class Agent:
                 allow_http=self._settings.allow_insecure_http,
                 stage=activator.stage,
                 on_cached=activator.activate,
+                resume=activator.resume,
                 active_hash=lambda: (
                     deployments.active.manifest_hash if deployments.active else None
                 ),

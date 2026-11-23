@@ -147,7 +147,7 @@ class World:
 def world(tmp_path: Path, server: Any, clock: Any) -> Callable[..., Any]:
     @asynccontextmanager
     async def start(
-        free: int = 100 * GB, total: int = 200 * GB, *, run: bool = True
+        free: int = 100 * GB, total: int = 200 * GB, *, run: bool = True, active: str | None = None
     ) -> AsyncIterator[World]:
         db = Database(tmp_path / "state" / "agent.db")
         space = [free, total]
@@ -167,7 +167,9 @@ def world(tmp_path: Path, server: Any, clock: Any) -> Callable[..., Any]:
         async def stage(manifest: CachedManifest) -> None:
             cached.append(manifest)  # the end state stays `staged`: nothing activates here
 
-        engine = SyncEngine(api, tokens, clock, cache, db, media, stage=stage)
+        engine = SyncEngine(
+            api, tokens, clock, cache, db, media, stage=stage, active_hash=lambda: active
+        )
         w = World(server, clock, tmp_path, db, cache, engine, tokens, space, cached)
         if run:
             w.task = asyncio.create_task(engine.run())
@@ -1276,8 +1278,9 @@ async def test_a_flagged_file_is_still_in_place_and_flagged_after_a_restart(
         assert await w.cache.verify(digest) == "bad"
         assert path.read_bytes() == b"y" * len(data)  # in place: boot check and renderer use it
         assert w.cache.flagged(digest) and not w.cache.has(cached.assets[digest])
-    # The agent restarts: a new engine on the same database finishes the repair.
-    async with world(run=False) as w2:
+    # The agent restarts: a new engine on the same database finishes the repair. The manifest
+    # is the deployment on disk (`active`), as in the agent.
+    async with world(run=False, active=desired.manifest_hash) as w2:
         assert w2.cache.repairs() == {digest}
         w2.engine.load()
         w2.engine.request(desired, None)
