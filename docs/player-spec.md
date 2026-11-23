@@ -511,7 +511,8 @@ signora-player-<version>-linux-aarch64.tar.zst
 
 - Build: CI on arm64. `uv` installs a python-build-standalone interpreter and `uv pip install --target site-packages` from `uv.lock`. The result is packed with `tar --zstd` and hashed.
 - Signing: CI holds the Ed25519 release key as a secret of a protected `release` environment (required reviewer, deployments only from `main` tags), so no other workflow or branch can read it. Every action in that workflow is pinned by commit SHA (security.md REL-3). CI signs `"signora-release-v1\n{version}\n{sha256}"` and emits `release.json` (api-spec.md §4.7). Public keys live in the image at `/etc/signora/release-keys/<keyId>.pub`. Rotating the key needs an image carrying both keys before the switch.
-- Size target: under 60 MB compressed.
+- Size target: under 60 MB compressed (the first unsigned bundle is 53 MB).
+- Builder (`player/release/build-bundle.sh <version>`, #146): runs on any workstation, not only arm64 CI. It pins the python-build-standalone release, file and SHA-256, and installs the locked third-party wheels with `uv pip install --target --python-platform aarch64-manylinux_2_34 --only-binary :all: --require-hashes`, so a dependency without an aarch64 wheel fails the build instead of building for the host. The three workspace packages are built as wheels and installed non-editable (package data included). `python -I` ignores `PYTHONPATH`, so `python/lib/python3.13/site-packages/signora.pth` points at `../../../../site-packages`. Console-script wrappers, `__pycache__` and uv's install records (build paths) are dropped. The archive is reproducible: sorted entries, owner 0/0, mtime `SOURCE_DATE_EPOCH` (default: HEAD commit time), `zstd -19 -T1`. Files sit at the archive root (`./VERSION`, `./bin/…`), so it unpacks straight into `releases/<version>/`.
 
 ## 10. Time
 

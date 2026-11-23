@@ -108,6 +108,8 @@ uv run signora-renderer --windowed --data-dir ./.player-data --run-dir ./.player
 SIGNORA_PLAYER_IT=1 uv run pytest tests/agent/test_integration.py   # agent against the real API: own PostgreSQL + mock IdP containers and `dotnet run` on free ports; needs Docker and the .NET SDK
 ```
 
+Release bundle (unsigned; the image's bootstrap release, player-spec.md §9): `player/release/build-bundle.sh <version> [output-dir]` (output defaults to `player/dist/`, git-ignored) writes `signora-player-<version>-linux-aarch64.tar.zst` and its `.sha256`. Needs `uv`, `curl`, `tar` and `zstd`; it caches the checksum-verified python-build-standalone download under `${XDG_CACHE_HOME:-~/.cache}/signora` and takes about two minutes. `SIGNORA_PLAYER_BUNDLE=1 uv run pytest tests/test_release_bundle.py` also builds one for real and checks it; without the variable only the stub-interpreter tests run.
+
 On a development Pi: `player/dev/install-pi.sh <ssh-target> <api-base-url> <dashboard-hint> [ssh options]` installs both services, and `player/dev/run-demo-api.sh <tailnet-host> <lan-ip>` serves the API for a watched demo (infrastructure.md §11, "Watched demo on a development Pi").
 
 Delete `.player-data/identity` to pair the dev agent again as a new device. `--run-dir` paths must stay short: a Unix socket path holds at most 107 bytes.
