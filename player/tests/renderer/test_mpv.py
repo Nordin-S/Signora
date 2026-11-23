@@ -89,9 +89,11 @@ def test_commands_and_properties(run_dir: Path, fake_mpv_args: Args) -> None:
             # Each reply is preceded by an event line, which is skipped.
             assert await mpv.get_property("mpv-version") == "mpv v0.40.0"
             assert await mpv.get_property("path") is None  # property unavailable
-            reply = await mpv.command("loadfile", "/x.png", "replace")
+            image = run_dir / "x.png"
+            image.write_bytes(b"png")
+            reply = await mpv.command("loadfile", str(image), "replace")
             assert reply == {"playlist_entry_id": 1}
-            assert await mpv.get_property("path") == "/x.png"
+            assert await mpv.get_property("path") == str(image)
             with pytest.raises(MpvError, match="invalid parameter"):
                 await mpv.command("frobnicate")
             # Concurrent commands are matched by request_id.

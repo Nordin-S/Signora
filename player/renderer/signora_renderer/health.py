@@ -1,5 +1,7 @@
 """Watchdog decisions and the display report (player-spec.md §7.5, §8)."""
 
+import asyncio
+import contextlib
 from pathlib import Path
 
 from signora_common.ipc import Display
@@ -33,3 +35,35 @@ def display(width: object, height: object, fps: object) -> Display:
     ):
         return Display(connected=True, width=width, height=height, refresh_hz=float(fps))
     return Display(connected=False, width=None, height=None, refresh_hz=None)
+
+
+CLOCK_PROBE_INTERVAL = 60.0
+_CLOCK_PROBE_TIMEOUT = 5.0
+
+
+async def clock_synced() -> bool:
+    """Whether NTP has set the clock (`timedatectl`, as the agent reports it). False when it
+    cannot tell, which flags proof-of-play events as unsynced."""
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "timedatectl",
+            "show",
+            "-p",
+            "NTPSynchronized",
+            "--value",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    try:
+        output, _ = await asyncio.wait_for(process.communicate(), _CLOCK_PROBE_TIMEOUT)
+    except TimeoutError:
+        return False
+    finally:
+        if process.returncode is None:  # timed out or cancelled: no process is left behind
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+    return process.returncode == 0 and output.strip() == b"yes"

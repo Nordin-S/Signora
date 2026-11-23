@@ -10,6 +10,7 @@ from PIL import Image
 
 from signora_common.ipc import (
     Activate,
+    ActivationFailed,
     Hello,
     Network,
     ShowBlack,
@@ -75,7 +76,7 @@ def run_controller(
             return Mpv.start(fake_mpv_args(socket), socket)
 
         controller = Controller(
-            screens_dir=run_dir / "screens",
+            data_dir=run_dir,
             start_mpv=start_mpv(start) if start_mpv else start,
             link=AgentLink(run_dir / "agent.sock"),
             notify=notes.append,
@@ -226,14 +227,19 @@ def test_no_watchdog_while_the_screen_is_not_up(
     run_controller(run_dir, fake_mpv_args, fake_agent, body)
 
 
-def test_activate_is_ignored_before_playlists(
+def test_activate_without_a_deployment_fails_and_leaves_the_screen(
     run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
 ) -> None:
     async def body(run: Run) -> None:
         await eventually(lambda: run.agent.received)
-        run.agent.send(encode(Activate(manifest_hash="sha256:" + "ab" * 32)))
+        manifest_hash = "sha256:" + "ab" * 32
+        run.agent.send(encode(Activate(manifest_hash=manifest_hash)))
         run.agent.send(encode(IDLE))
         await eventually(lambda: loads(mpv_commands, run, "idle") == 1)
+        failed = [m for m in run.agent.received if isinstance(m, ActivationFailed)]
+        assert [(m.manifest_hash, m.reason) for m in failed] == [
+            (manifest_hash, "active_unreadable")
+        ]
 
     run_controller(run_dir, fake_mpv_args, fake_agent, body)
 
@@ -300,7 +306,7 @@ def test_a_link_that_stops_stops_the_renderer(run_dir: Path, fake_mpv_args: Any)
     async def scenario() -> None:
         socket = run_dir / "mpv.sock"
         controller = Controller(
-            screens_dir=run_dir / "screens",
+            data_dir=run_dir,
             start_mpv=lambda: Mpv.start(fake_mpv_args(socket), socket),
             link=BrokenLink(run_dir / "agent.sock"),
             notify=lambda _: None,

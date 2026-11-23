@@ -1,0 +1,802 @@
+"""The renderer plays the active deployment (player-spec.md §7.3, sync-protocol.md §8.2, §11).
+
+A controller on the fake mpv (fake_mpv.py, 20 times faster than real time), connected to a fake
+agent. The deployments are real files in a data directory, as the agent leaves them."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, TypeVar
+from uuid import UUID
+
+import pytest
+
+from signora_common.ipc import (
+    Ack,
+    Activate,
+    Activated,
+    ActivationFailed,
+    Display,
+    ItemError,
+    Network,
+    PlayEnded,
+    PlayStarted,
+    ShowBlack,
+    ShowIdle,
+    ShowPairing,
+    Status,
+    encode,
+)
+from signora_renderer import agent_link, playback
+from signora_renderer.agent_link import AgentLink
+from signora_renderer.main import Controller
+from signora_renderer.mpv import Mpv
+
+M = TypeVar("M")
+_NO_DISPLAY = Display(connected=False, width=None, height=None, refresh_hz=None)
+IDLE = ShowIdle(
+    device_name="Lobby TV", rotation=0, network=Network(kind="ethernet", address=None, ssid=None)
+)
+T0 = datetime(2026, 11, 23, 10, 0, 0, tzinfo=UTC)
+LONG_VIDEO = b"600"  # the fake plays it for 600 s / 20: longer than any test waits
+
+
+class Run:
+    def __init__(self, data_dir: Path, controller: Controller, agent: Any, notes: list[str]):
+        self.data_dir = data_dir
+        self.controller = controller
+        self.agent = agent
+        self.notes = notes
+        self.mpv_socket = data_dir / "mpv.sock"
+        self.task: asyncio.Task[Any] | None = None
+
+    def of(self, kind: type[M]) -> list[M]:
+        return [m for m in list(self.agent.received) if isinstance(m, kind)]
+
+    def status(self) -> Status:
+        """The latest `status`, or an empty one before the renderer sent any."""
+        statuses = self.of(Status)
+        return (
+            statuses[-1]
+            if statuses
+            else Status(state="black", manifest_hash=None, item_id=None, display=_NO_DISPLAY)
+        )
+
+    def mpv(self) -> Mpv:
+        mpv = self.controller._mpv
+        assert mpv is not None
+        return mpv
+
+    def commands(self, mpv_commands: Callable[[Path], list[list[object]]]) -> list[list[object]]:
+        return mpv_commands(self.mpv_socket)
+
+    def plays(self, item_id: str, status: str | None = None) -> list[PlayEnded]:
+        return [
+            e
+            for e in self.of(PlayEnded)
+            if e.item_id == UUID(item_id) and (status is None or e.status == status)
+        ]
+
+    def activate(self, built: Any) -> None:
+        self.agent.send(encode(Activate(manifest_hash=built.hash)))
+
+
+def run_controller(
+    data_dir: Path,
+    fake_mpv_args: Callable[[Path], list[str]],
+    fake_agent: Any,
+    body: Callable[[Run], Awaitable[None]],
+    *,
+    clock_synced: bool = False,
+    before: Callable[[], None] | None = None,
+) -> None:
+    async def scenario() -> None:
+        socket = data_dir / "mpv.sock"
+        notes: list[str] = []
+
+        async def probe() -> bool:
+            return clock_synced
+
+        if before:
+            before()
+        controller = Controller(
+            data_dir=data_dir,
+            start_mpv=lambda: Mpv.start(fake_mpv_args(socket), socket),
+            link=AgentLink(data_dir / "agent.sock"),
+            notify=notes.append,
+            hostname="signora-3fa9c1",
+            version="1.0.0",
+            now=lambda: T0,
+            probe_clock=probe,
+        )
+        async with fake_agent(data_dir / "agent.sock") as agent:
+            run = Run(data_dir, controller, agent, notes)
+            run.task = asyncio.create_task(controller.run())
+            try:
+                await body(run)
+            finally:
+                mpv = controller._mpv
+                run.task.cancel()
+                await asyncio.gather(run.task, return_exceptions=True)
+                assert mpv is not None and mpv.process.returncode is not None  # mpv stopped
+
+    asyncio.run(scenario())
+
+
+@pytest.fixture
+def data_dir(run_dir: Path) -> Path:
+    return run_dir
+
+
+def test_plays_the_active_deployment_with_each_items_options_and_loops(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    built = build_deployment(
+        data_dir,
+        [
+            media("image", b"jpeg one", seconds=1, fit="contain", background="#112233"),
+            media("video", b"1", fit="cover", background="#aBc012"),
+            media("image", b"jpeg two", seconds=2, fit="stretch"),
+        ],
+    )
+
+    async def body(run: Run) -> None:
+        # Two full loops: every item ends, in order, and starts again.
+        await eventually(lambda: len(run.of(PlayEnded)) >= 6)
+        commands = [c for c in run.commands(mpv_commands) if c[0] == "loadfile"]
+        assert commands == [
+            [
+                "loadfile",
+                str(built.paths[0]),
+                "replace",
+                -1,
+                "keepaspect=yes,panscan=0,background-color=#112233,image-display-duration=1",
+            ],
+            [
+                "loadfile",
+                str(built.paths[1]),
+                "append-play",
+                -1,
+                "keepaspect=yes,panscan=1.0,background-color=#aBc012",
+            ],
+            [
+                "loadfile",
+                str(built.paths[2]),
+                "append-play",
+                -1,
+                "keepaspect=no,background-color=#000000,image-display-duration=2",
+            ],
+        ]
+        ended = run.of(PlayEnded)[:6]
+        assert [str(e.item_id) for e in ended] == built.item_ids * 2
+        assert {e.status for e in ended} == {"completed"}
+        assert {e.manifest_hash for e in ended} == {built.hash}
+        assert all(
+            e.ended_at - e.started_at == timedelta(milliseconds=e.duration_ms) for e in ended
+        )
+        # An image shows for its duration, a video until its end (50 ms and 100 ms at 20x).
+        assert 40 <= ended[0].duration_ms < 400
+        assert 80 <= ended[2].duration_ms < 600
+
+        # The item on screen is the one `status` names.
+        started = {str(e.item_id) for e in run.of(PlayStarted)}
+        assert started == set(built.item_ids)
+        await eventually(lambda: run.status().state == "playing")
+        assert run.status().manifest_hash == built.hash
+        assert str(run.status().item_id) in built.item_ids
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_events_carry_uuidv7_ids_the_clock_flag_and_one_id_per_play(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("image", b"jpeg")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: len(run.of(PlayEnded)) >= 3)
+        ended = run.of(PlayEnded)
+        assert len({e.id for e in ended}) == len(ended)
+        assert all(e.id.version == 7 for e in ended)
+        assert all(e.clock_synced for e in ended)
+        assert all(e.started_at == T0 for e in ended)
+        manifest = run.controller._playback._current.manifest  # type: ignore[union-attr]
+        assert {e.deployment_id for e in ended} == {manifest.deployment_id}
+        assert {e.advertisement_id for e in ended} == {manifest.items[0].advertisement_id}
+        assert {e.asset_checksum for e in ended} == {manifest.items[0].asset.checksum}
+        # The id of play_started is the id of its play_ended.
+        started = {s.event_id for s in run.of(PlayStarted)}
+        assert {e.id for e in ended} <= started
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body, clock_synced=True)
+
+
+def test_an_unsynced_clock_is_flagged_on_every_event(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("image", b"jpeg")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: len(run.of(PlayEnded)) >= 2)
+        assert not any(e.clock_synced for e in run.of(PlayEnded))
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_boot_plays_previous_when_active_is_not_valid(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    good = build_deployment(data_dir, [media("image", b"good")], link="previous")
+    bad = build_deployment(data_dir, [media("image", b"bad")])
+    (data_dir / "deployments" / bad.hex / "ready").unlink()
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(PlayEnded))
+        assert {e.manifest_hash for e in run.of(PlayEnded)} == {good.hash}
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_without_a_valid_deployment_the_screens_stay(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(Status))
+        run.agent.send(encode(IDLE))
+        await eventually(lambda: run.status().state == "idle")
+        assert not run.of(PlayStarted)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def index_of(run: Run, message: object) -> int:
+    return run.agent.received.index(message)
+
+
+def test_activate_switches_at_the_item_boundary_and_never_plays_the_old_list_again(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    old = build_deployment(data_dir, [media("video", b"4")])  # 4 s, 200 ms in the fake
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(PlayStarted))
+        new = build_deployment(data_dir, [media("image", b"new one"), media("image", b"new two")])
+        run.activate(new)
+        await eventually(lambda: run.of(Activated))
+
+        # The item on screen ended by itself, then the new list started, then `activated`.
+        commands = run.commands(mpv_commands)
+        assert ["playlist-clear"] in commands
+        assert [c[2] for c in commands if c[0] == "loadfile" and c[1] == str(new.paths[0])] == [
+            "append-play"
+        ]
+        assert {e.status for e in run.of(PlayEnded) if e.manifest_hash == old.hash} == {"completed"}
+        first_new = next(s for s in run.of(PlayStarted) if str(s.item_id) == new.item_ids[0])
+        activated = run.of(Activated)[0]
+        assert activated == Activated(manifest_hash=new.hash)
+        assert index_of(run, first_new) < index_of(run, activated)
+        old_started = [s for s in run.of(PlayStarted) if str(s.item_id) == old.item_ids[0]]
+        assert index_of(run, old_started[-1]) < index_of(run, first_new)
+
+        # From then on only the new list plays, looping; the old entry left mpv's playlist.
+        await eventually(
+            lambda: len([e for e in run.of(PlayEnded) if e.manifest_hash == new.hash]) >= 4
+        )
+        assert len([s for s in run.of(PlayStarted) if str(s.item_id) == old.item_ids[0]]) == len(
+            old_started
+        )
+        assert any(c[0] == "playlist-remove" for c in run.commands(mpv_commands))
+        await eventually(lambda: run.status().manifest_hash == new.hash)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_an_activate_that_is_replaced_before_it_starts_is_never_reported(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("video", b"20")])  # a second of fake time
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(PlayStarted))
+        second = build_deployment(data_dir, [media("image", b"second")])
+        run.activate(second)
+        await eventually(lambda: ["playlist-clear"] in run.commands(mpv_commands))
+        third = build_deployment(data_dir, [media("image", b"third")])
+        run.activate(third)
+        await eventually(lambda: run.of(Activated))
+        await asyncio.sleep(0.3)
+        assert run.of(Activated) == [Activated(manifest_hash=third.hash)]
+        assert not [s for s in run.of(PlayStarted) if str(s.item_id) == second.item_ids[0]]
+        assert not run.of(ActivationFailed)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_activate_from_a_screen_replaces_it_at_once(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(Status))
+        run.agent.send(encode(IDLE))
+        await eventually(lambda: run.status().state == "idle")
+        built = build_deployment(data_dir, [media("image", b"one")])
+        run.activate(built)
+        await eventually(lambda: run.of(Activated))
+        commands = [c for c in run.commands(mpv_commands) if c[0] == "loadfile"]
+        assert commands[-1][1:3] == [str(built.paths[0]), "replace"]
+        assert ["playlist-clear"] not in run.commands(mpv_commands)
+        await eventually(lambda: run.status().state == "playing")
+        assert run.status().manifest_hash == built.hash
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_activate_of_what_already_plays_answers_at_once(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    built = build_deployment(data_dir, [media("image", b"one", seconds=600)])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        before = len(run.commands(mpv_commands))
+        run.activate(built)
+        await eventually(lambda: run.of(Activated))
+        assert run.of(Activated) == [Activated(manifest_hash=built.hash)]
+        assert len([c for c in run.commands(mpv_commands)[before:] if c[0] == "loadfile"]) == 0
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_activate_of_a_hash_that_active_does_not_name_fails_and_playing_goes_on(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("image", b"one")])
+    stranger = "sha256:" + "cd" * 32
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        run.agent.send(encode(Activate(manifest_hash=stranger)))
+        await eventually(lambda: run.of(ActivationFailed))
+        assert run.of(ActivationFailed) == [
+            ActivationFailed(manifest_hash=stranger, reason="active_mismatch")
+        ]
+        count = len(run.of(PlayEnded))
+        await eventually(lambda: len(run.of(PlayEnded)) > count)
+        assert run.status().state == "playing"
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_deployment_with_a_missing_file_is_not_activated(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    old = build_deployment(data_dir, [media("image", b"old")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        new = build_deployment(data_dir, [media("image", b"new")])
+        new.paths[0].unlink()
+        run.activate(new)
+        await eventually(lambda: run.of(ActivationFailed))
+        assert run.of(ActivationFailed)[0].reason == "file_missing"
+        count = len(run.of(PlayEnded))
+        await eventually(lambda: len(run.of(PlayEnded)) > count)
+        assert {e.manifest_hash for e in run.of(PlayEnded)} == {old.hash}
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_failing_items_are_reported_and_skipped_and_the_loop_goes_on(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    built = build_deployment(
+        data_dir,
+        [media("image", b"GONE: not there"), media("image", b"fine"), media("image", b"BAD data")],
+    )
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: len(run.plays(built.item_ids[1], "completed")) >= 2)
+        errors = run.of(ItemError)
+        by_item = {str(e.item_id): e for e in errors}
+        gone, bad = by_item[built.item_ids[0]], by_item[built.item_ids[2]]
+        assert gone.code == "open_failed" and gone.detail == "loading failed"
+        assert bad.code == "decode_failed" and bad.detail == "unrecognized file format"
+        manifest = run.controller._playback._current.manifest  # type: ignore[union-attr]
+        assert gone.checksum == manifest.items[0].asset.checksum
+        failed = run.plays(built.item_ids[0], "failed")
+        assert failed and failed[0].error_code == "open_failed"
+        assert run.plays(built.item_ids[2], "failed")[0].error_code == "decode_failed"
+        assert run.status().state == "playing"
+        assert run.status().item_id is not None
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_file_that_played_before_and_now_fails_is_suspect(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    built = build_deployment(data_dir, [media("image", b"first ok"), media("image", b"other ok")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.plays(built.item_ids[0], "completed"))
+        built.paths[0].write_bytes(b"BAD  ok!")  # the file went bad on disk
+        await eventually(lambda: run.of(ItemError))
+        error = run.of(ItemError)[0]
+        assert (str(error.item_id), error.code) == (built.item_ids[0], "suspect_file")
+        assert run.plays(built.item_ids[0], "failed")[0].error_code == "suspect_file"
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_when_every_item_fails_the_fallback_image_shows_and_the_playlist_is_retried(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(playback, "FALLBACK_RETRY", 0.6)
+    built = build_deployment(data_dir, [media("image", b"GONE one"), media("image", b"GONE two")])
+    assert built.fallback is not None
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "fallback")
+        assert run.status().manifest_hash == built.hash and run.status().item_id is None
+        assert len(run.of(ItemError)) == 2
+        loads = [c for c in run.commands(mpv_commands) if c[0] == "loadfile"]
+        assert loads[-1][1:3] == [str(built.fallback), "replace"]
+        assert "loop-file=inf" in str(loads[-1][4])
+        assert not run.of(ActivationFailed)  # nothing was activated: this was the boot check
+        # The files come back (re-downloaded and verified by the agent): the retry plays them.
+        for path in built.paths:
+            path.write_bytes(b"good again")
+        await eventually(lambda: run.status().state == "playing", timeout=3.0)
+        assert run.status().manifest_hash == built.hash
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_the_fallback_screen_is_black_without_a_fallback_image(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("image", b"GONE")], fallback=None)
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "fallback")
+        assert run.status().manifest_hash is None
+        black = str(data_dir / "screens" / "black.png")
+        await eventually(lambda: ["loadfile", black, "replace"] in run.commands(mpv_commands))
+        await eventually(lambda: "WATCHDOG=1" in run.notes[-3:], timeout=3.0)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_new_deployment_whose_items_all_fail_is_reported_and_the_old_one_plays_again(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    old = build_deployment(data_dir, [media("video", b"4")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(PlayStarted))
+        broken = build_deployment(data_dir, [media("image", b"GONE")])
+        run.activate(broken)
+        await eventually(lambda: run.of(ActivationFailed))
+        assert run.of(ActivationFailed) == [
+            ActivationFailed(manifest_hash=broken.hash, reason="all_items_failed")
+        ]
+        assert not run.of(Activated)
+        # The old deployment is back on screen without waiting for the agent's rollback.
+        started = len(run.of(PlayStarted))
+        await eventually(lambda: len(run.of(PlayStarted)) > started + 1)
+        assert str(run.of(PlayStarted)[-1].item_id) == old.item_ids[0]
+        await eventually(lambda: run.status().manifest_hash == old.hash)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_show_idle_does_not_interrupt_playing_but_pairing_does(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    built = build_deployment(data_dir, [media("image", b"one", seconds=600)])
+    pairing = ShowPairing(
+        display_code="7KQ3-M9XD",
+        claim_url="https://app.example.com/devices/claim#code=7KQ3M9XD",
+        expires_at=T0 + timedelta(minutes=15),
+        network=Network(kind="ethernet", address=None, ssid=None),
+        dashboard_hint="app.example.com",
+    )
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        run.agent.send(encode(IDLE))
+        await asyncio.sleep(0.4)
+        assert run.status().state == "playing"
+        idle = str(data_dir / "screens" / "idle.png")
+        assert not any(c[:2] == ["loadfile", idle] for c in run.commands(mpv_commands))
+
+        run.agent.send(encode(pairing))
+        await eventually(lambda: run.status().state == "pairing")
+        ended = run.plays(built.item_ids[0])
+        assert [e.status for e in ended] == ["interrupted"]
+        started = len(run.of(PlayStarted))
+        await asyncio.sleep(0.3)
+        assert len(run.of(PlayStarted)) == started  # nothing plays any more
+
+        # Content returns with the next activate.
+        run.activate(built)
+        await eventually(lambda: run.of(Activated))
+        await eventually(lambda: run.status().state == "playing")
+
+        run.agent.send(encode(ShowBlack()))
+        await eventually(lambda: run.status().state == "black")
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_shutdown_reports_the_item_on_screen_as_interrupted(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    built = build_deployment(data_dir, [media("image", b"one", seconds=600)])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        assert run.task is not None
+        run.task.cancel()
+        await eventually(lambda: run.plays(built.item_ids[0], "interrupted"))
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_restarted_mpv_plays_the_deployment_again_from_item_zero(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    built = build_deployment(
+        data_dir, [media("image", b"one", seconds=600), media("image", b"two", seconds=600)]
+    )
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        first = run.mpv()
+        first.process.kill()
+        await eventually(lambda: run.mpv() is not first)
+        await eventually(lambda: len(run.of(PlayStarted)) == 2)
+        assert [str(s.item_id) for s in run.of(PlayStarted)] == [built.item_ids[0]] * 2
+        assert [e.status for e in run.of(PlayEnded)] == ["interrupted"]
+        assert not run.of(Activated)
+        await eventually(lambda: "WATCHDOG=1" in run.notes[-3:], timeout=3.0)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_an_acknowledged_event_is_dropped_and_the_others_are_sent_again_on_reconnect(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agent_link, "RECONNECT_DELAY", 0.1)
+    build_deployment(data_dir, [media("image", b"one", seconds=1), media("image", b"two")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: len(run.of(PlayEnded)) >= 4)
+        ids = [e.id for e in run.of(PlayEnded)][:4]
+        run.agent.send(encode(Ack(event_ids=ids[:2])))
+        await eventually(lambda: ids[0] not in {e.id for e in run.controller._playback.unacked()})
+        run.agent.disconnect()
+        await eventually(lambda: run.agent.connections == 2)
+
+        def times(event_id: UUID) -> int:
+            return len([e for e in run.of(PlayEnded) if e.id == event_id])
+
+        await eventually(lambda: times(ids[2]) >= 2 and times(ids[3]) >= 2)
+        assert times(ids[0]) == 1 and times(ids[1]) == 1  # acknowledged: gone for good
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def ended(n: int) -> PlayEnded:
+    return PlayEnded(
+        id=playback.uuid7(),
+        deployment_id=playback.uuid7(),
+        manifest_hash="sha256:" + "ab" * 32,
+        item_id=playback.uuid7(),
+        advertisement_id=playback.uuid7(),
+        asset_checksum="sha256:" + "cd" * 32,
+        started_at=T0,
+        ended_at=T0,
+        duration_ms=n,
+        status="completed",
+        error_code=None,
+        clock_synced=True,
+    )
+
+
+def test_a_large_backlog_is_sent_again_in_batches_the_link_can_hold(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agent_link, "RECONNECT_DELAY", 0.1)
+    build_deployment(data_dir, [media("image", b"one", seconds=600)])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        # 2500 events the agent never saw (about 1.7 MB: more than the link holds at once).
+        backlog = [ended(n) for n in range(2500)]
+        run.controller._playback._unacked.update({e.id: e for e in backlog})
+        run.agent.disconnect()
+        await eventually(lambda: run.agent.connections == 2)
+        wanted = {e.id for e in backlog}
+        await eventually(lambda: wanted <= {e.id for e in run.of(PlayEnded)}, timeout=10.0)
+        assert run.agent.connections == 2  # the link was not dropped for holding too much
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_the_unacknowledged_queue_is_capped_at_10000_dropping_the_oldest(tmp_path: Path) -> None:
+    sent: list[object] = []
+    queue = playback.Playback(
+        data_dir=tmp_path,
+        send=sent.append,
+        now=lambda: T0,
+        monotonic=lambda: 0.0,
+        clock_synced=lambda: True,
+    )
+    events = [ended(n) for n in range(playback.MAX_UNACKED + 5)]
+    for event in events:
+        queue._emit_ended(event)
+    kept = queue.unacked()
+    assert len(kept) == playback.MAX_UNACKED
+    assert kept[0] == events[5] and kept[-1] == events[-1]
+    queue.ack([events[5].id, events[6].id, events[0].id])
+    assert len(queue.unacked()) == playback.MAX_UNACKED - 2
+
+
+def test_a_video_that_stops_advancing_stops_the_watchdog(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(playback, "VIDEO_STALL", 0.5)
+    build_deployment(data_dir, [media("video", b"STALL")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: "WATCHDOG=1" in run.notes)  # on screen: healthy at first
+        await asyncio.sleep(1.8)
+        run.notes.clear()
+        await asyncio.sleep(1.3)
+        assert "WATCHDOG=1" not in run.notes
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_playing_video_keeps_the_watchdog_going(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(playback, "VIDEO_STALL", 0.5)
+    build_deployment(data_dir, [media("video", LONG_VIDEO)])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: "WATCHDOG=1" in run.notes)
+        await asyncio.sleep(1.8)
+        run.notes.clear()
+        await eventually(lambda: "WATCHDOG=1" in run.notes, timeout=2.0)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
