@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -20,7 +21,7 @@ from signora_common.ipc import (
     Status,
     encode,
 )
-from signora_renderer import health
+from signora_renderer import health, screens
 from signora_renderer.agent_link import AgentLink
 from signora_renderer.main import Controller, Fatal, main
 from signora_renderer.mpv import Mpv
@@ -110,7 +111,7 @@ def test_starts_on_black_and_reports_to_systemd_and_the_agent(
     async def body(run: Run) -> None:
         await eventually(lambda: "WATCHDOG=1" in run.notes)
         assert run.notes[0] == "READY=1"
-        assert loads(mpv_commands, run, "black") == 1
+        assert loads(mpv_commands, run, "standby") == 1
         await eventually(lambda: any(s.display.connected for s in run.statuses()))
         hello = run.agent.received[0]
         assert hello == Hello(renderer_version="1.0.0", mpv_version="0.40.0", pid=os.getpid())
@@ -183,11 +184,40 @@ def test_idle_screen_is_drawn_rotated(
 
         # Back to black (wipe), then idle again: the PNG is reused, only reloaded.
         run.agent.send(encode(ShowBlack()))
-        await eventually(lambda: loads(mpv_commands, run, "black") == 2)
+        await eventually(lambda: loads(mpv_commands, run, "standby") == 2)
         written = (run.screens / "idle.png").stat().st_mtime_ns
         run.agent.send(encode(IDLE))
         await eventually(lambda: loads(mpv_commands, run, "idle") == 2)
         assert (run.screens / "idle.png").stat().st_mtime_ns == written
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_standby_screen_follows_the_rotation_of_the_last_idle(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    async def body(run: Run) -> None:
+        await eventually(lambda: loads(mpv_commands, run, "standby") == 1)
+        landscape = (run.screens / "standby.png").read_bytes()
+        assert Image.open(run.screens / "standby.png").size == (1920, 1080)
+
+        run.agent.send(encode(IDLE.model_copy(update={"rotation": 270})))
+        await eventually(lambda: loads(mpv_commands, run, "idle") == 1)
+        run.agent.send(encode(ShowBlack()))
+        await eventually(lambda: loads(mpv_commands, run, "standby") == 2)
+        rotated = (run.screens / "standby.png").read_bytes()
+        assert rotated != landscape
+        assert (
+            Image.open(io.BytesIO(rotated)).tobytes() == screens.render_standby(270).image.tobytes()
+        )
+        await eventually(lambda: run.statuses()[-1].state == "black")
+
+        # A new pairing starts over: standby is landscape again.
+        run.agent.send(encode(PAIRING))
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 1)
+        run.agent.send(encode(ShowBlack()))
+        await eventually(lambda: loads(mpv_commands, run, "standby") == 3)
+        assert (run.screens / "standby.png").read_bytes() == landscape
 
     run_controller(run_dir, fake_mpv_args, fake_agent, body)
 
@@ -290,9 +320,9 @@ def test_respawn_retries_while_mpv_fails_to_start(
         return attempt
 
     async def body(run: Run) -> None:
-        await eventually(lambda: loads(mpv_commands, run, "black") == 1)
+        await eventually(lambda: loads(mpv_commands, run, "standby") == 1)
         run.mpv().process.kill()
-        await eventually(lambda: loads(mpv_commands, run, "black") == 2)
+        await eventually(lambda: loads(mpv_commands, run, "standby") == 2)
         assert len(calls) == 4
 
     run_controller(run_dir, fake_mpv_args, fake_agent, body, start_mpv=flaky)

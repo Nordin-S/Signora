@@ -469,7 +469,7 @@ class Playback:
         self._stale = None
         self._fallback_since = self._monotonic()
         if deployment.fallback is None:
-            self.mode = "fallback_black"  # the controller shows black.png
+            self.mode = "fallback_black"  # the controller shows standby.png
             return
         self.mode = "fallback_image"
         path = str(deployment.fallback)
