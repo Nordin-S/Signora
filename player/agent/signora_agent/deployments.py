@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import stat
+import threading
 from dataclasses import dataclass
 from pathlib import Path, PurePath
 
@@ -91,6 +92,14 @@ class Deployments:
         # ... and whether the renderer confirmed `active` in this run. Only a confirmed
         # deployment is reported (api-spec.md §8.2).
         self.confirmed = False
+        # Held by every operation that moves a link and by the protected-set snapshot, so that the
+        # snapshot never sees `active` and `previous` from different moments (a `fall_back`
+        # between the two reads would leave the deployment about to play unprotected). Every
+        # change after a snapshot only promotes a deployment it already protects: `fall_back`
+        # and `boot_check` move `previous` to `active`, `switch` moves `active` to `previous` and
+        # a staged deployment (held, and the sync's own manifest) to `active`, `revert` restores
+        # what a snapshot saw, and removing a link protects nothing new.
+        self._links = threading.RLock()
         self._staging: str | None = None  # the directory being staged or activated: gc keeps it
 
     # Reading
@@ -155,9 +164,55 @@ class Deployments:
             found.update(ref.hex for ref in manifest.assets().values())
         return found
 
-    # Boot check
+    def protected_checksums(self) -> set[str] | None:
+        """The hex of every file that `active`, `previous` and a staging deployment name (items
+        and fallback), read from the links and manifests on disk, never from memory (player-spec
+        §6.5). None when a linked manifest cannot be read: the caller cannot tell what is safe
+        and must evict nothing. A link that does not exist protects nothing."""
+        with self._links:
+            names = {_name_of(self._link_target(link)) for link in (ACTIVE, PREVIOUS)}
+            staging = self._staging
+        found: set[str] = set()
+        for name in names | {staging}:
+            if name is None:
+                continue
+            try:
+                with (self._root / name / "manifest.json").open("rb") as file:
+                    manifest = parse_manifest(file.read(MAX_MANIFEST_BYTES + 1))
+            except FileNotFoundError:
+                if name == staging:
+                    continue  # not written yet: sync passes the manifest it is syncing itself
+                return None
+            except (OSError, ManifestError):
+                return None
+            found.update(ref.hex for ref in manifest.assets().values())
+        return found
+
+    # Operations that move links hold `_links` for their whole length.
 
     def boot_check(self) -> None:
+        with self._links:
+            return self._boot_check()
+
+    def forget_all(self) -> None:
+        with self._links:
+            return self._forget_all()
+
+    def fall_back(self) -> Deployed | None:
+        with self._links:
+            return self._fall_back()
+
+    def switch(self, name_hash: str) -> Switch:
+        with self._links:
+            return self._switch(name_hash)
+
+    def revert(self, switch: Switch) -> None:
+        with self._links:
+            return self._revert(switch)
+
+    # Boot check
+
+    def _boot_check(self) -> None:
         """`active` that is not a complete deployment falls back to `previous`; neither valid
         leaves no link, so the renderer shows idle or the fallback. Then gc."""
         active, previous = self._read_link(ACTIVE), self._read_link(PREVIOUS)
@@ -173,7 +228,7 @@ class Deployments:
         self.active, self.previous, self.confirmed = active, previous, False
         self.gc()
 
-    def forget_all(self) -> None:
+    def _forget_all(self) -> None:
         """A device that paired again has no content (player-spec.md §7.3): no links, nothing
         reported, gc removes the directories."""
         self._unlink(ACTIVE)
@@ -182,7 +237,7 @@ class Deployments:
         self.confirmed = False
         self.gc()
 
-    def fall_back(self) -> Deployed | None:
+    def _fall_back(self) -> Deployed | None:
         """`active` failed on the renderer: `previous` becomes `active` (and is no longer a
         rollback target), or, without one, no link is left. Returns the new `active`."""
         if self.previous is not None:
@@ -224,7 +279,7 @@ class Deployments:
 
     # Activation
 
-    def switch(self, name_hash: str) -> Switch:
+    def _switch(self, name_hash: str) -> Switch:
         """`previous` ← the old `active`, `active` ← the deployment, each by symlink and rename,
         then fsync of the data directory (§8.2)."""
         target = _target(hex_of(name_hash))
@@ -246,7 +301,7 @@ class Deployments:
             raise
         return switch
 
-    def revert(self, switch: Switch) -> None:
+    def _revert(self, switch: Switch) -> None:
         """Undoes `switch`: `active` back to the old deployment (or none), then `previous` to what
         it was. Between the two steps `previous` equals `active`, which is still complete."""
         if not switch.changed:

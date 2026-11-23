@@ -173,6 +173,7 @@ class Agent:
                 stage=activator.stage,
                 on_cached=activator.activate,
                 resume=activator.resume,
+                protected=deployments.protected_checksums,
                 active_hash=lambda: (
                     deployments.active.manifest_hash if deployments.active else None
                 ),
