@@ -449,7 +449,7 @@ The player should:
 5. Continue looping indefinitely.
 6. Skip an item that fails to play, report the error, and continue with the next item.
 7. Report playback status to the backend.
-8. Show the organization's fallback screen (logo or black) when the playlist is empty or every item fails; never show a desktop, terminal or error dialog.
+8. Show the organization's fallback screen when the playlist is empty or every item fails: the organization's own image, or by default the Signora wallpaper, which the organization can replace in its settings; never show a desktop, terminal or error dialog.
 9. Before pairing, show the pairing code; after pairing but before the first deployment, show an idle screen with the device name.
 
 The playlist should support item-level overrides without modifying the underlying advertisement.

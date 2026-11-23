@@ -633,7 +633,7 @@ The pairing-state and revocation responses (`409`, `410`, `403`) are only return
     "checkInIntervalSeconds": 30,
     "inventoryIntervalSeconds": 900,
     "playbackUploadIntervalSeconds": 300,
-    "fallback": { "checksum": "sha256:77aa...", "mimeType": "image/jpeg" }  // or null (black)
+    "fallback": { "checksum": "sha256:77aa...", "mimeType": "image/jpeg" }  // or null (the player's standby screen)
   },
   "device": { "name": "Entrance TV", "rotation": 90 }   // current settings, for the idle screen
 }
