@@ -87,6 +87,15 @@ class RendererLink:
         self.wanted = manifest_hash
         self._send(Activate(manifest_hash=manifest_hash))
 
+    def stop_playback(self) -> None:
+        """Nothing is to play (a first deployment that failed): the renderer stops whatever it
+        started, and the next `show_idle` brings back the idle screen. Sent even when the last
+        screen asked for was black already."""
+        self.stop_waiting()
+        self.wanted = None
+        self.screen = ShowBlack()
+        self._send(self.screen)
+
     def activate_and_wait(self, manifest_hash: str) -> asyncio.Future[Activated | ActivationFailed]:
         """`activate`, and a future for the renderer's answer to exactly this hash. An answer for
         any other hash (a superseded `activate` is answered `active_mismatch`) is ignored. The

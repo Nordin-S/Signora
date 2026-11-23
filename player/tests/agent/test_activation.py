@@ -25,10 +25,11 @@ from signora_agent.activation import Activator
 from signora_agent.api import DeviceApi
 from signora_agent.cache import Cache
 from signora_agent.checkin import CheckIn
-from signora_agent.config import ServerState
+from signora_agent.config import ServerState, Settings
 from signora_agent.db import Database
-from signora_agent.deployments import Deployments
+from signora_agent.deployments import Deployed, Deployments
 from signora_agent.ipc import RendererLink
+from signora_agent.main import Agent
 from signora_agent.sync import CachedManifest, Desired, SyncEngine, SyncFailure
 from signora_common.ipc import (
     Activate,
@@ -39,6 +40,7 @@ from signora_common.ipc import (
     Network,
     ShowBlack,
     ShowIdle,
+    ShowPairing,
     Status,
     decode_agent_message,
     encode,
@@ -491,6 +493,7 @@ async def test_gc_keeps_active_previous_and_the_staging_deployment_only(rig: Any
         (r.data_dir / "deployments" / ("f" * 64)).mkdir()
         (r.data_dir / "deployments" / "stray-file").write_text("x")
         await r.activator.stage(staging)
+        r.deployments.hold(staging.manifest_hash)
         r.deployments.gc()
         assert r.directories() == {
             a.manifest_hash[7:],
@@ -608,7 +611,9 @@ def power_cut_at(step: int | None, counter: list[int]) -> Iterator[None]:
 
 def stage_and_switch(data_dir: Path, cached: CachedManifest) -> None:
     deployments = Deployments(data_dir)
+    deployments.boot_check()
     deployments.stage(cached)
+    deployments.hold(cached.manifest_hash)
     deployments.switch(cached.manifest_hash)
     deployments.end_staging()
     deployments.gc()
@@ -667,6 +672,7 @@ async def test_a_power_cut_while_reverting_leaves_a_complete_active(rig: Any) ->
         for step in [None, *range(30)]:
             reset(r.data_dir, a)
             deployments = Deployments(r.data_dir)
+            deployments.boot_check()
             deployments.stage(b)
             switch = deployments.switch(b.manifest_hash)
             counter = [0]
@@ -899,3 +905,224 @@ async def test_the_check_in_reports_active_and_previous(rig: Any, clock: Any) ->
             "deploymentId": a.deployment_id,
             "manifestHash": a.manifest_hash,
         }
+
+
+# Review round: re-pairing, partial switches, storage errors, resume
+
+
+async def test_a_device_that_pairs_again_keeps_no_content(
+    tmp_path: Path, server: Any, clock: Any
+) -> None:
+    data_dir = tmp_path / "data"
+    stage_and_switch(data_dir, build(data_dir, 1))
+    link = RendererLink(Path("/nonexistent/agent.sock"))
+    api = DeviceApi(
+        "https://device.example.com", "Signora-Player/1.0.0 (test)", transport=server.transport()
+    )
+    agent = Agent(
+        Settings("https://device.example.com", "app.example.com"),
+        data_dir,
+        api,
+        link,
+        clock,
+        player_version="1.0.0",
+        media_transport=server.storage.transport(),
+    )
+    task = asyncio.create_task(agent.run())
+    try:
+        await eventually(lambda: isinstance(link.screen, ShowPairing))
+        server.claim()
+        await eventually(lambda: isinstance(link.screen, ShowIdle))
+        assert (link_name(data_dir, "active"), link_name(data_dir, "previous")) == (None, None)
+        assert list((data_dir / "deployments").iterdir()) == []
+        assert link.wanted is None
+        await eventually(lambda: server.bodies("/device/v1/check-in"))
+        assert server.bodies("/device/v1/check-in")[-1]["active"] is None
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await api.aclose()
+
+
+async def test_a_switch_that_fails_half_way_is_restored_from_memory_later(
+    rig: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig() as r:
+        a, b = r.build(1), r.build(2)
+        await r.deploy(a)
+        await r.activator.stage(b)
+        real = Deployments._point
+        calls = [0]
+
+        def broken(self: Deployments, link: str, target: str) -> None:
+            calls[0] += 1
+            if calls[0] == 2:  # active's replace lands, then its fsync fails
+                real(self, link, target)
+                raise OSError(5, "Input/output error")
+            if calls[0] > 2:  # and the revert cannot write at all
+                raise OSError(5, "Input/output error")
+            real(self, link, target)
+
+        monkeypatch.setattr(Deployments, "_point", broken)
+        with pytest.raises(SyncFailure) as caught:
+            await r.activator.activate(b)
+        assert caught.value.code == "storage_error"
+        assert r.links()[0] == b.manifest_hash  # the revert failed as well: disk names the new one
+        assert r.deployments.active.manifest_hash == a.manifest_hash  # type: ignore[union-attr]
+        monkeypatch.setattr(Deployments, "_point", real)
+        # The retry starts from memory: the renderer refuses b, and everything goes back to a.
+        r.renderer.behavior = "failed"
+        with pytest.raises(SyncFailure) as caught:
+            await r.activator.activate(b)
+        assert caught.value.code == "activation_failed"
+        assert r.links()[0] == a.manifest_hash
+
+
+async def test_a_rollback_that_cannot_write_is_a_storage_error_not_a_crash(
+    rig: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig() as r:
+        a, b = r.build(1), r.build(2)
+        await r.deploy(a)
+        await r.activator.stage(b)
+        r.renderer.behavior = "failed"
+
+        def broken(switch: Any) -> None:
+            raise OSError(30, "Read-only file system")
+
+        monkeypatch.setattr(r.deployments, "revert", broken)
+        with pytest.raises(SyncFailure) as caught:
+            await r.activator.activate(b)
+        assert caught.value.code == "storage_error"
+        assert r.link.wanted == a.manifest_hash
+
+
+async def test_a_failed_staging_releases_the_directory_and_survives_a_cache_error(
+    rig: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with rig() as r:
+        cached = r.build(1)
+        ref = next(iter(cached.assets.values()))
+        r.cache.path(ref).unlink()
+
+        def broken(hex_digest: str) -> None:
+            raise OSError(5, "Input/output error")
+
+        monkeypatch.setattr(r.cache, "drop", broken)
+        with pytest.raises(SyncFailure) as caught:
+            await r.activator.stage(cached)
+        assert caught.value.code == "checksum_mismatch"
+        assert r.deployments._staging is None
+        r.deployments.gc()
+        assert r.directories() == set()  # the half-staged directory is garbage again
+
+
+async def test_the_extra_wait_is_capped_at_one_hour(rig: Any) -> None:
+    async with rig() as r:
+        a = r.build(1)
+        await r.deploy(a)
+        r.deployments.active = Deployed(a.deployment_id, a.manifest_hash, 86_400.0)
+        r.link.status = playing(a)
+        assert r.activator.wait_seconds() == 60 + 3600
+
+
+async def test_a_deployment_is_reported_only_after_the_renderer_confirmed_it(rig: Any) -> None:
+    async with rig() as r:
+        a = r.build(1)
+        stage_and_switch(r.data_dir, a)
+        d = fresh(r)
+        assert d.active is not None and d.reported() == (None, None)  # on disk, not confirmed
+        r.activator._deployments = d
+        assert await r.activator.resume() == []
+        active = d.reported()[0]
+        assert active is not None and active.manifest_hash == a.manifest_hash
+
+
+async def test_a_boot_deployment_the_renderer_refuses_falls_back_to_previous(rig: Any) -> None:
+    async with rig() as r:
+        a, b = r.build(1), r.build(2)
+        await r.deploy(a)
+        await r.deploy(b)
+        d = fresh(r)
+        r.activator._deployments = d
+        answers = iter(["failed", "activated"])
+
+        def answer(manifest_hash: str) -> None:
+            if next(answers) == "failed":
+                reason = "file_missing"
+                r.renderer.send(ActivationFailed(manifest_hash=manifest_hash, reason=reason))
+            else:
+                r.renderer.send(Activated(manifest_hash=manifest_hash))
+
+        r.renderer._answer = answer  # type: ignore[method-assign]
+        failed = await r.activator.resume()
+        assert failed == [(b.deployment_id, b.manifest_hash, "file_missing")]
+        assert r.links() == (a.manifest_hash, None)
+        active, previous = d.reported()
+        assert active is not None and active.manifest_hash == a.manifest_hash
+        assert previous is None
+
+
+async def test_a_boot_deployment_nobody_can_play_leaves_idle(rig: Any) -> None:
+    async with rig() as r:
+        a = r.build(1)
+        await r.deploy(a)
+        d = fresh(r)
+        r.activator._deployments = d
+        r.renderer.behavior = "failed"
+        r.renderer.received.clear()
+        failed = await r.activator.resume()
+        assert [f[1] for f in failed] == [a.manifest_hash]
+        assert r.links() == (None, None) and d.reported() == (None, None)
+        await eventually(lambda: any(isinstance(m, ShowBlack) for m in r.renderer.received))
+
+
+async def test_the_engine_reports_and_backs_off_a_boot_deployment_that_failed(
+    rig: Any, server: Any, clock: Any
+) -> None:
+    async with rig() as r:
+        api = DeviceApi(
+            "https://device.example.com",
+            "Signora-Player/1.0.0 (test)",
+            transport=server.transport(),
+        )
+        media = httpx.AsyncClient(transport=server.storage.transport())
+
+        async def resume() -> list[tuple[str, str, str]]:
+            return [(str(uuid4()), "sha256:" + "ab" * 32, "file_missing")]
+
+        engine = SyncEngine(
+            api,
+            StubTokens(),  # type: ignore[arg-type]
+            clock,
+            r.cache,
+            r.db,
+            media,
+            resume=resume,
+        )
+        task = asyncio.create_task(engine.run())
+        try:
+            await eventually(lambda: server.sync_reports())
+            report = server.sync_reports()[-1]
+            assert (report["state"], report["errorCode"]) == ("failed", "activation_failed")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await media.aclose()
+            await api.aclose()
+
+
+async def test_staged_is_reported_only_after_the_directory_is_staged(
+    engine_rig: Any, server: Any
+) -> None:
+    async with engine_rig() as (_r, engine):
+
+        async def failing(cached: CachedManifest) -> None:
+            raise SyncFailure("storage_error", "disk full")
+
+        engine._stage = failing
+        engine.request(publish(server, 1), None)
+        await eventually(
+            lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "failed"
+        )
+        assert "staged" not in [report["state"] for report in server.sync_reports()]

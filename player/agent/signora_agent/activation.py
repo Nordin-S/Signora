@@ -38,7 +38,8 @@ from signora_common.ipc import Activated, ActivationFailed
 
 log = logging.getLogger(__name__)
 
-BASE_WAIT = 60.0  # seconds, plus the longest item of the outgoing manifest
+BASE_WAIT = 60.0  # seconds, plus the longest item of the outgoing manifest ...
+MAX_ITEM_WAIT = 3600.0  # ... up to this much of it
 MAX_REASON = 200
 
 
@@ -58,10 +59,10 @@ class Activator:
         self._timer = timer or clock.sleep  # tests stand in for the wait
 
     def wait_seconds(self) -> float:
-        """60 s plus the longest item of the manifest on screen, when one is."""
+        """60 s plus the longest item of the manifest on screen (at most 1 h of it), when one is."""
         status, active = self._link.status, self._deployments.active
         if active is not None and status is not None and status.state == "playing":
-            return BASE_WAIT + active.longest_item_seconds
+            return BASE_WAIT + min(active.longest_item_seconds, MAX_ITEM_WAIT)
         return BASE_WAIT
 
     async def stage(self, cached: CachedManifest) -> None:
@@ -69,7 +70,10 @@ class Activator:
             await self._shielded("staging", self._deployments.stage, cached)
         except StagingError as error:
             # Evicted or damaged since the plan: forget it, so the retry fetches it again.
-            await blocking("cache", self._cache.drop, str(error))
+            try:
+                await blocking("cache", self._cache.drop, str(error))
+            except OSError as drop_error:
+                log.warning("could not drop a damaged cache file: %s", drop_error.strerror)
             raise SyncFailure("checksum_mismatch", "a cached file is missing or damaged") from None
         except OSError as error:
             raise SyncFailure("storage_error", error.strerror or "I/O error") from None
@@ -80,6 +84,7 @@ class Activator:
         deployments, link = self._deployments, self._link
         wait = self.wait_seconds()
         old = deployments.active
+        deployments.hold(cached.manifest_hash)
         switching = asyncio.ensure_future(
             blocking("activation", deployments.switch, cached.manifest_hash)
         )
@@ -141,6 +146,9 @@ class Activator:
         not awaited: it comes at once or at the next item boundary, and nobody needs it."""
         try:
             await self._shielded("activation", self._deployments.revert, switch)
+        except OSError as error:
+            # The next activation restores from memory (`Deployments.switch`), so this is retried.
+            raise SyncFailure("storage_error", error.strerror or "I/O error") from None
         finally:
             self._want(old)
 
@@ -151,13 +159,45 @@ class Activator:
             log.error("could not put the old deployment back: %s", error.strerror)
         # The renderer may already have switched. It keeps playing until the next `activate`,
         # which the agent sends after the restart (`link.activate` for `active`).
-        self._link.wanted = old.manifest_hash if old else None
+        self._want(old)
 
     def _want(self, old: Deployed | None) -> None:
         if old is not None:
             self._link.activate(old.manifest_hash)
         else:
-            self._link.wanted = None  # nothing to play: the renderer keeps its screen
+            # Nothing to go back to: a renderer that already started the new deployment (or
+            # will, at the next item boundary) is told to stop.
+            self._link.stop_playback()
+
+    async def resume(self) -> list[tuple[str, str, str]]:
+        """Boot: the renderer is asked to play `active` and must confirm it, like any activation
+        (nothing is reported as active before). A deployment it cannot play falls back to
+        `previous`, or to nothing. Returns the deployments that failed, with their reasons, for
+        the engine to report and back off."""
+        deployments = self._deployments
+        failed: list[tuple[str, str, str]] = []
+        while (active := deployments.active) is not None:
+            while not self._link.connected:  # no renderer, nothing to confirm yet
+                await self._clock.sleep(1.0)
+            reason = await self._ask_and_stop(active.manifest_hash)
+            if reason is None:
+                deployments.confirmed = True
+                return failed
+            failed.append((active.deployment_id, active.manifest_hash, reason))
+            try:
+                await self._shielded("activation", deployments.fall_back)
+            except OSError as error:
+                log.error("could not fall back to previous: %s", error.strerror)
+                return failed
+            if deployments.active is None:
+                self._link.stop_playback()
+        return failed
+
+    async def _ask_and_stop(self, manifest_hash: str) -> str | None:
+        try:
+            return await self._ask(manifest_hash, self.wait_seconds())
+        finally:
+            self._link.stop_waiting()
 
     async def _after(self, cached: CachedManifest) -> None:
         """Bookkeeping once the manifest is on screen. A failure here is not an activation

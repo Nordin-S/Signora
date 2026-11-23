@@ -83,6 +83,7 @@ class Agent:
         # A paired device shows its name at once, also when it starts offline.
         await show_idle(self._link, state)
         token = None if created else await authenticate(self._api, identity, self._clock)
+        paired = token is None
         if token is None:
             # A new pairing, maybe as another device: forget the old name (PAIR-3).
             await blocking("agent-config.json", state.clear)
@@ -129,10 +130,11 @@ class Agent:
             await blocking("cache", cache.reconcile)
             # The boot check (sync-protocol.md §8.2): a broken `active` falls back to `previous`.
             deployments = Deployments(self._data_dir)
-            await blocking("boot check", deployments.boot_check)
-            if deployments.active is not None:
-                # Also after a new pairing, where the renderer was told to stop playing.
-                self._link.activate(deployments.active.manifest_hash)
+            if paired:
+                # A device that paired again has no content (player-spec.md §7.3).
+                await blocking("deployments", deployments.forget_all)
+            else:
+                await blocking("boot check", deployments.boot_check)
             activator = Activator(deployments, self._link, cache, db, self._clock)
             engine = SyncEngine(
                 self._api,

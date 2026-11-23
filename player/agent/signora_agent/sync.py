@@ -3,12 +3,13 @@
 
 One sync at a time, in its own task, independent of the check-in timer. The check-in loop calls
 `request()` with every reply; the engine fetches the manifest, verifies it, plans what is missing,
-checks the space, downloads and then hands a `CachedManifest` to `on_cached`. That callbacks are the
-seam for staging and activation (`deployments.py`, `activation.py`): the engine writes no staging
-directory, `ready` marker or `active` link itself, and a sync that is already in `stage` or
+checks the space, downloads and then hands a `CachedManifest` to `stage` and `on_cached`. Those
+callbacks are the seam for staging and activation (`deployments.py`, `activation.py`): the
+engine writes no staging directory, `ready` marker or `active` link itself, and a sync that is
+already in `stage` or
 `on_cached` is never aborted. The backoff of a manifest is forgotten only once it is active.
 
-    Idle → FetchingManifest → Planning → Downloading → Staged → on_cached
+    Idle → FetchingManifest → Planning → Downloading → (cached) → stage → Staged → on_cached
               any state → Idle when `desired` changes (verified files stay in the cache)
               any state → Failed, retried after the backoff of that manifest hash
 
@@ -129,6 +130,9 @@ class CachedManifest:
 # Both may raise SyncFailure: the sync ends there and is retried after the manifest's backoff.
 Stage = Callable[[CachedManifest], Awaitable[None]]  # write deployments/<hex>, mark it `ready`
 OnCached = Callable[[CachedManifest], Awaitable[None]]  # activate it; returns once it is on screen
+# Boot: asks the renderer to play what `active` names; returns the deployments it could not play
+# (deployment ID, manifest hash, reason), which the engine reports and backs off.
+Resume = Callable[[], Awaitable[list[tuple[str, str, str]]]]
 
 
 @dataclass(frozen=True)
@@ -212,12 +216,14 @@ class SyncEngine:
         allow_http: bool = False,
         stage: Stage | None = None,
         on_cached: OnCached | None = None,
+        resume: Resume | None = None,
         active_hash: Callable[[], str | None] = lambda: None,
     ) -> None:
         self._api, self._tokens, self._clock = api, tokens, clock
         self._cache, self._db, self._media = cache, db, media
         self._allow_http = allow_http
         self._stage, self._on_cached, self._active_hash = stage, on_cached, active_hash
+        self._resume = resume
         self._desired: Desired | None = None
         self._fallback: FallbackRef | None = None
         self._changed = asyncio.Event()  # `desired` changed: aborts a running manifest sync
@@ -274,6 +280,12 @@ class SyncEngine:
         reporter = asyncio.create_task(self._reporter())
         persister = asyncio.create_task(self._persister())
         try:
+            if self._resume is not None:
+                for deployment_id, checksum, reason in await self._resume():
+                    await self._failed(
+                        _Run(Desired(deployment_id, checksum)),
+                        SyncFailure("activation_failed", reason),
+                    )
             while True:
                 try:
                     await self._step()
@@ -326,8 +338,9 @@ class SyncEngine:
         try:
             if self._stage is not None:
                 await self._stage(cached)
-                if self._desired != desired:  # superseded while staging: activate the newer one
-                    return
+            if self._desired != desired:  # superseded while staging: sync the newer one
+                return
+            self.publish(run.report("staged"), urgent=True, persist=True)
             if self._on_cached is not None:
                 # Not abortable: activation is not undone by a newer `desired` mid-way (§5).
                 await self._on_cached(cached)
@@ -471,7 +484,6 @@ class SyncEngine:
             # The check-in loop finds out for itself; the sync just waits its backoff.
             raise SyncFailure("unauthorized", "no access token", reportable=False) from None
         cached = CachedManifest(desired.deployment_id, desired.manifest_hash, raw, manifest, assets)
-        self.publish(run.report("staged"), urgent=True, persist=True)
         return cached
 
     async def _download(self, run: _Run, downloader: Downloader) -> None:

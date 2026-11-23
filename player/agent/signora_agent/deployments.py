@@ -85,8 +85,12 @@ class Deployments:
         self._data_dir = data_dir
         self._root = data_dir / "deployments"
         self._media = data_dir / "cache" / "sha256"
-        self.active: Deployed | None = None  # reported: confirmed by the renderer
+        # What the links name (the truth `switch` and `revert` work from) ...
+        self.active: Deployed | None = None
         self.previous: Deployed | None = None
+        # ... and whether the renderer confirmed `active` in this run. Only a confirmed
+        # deployment is reported (api-spec.md §8.2).
+        self.confirmed = False
         self._staging: str | None = None  # the directory being staged or activated: gc keeps it
 
     # Reading
@@ -130,6 +134,11 @@ class Deployments:
         name = _name_of(self._link_target(link))
         return self._inspect(name) if name else None
 
+    def reported(self) -> tuple[Deployed | None, Deployed | None]:
+        """(`active`, `previous`) as the check-in names them: nothing until the renderer has
+        confirmed `active` in this run."""
+        return (self.active, self.previous) if self.confirmed else (None, None)
+
     # Boot check
 
     def boot_check(self) -> None:
@@ -140,13 +149,35 @@ class Deployments:
             if previous is not None:
                 log.warning("active is not a complete deployment; falling back to previous")
                 self._point(ACTIVE, _target(hex_of(previous.manifest_hash)))
-                active = previous
+                active, previous = previous, None  # one deployment is not its own rollback
             else:
                 self._unlink(ACTIVE)
         if previous is None:
             self._unlink(PREVIOUS)
-        self.active, self.previous = active, previous
+        self.active, self.previous, self.confirmed = active, previous, False
         self.gc()
+
+    def forget_all(self) -> None:
+        """A device that paired again has no content (player-spec.md §7.3): no links, nothing
+        reported, gc removes the directories."""
+        self._unlink(ACTIVE)
+        self._unlink(PREVIOUS)
+        self.active = self.previous = None
+        self.confirmed = False
+        self.gc()
+
+    def fall_back(self) -> Deployed | None:
+        """`active` failed on the renderer: `previous` becomes `active` (and is no longer a
+        rollback target), or, without one, no link is left. Returns the new `active`."""
+        if self.previous is not None:
+            self._point(ACTIVE, _target(hex_of(self.previous.manifest_hash)))
+            self.active, self.previous = self.previous, None
+            self._unlink(PREVIOUS)
+        else:
+            self._unlink(ACTIVE)
+            self.active = None
+        self.confirmed = False
+        return self.active
 
     # Staging
 
@@ -155,15 +186,22 @@ class Deployments:
         then `ready` last. Raises StagingError (naming the file's hex) when a file is missing or
         has the wrong size, OSError when the disk fails."""
         name = hex_of(cached.manifest_hash)
-        self._staging = name
-        directory = self._root / name
-        directory.mkdir(mode=0o750, parents=True, exist_ok=True)
-        fsync_dir(self._root)
-        atomic_write(directory / "manifest.json", cached.raw, 0o640)
-        for ref in cached.assets.values():
-            if not self._has(ref.cache_name, ref.size_bytes):
-                raise StagingError(ref.hex)
-        atomic_write(directory / "ready", b"", 0o640)
+        self.hold(cached.manifest_hash)
+        try:
+            directory = self._root / name
+            directory.mkdir(mode=0o750, parents=True, exist_ok=True)
+            fsync_dir(self._root)
+            atomic_write(directory / "manifest.json", cached.raw, 0o640)
+            for ref in cached.assets.values():
+                if not self._has(ref.cache_name, ref.size_bytes):
+                    raise StagingError(ref.hex)
+            atomic_write(directory / "ready", b"", 0o640)
+        finally:
+            self.end_staging()
+
+    def hold(self, name_hash: str) -> None:
+        """gc keeps this deployment's directory while it is staged or being activated."""
+        self._staging = hex_of(name_hash)
 
     def end_staging(self) -> None:
         self._staging = None
@@ -174,12 +212,23 @@ class Deployments:
         """`previous` ← the old `active`, `active` ← the deployment, each by symlink and rename,
         then fsync of the data directory (§8.2)."""
         target = _target(hex_of(name_hash))
-        old, old_previous = self._link_target(ACTIVE), self._link_target(PREVIOUS)
-        changed = old != target
-        if old is not None and changed:
-            self._point(PREVIOUS, old)
-        self._point(ACTIVE, target)
-        return Switch(changed, old, old_previous)
+        # From the confirmed in-memory state, not from the links: after a switch that failed half
+        # way, the links may name the new deployment while memory still names the old one, and
+        # the old one is what a revert must restore.
+        old = _target(hex_of(self.active.manifest_hash)) if self.active else None
+        previous = _target(hex_of(self.previous.manifest_hash)) if self.previous else None
+        switch = Switch(old != target, old, previous)
+        try:
+            if old is not None and switch.changed:
+                self._point(PREVIOUS, old)
+            self._point(ACTIVE, target)
+        except OSError:
+            try:
+                self.revert(switch)  # best effort: the next switch or revert starts from memory
+            except OSError as error:
+                log.error("could not undo a partial switch: %s", error.strerror)
+            raise
+        return switch
 
     def revert(self, switch: Switch) -> None:
         """Undoes `switch`: `active` back to the old deployment (or none), then `previous` to what
@@ -200,6 +249,7 @@ class Deployments:
         if switch.changed and self.active is not None:
             self.previous = self.active
         self.active = deployed
+        self.confirmed = True
 
     def _point(self, link: str, target: str) -> None:
         path = self._data_dir / link

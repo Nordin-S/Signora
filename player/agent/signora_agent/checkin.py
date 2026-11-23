@@ -157,7 +157,10 @@ class CheckIn:
 
     def _deployed(self, which: str) -> dict[str, str] | None:
         """`active` or `previous` as the renderer last confirmed it (api-spec.md §8.2)."""
-        deployed = getattr(self._deployments, which, None)
+        if self._deployments is None:
+            return None
+        active, previous = self._deployments.reported()
+        deployed = active if which == "active" else previous
         return deployed.block() if deployed else None
 
     async def _apply(self, reply: Reply) -> None:
