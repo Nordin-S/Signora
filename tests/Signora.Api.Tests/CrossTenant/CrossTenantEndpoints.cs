@@ -119,6 +119,14 @@ internal static class CrossTenantEndpoints
         new("GET", "/api/v1/deployments/{id:guid}", w => $"/api/v1/deployments/{w.B.DeploymentId}"),
         // B's deployment, with B's device in the body: nothing is assigned.
         new("POST", "/api/v1/deployments/{id:guid}/redeploy", w => $"/api/v1/deployments/{w.B.DeploymentId}/redeploy", Body: w => new { deviceIds = new[] { w.B.DeviceId } }),
+        // Counts and lists show A alone: A's pending device, asset and deployment, never B's.
+        new("GET", "/api/v1/dashboard", _ => "/api/v1/dashboard", async (response, world, ct) =>
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<DashboardBody>(ct);
+            Assert.Equal((1, 1), (body?.Devices.Total, body?.MediaAssets));
+            Assert.Equal([world.A.DeploymentId], body?.RecentDeployments.Select(d => d.Id));
+        }),
         new("POST", "/api/v1/media/uploads", _ => "/api/v1/media/uploads", async (response, world, ct) =>
         {
             // There is no organization to pass: the asset lands in A, and so does its storage key.
@@ -149,6 +157,10 @@ internal static class CrossTenantEndpoints
     private sealed record Me(IdOnly User, IdOnly Organization);
 
     private sealed record Page(IdOnly[] Items);
+
+    private sealed record DashboardDevicesBody(int Total);
+
+    private sealed record DashboardBody(DashboardDevicesBody Devices, int MediaAssets, IdOnly[] RecentDeployments);
 
     private sealed record Problem(Dictionary<string, string[]> Errors);
 

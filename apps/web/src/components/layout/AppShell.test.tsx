@@ -38,14 +38,14 @@ describe('AppShell', () => {
   })
 
   it('navigates from the More sheet and closes it', async () => {
-    // Playlists is a real page now: it lists from the API.
+    // Devices and Playlists are real pages: they list from the API.
     vi.stubGlobal(
       'fetch',
       vi.fn(async (request: Request) =>
         Response.json(new URL(request.url).pathname === '/api/v1/me' ? owner : { items: [], nextCursor: null }),
       ),
     )
-    const router = await renderAt('/')
+    const router = await renderAt('/devices')
     await userEvent.click(within(navs().bottomBar).getByRole('button', { name: 'More' }))
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('link', { name: 'Playlists' }))
 

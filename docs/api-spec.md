@@ -181,7 +181,7 @@ With `deviceId`, the device keeps its own settings and the create fields are ign
 }
 ```
 
-The list endpoint returns the same object without `inventory`, `display.detected`, or `desired.progress`. (M3: `desired` and `pendingAssignment` are on the detail only so far; `reported.inSync` is not implemented yet, compare `reported.manifestHash` with `desired.manifestHash`.)
+The list endpoint returns the same object without `inventory`, `display.detected`, `pendingAssignment` and `desired.progress` (a compact `desired`: deployment, campaign, playlist, manifest hash, assignment time, status and error). It reads the page and the open `device_deployment` rows in one query. `reported.inSync` is `reported.manifestHash == desired.manifestHash`: `null` when nothing is assigned, `false` while the device reports another manifest or none yet; `reported` itself is `null` before the first check-in, so the list shows such a device as out of sync from `desired` alone. The detail and the list have it alike.
 
 ### 4.3 Media library
 
@@ -429,21 +429,29 @@ CI builds and signs the artifact and emits `release.json` with the fields above.
 
 ### 4.8 Dashboard
 
+`GET /api/v1/dashboard` (Viewer) answers from a fixed number of queries (seven), whatever the number of devices, in one transaction, so the parts are one state. It sets no `ETag` (nothing versioned backs it).
+
 ```json
 // GET /api/v1/dashboard
 {
-  "devices": { "total": 42, "online": 38, "offline": 2, "degraded": 1, "pending": 1 },
+  "devices": { "total": 42, "online": 38, "offline": 2, "degraded": 1, "pending": 1 },   // revoked devices are not counted
   "activeCampaigns": 5,              // campaigns with ≥ 1 open device_deployment
   "mediaAssets": 120,
-  "recentDeployments": [ { "id": "...", "campaign": "Reception", "version": 5, "createdAt": "...", "summary": { ... } } ],
-  "alerts": [                        // derived, not stored
-    { "type": "device_offline", "deviceId": "...", "deviceName": "Lobby", "since": "..." },
-    { "type": "sync_failed", "deviceId": "...", "code": "insufficient_storage", "since": "..." },
-    { "type": "display_disconnected", "deviceId": "...", "since": "..." },
-    { "type": "update_failed", "deviceId": "...", "version": "1.2.0" }
+  "recentDeployments": [             // the newest 5, newest first
+    { "id": "...", "campaign": { "id": "...", "name": "Reception" }, "version": 5, "createdAt": "...",
+      "summary": { "total": 12, "preparing": 0, "preparingFailed": 0, "pending": 1, "downloading": 1, "staged": 0, "active": 9, "failed": 1, "superseded": 0 } }
+  ],
+  "alerts": [                        // derived, not stored; the devices of the first 100 by name
+    { "type": "device_offline", "deviceId": "...", "deviceName": "Lobby", "code": null, "since": "..." },
+    { "type": "sync_failed", "deviceId": "...", "deviceName": "Cafe", "code": "insufficient_storage", "since": "..." },
+    { "type": "display_disconnected", "deviceId": "...", "deviceName": "Entrance", "code": null, "since": null }
   ]
 }
 ```
+
+- `summary` is the deployment status's summary (§4.6), counted the same way.
+- Alerts: `device_offline` for an offline device (`since` is its last check-in, else its activation); `sync_failed` for a device that is not revoked whose open `device_deployment` has failed (`code` is its error code, `since` when it failed); `display_disconnected` for a device that is online or degraded and reports no display (`since` is `null`: the device reports it without a time). A pending or revoked device has none. `update_failed` joins in M6 with the player updates.
+- `code` and `deviceName` come from devices and operators: show them as text only.
 
 ## 5. Errors
 

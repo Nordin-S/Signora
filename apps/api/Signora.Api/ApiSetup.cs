@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Signora.Api.Advertisements;
 using Signora.Api.Auth;
 using Signora.Api.Campaigns;
+using Signora.Api.Dashboard;
 using Signora.Api.Devices;
 using Signora.Api.Errors;
 using Signora.Api.Hosting;
@@ -134,6 +135,7 @@ internal static class ApiSetup
             .MapCampaignEndpoints()
             .MapDeployEndpoints()
             .MapDeploymentEndpoints()
+            .MapDashboardEndpoints()
             .MapMediaEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();
