@@ -6,9 +6,11 @@ Both names are built from a checksum's hex and its MIME type's extension, never 
 makes the two agree at startup. Eviction is M5: nothing here deletes a verified file except to
 repair a mismatch.
 
-All methods block (files, SQLite): call them through `watchdog.blocking`.
+All methods block (files, SQLite): call them through `watchdog.blocking`, except `verify`, which
+is a coroutine that does its own threading.
 """
 
+import hashlib
 import logging
 import os
 import re
@@ -16,17 +18,22 @@ import shutil
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any, Literal
 
 from signora_agent.db import Database
 from signora_agent.timing import Clock
+from signora_agent.watchdog import blocking
 from signora_common.manifest import EXTENSIONS, AssetRef
 
 log = logging.getLogger(__name__)
+
+Verdict = Literal["ok", "bad", "missing", "error"]
 
 # Eviction keeps this share of the partition free (sync-protocol.md §7); a sync that cannot fit
 # without going below it fails with `insufficient_storage`.
 FREE_RESERVE = 0.15
 STALE_PART_SECONDS = 7 * 24 * 3600
+VERIFY_CHUNK = 4 * 1024 * 1024  # `verify` reads and hashes this much per thread hop
 
 _MEDIA_FILE = re.compile(rf"^[0-9a-f]{{64}}\.({'|'.join(EXTENSIONS.values())})$")
 _PART_FILE = re.compile(r"^[0-9a-f]{64}\.part$")
@@ -60,10 +67,12 @@ class Cache:
         full hash was checked when it was downloaded (sync-protocol.md §7). A file of the wrong
         size is corrupt and removed, so the next plan fetches it again."""
         rows = self._db.run(
-            "SELECT ext, size_bytes FROM cache_entry WHERE checksum = ?", (ref.hex,)
+            "SELECT ext, size_bytes, repair FROM cache_entry WHERE checksum = ?", (ref.hex,)
         )
         if not rows:
             return False
+        if rows[0][2]:
+            return False  # flagged by `verify`: the file stays until a download replaces it
         path = self.path(ref)
         try:
             ok = rows[0][0] == EXTENSIONS[ref.mime_type] and path.stat().st_size == ref.size_bytes
@@ -85,7 +94,8 @@ class Cache:
         return ref if self.has(ref) else None
 
     def add(self, ref: AssetRef) -> None:
-        """Indexes a file that was just verified and renamed into place."""
+        """Indexes a file that was just verified and renamed into place. A row that was flagged
+        for repair is replaced, which clears the flag."""
         now = self._clock.now().isoformat()
         self._db.run(
             "INSERT OR REPLACE INTO cache_entry"
@@ -108,6 +118,50 @@ class Cache:
             if ext in EXTENSIONS.values():
                 (self.media_dir / f"{hex_digest}.{ext}").unlink(missing_ok=True)
         self._db.run("DELETE FROM cache_entry WHERE checksum = ?", (hex_digest,))
+
+    async def verify(self, hex_digest: str) -> Verdict:
+        """Re-hashes a cached file (sync-protocol.md §13.1) and returns what it found:
+
+        - `ok`: it hashes to its name.
+        - `bad`: a completed hash differs. The row is flagged `repair` and the file stays, so the
+          renderer and the boot check keep working until a verified download replaces it.
+        - `missing`: no such file (or no usable row); the row is dropped, as `has` would.
+        - `error`: any other I/O error. Nothing changes: a transient error must not cost a file.
+
+        The hash runs in a thread one chunk at a time, so the event loop stays free and a cancel
+        (shutdown) stops between chunks with nothing half done."""
+        rows = await blocking(
+            "cache",
+            self._db.run,
+            "SELECT ext, added_at FROM cache_entry WHERE checksum = ?",
+            (hex_digest,),
+        )
+        if not rows or rows[0][0] not in EXTENSIONS.values():
+            await blocking("cache", self.drop, hex_digest)
+            return "missing"
+        verdict = await _rehash(self.media_dir / f"{hex_digest}.{rows[0][0]}", hex_digest)
+        if verdict == "bad":
+            log.warning(
+                "cache file %s… failed re-verification; flagged for repair", hex_digest[:12]
+            )
+            # Only the row that was hashed: a download that replaced the file meanwhile reset it.
+            await blocking(
+                "cache",
+                self._db.run,
+                "UPDATE cache_entry SET repair = 1 WHERE checksum = ? AND added_at = ?",
+                (hex_digest, rows[0][1]),
+            )
+        elif verdict == "missing":
+            await blocking("cache", self.drop, hex_digest)
+        return verdict
+
+    def flagged(self, hex_digest: str) -> bool:
+        """The file failed re-verification and its repair is pending."""
+        rows = self._db.run("SELECT repair FROM cache_entry WHERE checksum = ?", (hex_digest,))
+        return bool(rows and rows[0][0])
+
+    def repairs(self) -> set[str]:
+        return {row[0] for row in self._db.run("SELECT checksum FROM cache_entry WHERE repair = 1")}
 
     def free_for_download(self) -> int:
         """Bytes a sync may add without taking the partition below its free reserve."""
@@ -159,6 +213,28 @@ class Cache:
 def _disk_usage(path: Path) -> tuple[int, int]:
     usage = shutil.disk_usage(path)
     return usage.free, usage.total
+
+
+async def _rehash(path: Path, hex_digest: str) -> Verdict:
+    digest = hashlib.sha256()
+
+    def feed(file: Any) -> bool:
+        chunk = file.read(VERIFY_CHUNK)
+        digest.update(chunk)
+        return bool(chunk)
+
+    try:
+        with path.open("rb") as file:
+            while await blocking("verify cache file", feed, file):
+                pass
+    except FileNotFoundError:
+        return "missing"
+    except OSError as error:
+        log.warning(
+            "could not read cache file %s…: %s", hex_digest[:12], os.strerror(error.errno or 0)
+        )
+        return "error"
+    return "ok" if digest.hexdigest() == hex_digest else "bad"
 
 
 def _age(path: Path, now: float) -> float:

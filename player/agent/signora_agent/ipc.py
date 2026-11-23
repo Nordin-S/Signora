@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -84,6 +85,8 @@ class RendererLink:
         # Where proof of play goes; set while a session has its database. Without it the events
         # are not acked, so the renderer keeps them for the next connection.
         self.playback: ProofOfPlay | None = None
+        # Told the `sha256:<hex>` of a file that played before and failed (`suspect_file`).
+        self.on_suspect: Callable[[str], None] | None = None
         self._waiting: tuple[str, asyncio.Future[Activated | ActivationFailed]] | None = None
 
     @property
@@ -225,9 +228,10 @@ class RendererLink:
         self.state.error = ItemErrorReport(message.code, self._clock.now(), message.item_id)
         log.warning("item %s failed to play: %s", message.item_id, message.code)
         if message.code == "suspect_file":
-            # sync-protocol.md §13 has the agent re-hash the file; that is not built yet (the
-            # cache only checks sizes; #132), so for now the failure is reported and nothing more.
-            log.warning("a file that played before failed; it is not re-verified yet")
+            # sync-protocol.md §13: the agent re-hashes that file (suspect.py).
+            log.warning("a file that played before failed; verifying it")
+            if self.on_suspect is not None:
+                self.on_suspect(message.checksum)
 
     async def _ack(self, events: list[PlayEnded]) -> None:
         """Persists what one read brought, then acks it: the ack never goes out before the

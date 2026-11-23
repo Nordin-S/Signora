@@ -207,7 +207,7 @@ stateDiagram-v2
 
 ## 7. Media fetch
 
-1. **Plan.** `missing = distinct(item checksums ∪ fallback) − files present in cache with matching size`. Cached files are trusted by size. Their full hash was verified on download, and the renderer reports decode errors that trigger re-verification (§13).
+1. **Plan.** `missing = distinct(item checksums ∪ fallback) − files present in cache with matching size`. Cached files are trusted by size, except files flagged for repair, which count as missing. Their full hash was verified on download, and the renderer reports decode errors that trigger re-verification (§13.1).
 2. **Space.** `needed = Σ size(missing)`. Run eviction (player-spec.md §6.5) until `free − needed ≥ 15 % of partition`. If that is impossible without touching protected files, fail with `insufficient_storage` (message carries needed and available bytes) and keep playing.
 3. **URLs.** `POST /media-urls` in batches of 100. Request URLs lazily: one batch at a time, refreshing when a URL is within 2 min of `expiresAt` or a GET returns `400` or `403` (R2 refuses an expired URL with `403`, Garage with `400`).
 4. **Download.** Up to 2 files in parallel, smallest first, so that small manifests activate fast. Each downloads into `cache/tmp/<hex>.part`:
@@ -344,13 +344,30 @@ There is one global current release (decision D14). A downgrade is just a differ
 | Item fails to play | renderer `item_error` | Skip to the next item, record a `failed` event | `lastPlaybackError` → `degraded` |
 | All items fail | renderer | Show fallback | `status=fallback` → `degraded` |
 | New deployment unplayable | `activation_failed` from the renderer, or no answer within 60 s + the longest item on screen | Revert to the old deployment (D13) | `activation_failed` |
-| Cached file corrupt | renderer decode error on a previously good file | Agent re-hashes that file. On mismatch: delete it, mark the manifest for re-sync (re-download). | `checksum_mismatch` (cache) |
+| Cached file corrupt | renderer `item_error` `suspect_file` (a file that played before failed) | Agent re-hashes that file (§13.1). On a mismatch: flag it for repair and download a verified replacement over it. The bad file stays until then. | `lastPlaybackError` (`suspect_file`) and the check-in `sync` block; no `sync-status` for the deployment on screen |
 | Renderer hung | systemd watchdog (5 s) | Restart within 10 s, resume from item 0 | `interrupted` event |
 | Agent crash | systemd | Restart. Playback unaffected. | gap in check-ins |
 | Power loss mid-sync | boot check (§8.2) | Old or new complete deployment plays; `.part` downloads resume | — |
 | Clock not synced | `timedatectl` | Normal operation. Events flagged. | `clockSynced=false` |
 | HDMI disconnected / TV off | DRM connector status | Keep the renderer running and re-probe every 10 s | `display.connected=false` → `degraded` |
 | Bad player release | guard timeout | Automatic rollback (§12) | `update.failedVersion` |
+
+### 13.1 Re-verifying a suspect cache file
+
+Cached files are trusted by size (§7), so only the renderer can notice a file that went bad. When it sends `item_error` with `suspect_file`:
+
+1. **Filter.** The checksum must be `sha256:<64 lowercase hex>` and a file that `active` or `previous` names (items and fallback); anything else is ignored and logged. At most 16 checksums wait, and they are verified one at a time. A checksum whose repair is pending (step 3) is skipped at once.
+2. **Verify.** `Cache.verify` re-hashes the file in a thread, one 4 MiB chunk per hop, so the event loop stays free and shutdown stops it between chunks. It never deletes anything:
+   - hashes right: nothing changes;
+   - a completed hash differs: the `cache_entry` row is flagged `repair = 1` (SQLite, so it survives a restart). **The file stays in place**, so the boot check (§8.2) and the renderer keep working, and a rollback target is not lost, until a verified replacement exists;
+   - the file is missing (`FileNotFoundError`): the row is dropped, as the planner does anyway;
+   - any other `OSError` (a transient `EIO`, say): logged, nothing changes, nothing is flagged.
+3. **Debounce.** A checksum that verified OK, was missing or could not be read is not looked at again for 10 minutes (`RECHECK_AFTER`). A flagged checksum is skipped for as long as its flag is set, however long the repair takes. The renderer repeats `suspect_file` on every pass while a file is bad or missing, so these repeats cost no hash and no second download. A file that goes bad again within the 10 minutes is caught by the next error after them.
+4. **Repair.** The planner (§7 step 1) treats a flagged file like a missing one. When the desired manifest names it, the engine plans that manifest once more, although its hash is already active, and downloads the file through the usual path (`.part`, verify, `rename` over the bad file, new `cache_entry` row, which clears the flag). Nothing is staged or activated and no other file is touched. A failed repair backs off like any sync (§5). A flag that is still set at startup is repaired as soon as a desired manifest names the file.
+5. **Reporting.** The deployment row stays `active` (§9): a repair sends **no** `sync-status` for the deployment on screen. It shows in the check-in: `lastPlaybackError` (`suspect_file`) and the `sync` block, which says `downloading` while the repair runs and is `idle` again afterwards.
+6. **Recovery on screen.** There is no message to the renderer. It skips the bad item meanwhile (player-spec.md §7.3), and the file has the same content-addressed path after the repair, so the next pass of the playlist plays it. If every item failed, the renderer is on the fallback screen and starts the playlist again every 5 minutes.
+
+A bad file that only `previous` names stays flagged and in place; it is repaired when a desired manifest names it. Nothing is planned again for it.
 
 ## 14. Compatibility and versioning
 

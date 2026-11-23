@@ -25,6 +25,7 @@ from signora_agent.api import DeviceApi
 from signora_agent.cache import Cache
 from signora_agent.db import Database
 from signora_agent.pairing import Revoked
+from signora_agent.suspect import MAX_PENDING, RECHECK_AFTER, SuspectFiles
 from signora_agent.sync import (
     CachedManifest,
     Desired,
@@ -1073,7 +1074,7 @@ async def test_a_storage_url_with_a_foreign_scheme_is_refused(world: Any, eventu
 async def test_the_database_is_wal_with_a_schema_version(world: Any) -> None:
     async with world(run=False) as w:
         assert w.db.run("PRAGMA journal_mode") == [("wal",)]
-        assert w.db.run("PRAGMA user_version") == [(2,)]
+        assert w.db.run("PRAGMA user_version") == [(3,)]
         tables = {r[0] for r in w.db.run("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert {"kv", "cache_entry", "manifest_attempt", "playback_event"} <= tables
 
@@ -1083,7 +1084,7 @@ async def test_a_corrupt_database_file_is_replaced(tmp_path: Path) -> None:
     path.parent.mkdir()
     path.write_bytes(b"this is not a database" * 100)
     db = Database(path)
-    assert db.run("PRAGMA user_version") == [(2,)]
+    assert db.run("PRAGMA user_version") == [(3,)]
     db.close()
     sqlite3.connect(path).close()
 
@@ -1197,3 +1198,279 @@ async def test_tokens_refresh_once_for_concurrent_callers_and_ignore_a_stale_inv
     assert await tokens.get() == "t0"
     tokens.invalidate("t0")
     assert await tokens.get() == "t1"
+
+
+# A cached file the renderer doubts (sync-protocol.md §13.1)
+
+
+@asynccontextmanager
+async def suspects_for(
+    w: World, cached: CachedManifest, extra: set[str] | None = None
+) -> AsyncIterator[SuspectFiles]:
+    known = {ref.hex for ref in cached.assets.values()} | (extra or set())
+    suspects = SuspectFiles(w.cache, w.clock, lambda: known, w.engine.invalidate)
+    task = asyncio.create_task(suspects.run())
+    try:
+        yield suspects
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def downloads_of(w: World, digest: str) -> int:
+    return sum(1 for requested, _ in w.storage.requests if requested == digest)
+
+
+def manifest_requests(w: World) -> int:
+    return sum(1 for s in w.server.requests if "/deployments/" in s.path)
+
+
+async def test_a_corrupt_cache_file_stays_until_a_verified_download_replaces_it(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        good, other = content(1, 4000), content(2, 900)
+        w.engine.request(w.publish([good, other]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(good)
+        ref = cached.assets[digest]
+        path = w.cache.path(ref)
+        other_path = w.cache.path(cached.assets[w.digest(other)])
+        other_mtime = other_path.stat().st_mtime_ns
+        reports = list(w.reports())
+        block = w.engine.check_in_block()
+        path.write_bytes(b"x" * len(good))  # right size, wrong bytes: only a hash notices
+        assert w.cache.has(ref)
+
+        async with suspects_for(w, cached) as suspects:
+            for _ in range(5):  # the renderer repeats it on every pass while the file is bad
+                suspects.report(f"sha256:{digest}")
+                await asyncio.sleep(0)
+            await eventually(lambda: downloads_of(w, digest) == 2)
+            await eventually(lambda: path.read_bytes() == good)
+            await eventually(lambda: not w.cache.flagged(digest))
+            suspects.report(f"sha256:{digest}")  # ... and once it is back
+            await asyncio.sleep(0.02)
+
+        assert downloads_of(w, digest) == 2  # one repair, one download
+        assert w.cache.has(ref) and w.cache.repairs() == set()
+        assert len(w.cached) == 1  # nothing staged again: the deployment is unchanged
+        assert other_path.stat().st_mtime_ns == other_mtime  # no other file was touched
+        assert w.reports() == reports  # no sync-status for the deployment on screen (§9)
+        assert w.engine.check_in_block() == block
+        assert w.attempts() == []
+        assert list(w.cache.tmp_dir.iterdir()) == []
+
+
+async def test_a_flagged_file_is_still_in_place_and_flagged_after_a_restart(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        data = content(1, 3000)
+        desired = w.publish([data, content(2, 100)])
+        w.engine.request(desired, None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        path = w.cache.path(cached.assets[digest])
+        path.write_bytes(b"y" * len(data))
+        assert await w.cache.verify(digest) == "bad"
+        assert path.read_bytes() == b"y" * len(data)  # in place: boot check and renderer use it
+        assert w.cache.flagged(digest) and not w.cache.has(cached.assets[digest])
+    # The agent restarts: a new engine on the same database finishes the repair.
+    async with world(run=False) as w2:
+        assert w2.cache.repairs() == {digest}
+        w2.engine.load()
+        w2.engine.request(desired, None)
+        w2.task = asyncio.create_task(w2.engine.run())
+        await eventually(lambda: w2.cache.path(cached.assets[digest]).read_bytes() == data)
+        await eventually(lambda: w2.cache.repairs() == set())
+        assert downloads_of(w2, digest) == 2
+        assert len(w2.cached) == 0  # not staged again
+
+
+async def test_a_missing_cache_file_is_fetched_again(world: Any, eventually: Any) -> None:
+    async with world() as w:
+        data = content(3, 2500)
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        path = w.cache.path(cached.assets[digest])
+        path.unlink()
+        async with suspects_for(w, cached) as suspects:
+            suspects.report(f"sha256:{digest}")
+            await eventually(lambda: path.exists() and path.read_bytes() == data)
+        assert downloads_of(w, digest) == 2
+
+
+async def test_a_transient_read_error_keeps_the_file_and_flags_nothing(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with world() as w:
+        data = content(3, 2500)
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        path = w.cache.path(cached.assets[digest])
+        real_open = Path.open
+
+        def flaky(self: Path, *args: Any, **kwargs: Any) -> Any:
+            if self == path:
+                raise OSError(5, "Input/output error")
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", flaky)
+        assert await w.cache.verify(digest) == "error"
+        monkeypatch.undo()
+        assert path.read_bytes() == data
+        assert w.cache.has(cached.assets[digest]) and w.cache.repairs() == set()
+        assert downloads_of(w, digest) == 1
+
+
+async def test_repeats_during_a_long_repair_cost_no_hash_and_no_second_download(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with world() as w:
+        data = content(4, 1500)
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        w.cache.path(cached.assets[digest]).write_bytes(b"z" * len(data))
+        assert await w.cache.verify(digest) == "bad"  # flagged; the engine was not told
+        calls: list[str] = []
+
+        async def counting(hex_digest: str) -> str:
+            calls.append(hex_digest)
+            return "ok"
+
+        monkeypatch.setattr(w.cache, "verify", counting)
+        async with suspects_for(w, cached) as suspects:
+            for _ in range(3):
+                w.clock.t += RECHECK_AFTER * 2  # well past the debounce window
+                suspects.report(f"sha256:{digest}")
+                await asyncio.sleep(0.02)
+        assert calls == []
+        assert downloads_of(w, digest) == 1
+        assert w.cache.flagged(digest)
+
+
+async def test_a_file_only_previous_names_is_flagged_but_nothing_is_planned_again(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        w.engine.request(w.publish([content(1, 700)]), None)
+        cached = await staged(w, eventually)
+        stale = content(9, 600)  # in the cache, in `previous`'s manifest, not in desired's
+        digest = w.digest(stale)
+        ref = next(iter(cached.assets.values())).model_copy(
+            update={"checksum": f"sha256:{digest}", "size_bytes": len(stale)}
+        )
+        w.cache.path(ref).write_bytes(b"q" * len(stale))
+        w.cache.add(ref)
+        reports, asked = list(w.reports()), manifest_requests(w)
+        async with suspects_for(w, cached, {digest}) as suspects:
+            suspects.report(f"sha256:{digest}")
+            await eventually(lambda: w.cache.flagged(digest))
+            await asyncio.sleep(0.05)
+        assert manifest_requests(w) == asked and w.reports() == reports
+        assert downloads_of(w, digest) == 0
+
+
+async def test_a_file_that_verifies_is_not_hashed_again_within_the_debounce_window(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with world() as w:
+        data = content(4, 1500)
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        calls: list[str] = []
+        real = w.cache.verify
+
+        async def counting(hex_digest: str) -> str:
+            calls.append(hex_digest)
+            return await real(hex_digest)
+
+        monkeypatch.setattr(w.cache, "verify", counting)
+        async with suspects_for(w, cached) as suspects:
+            suspects.report(f"sha256:{digest}")
+            await eventually(lambda: calls == [digest])
+            for _ in range(3):
+                suspects.report(f"sha256:{digest}")
+                await asyncio.sleep(0.01)
+            assert calls == [digest]
+            w.clock.t += RECHECK_AFTER + 1
+            suspects.report(f"sha256:{digest}")
+            await eventually(lambda: len(calls) == 2)
+        assert w.cache.path(cached.assets[digest]).read_bytes() == data
+        assert downloads_of(w, digest) == 1  # intact: nothing fetched
+
+
+async def test_unknown_or_malformed_suspect_checksums_are_ignored(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with world() as w:
+        w.engine.request(w.publish([content(5, 800)]), None)
+        cached = await staged(w, eventually)
+        ref = next(iter(cached.assets.values()))
+        unknown = w.digest(content(6, 800))
+        w.cache.add(ref.model_copy(update={"checksum": f"sha256:{unknown}"}))
+        calls: list[str] = []
+
+        async def counting(hex_digest: str) -> str:
+            calls.append(hex_digest)
+            return "ok"
+
+        monkeypatch.setattr(w.cache, "verify", counting)
+        async with suspects_for(w, cached) as suspects:
+            for bad in ("", "sha256:abc", "sha256:" + "A" * 64, "md5:" + "a" * 64, "x" * 5000):
+                suspects.report(bad)
+            for index in range(MAX_PENDING * 2):
+                suspects.report(f"sha256:{index:064x}")  # well-formed, but nobody names them
+            suspects.report(f"sha256:{unknown}")
+            await asyncio.sleep(0.05)
+        assert calls == []  # nothing was hashed or flagged
+        assert w.cache.has(ref)
+
+
+async def test_the_worker_survives_an_unexpected_error(world: Any, eventually: Any) -> None:
+    async with world() as w:
+        w.engine.request(w.publish([content(5, 800)]), None)
+        cached = await staged(w, eventually)
+        digest = next(iter(cached.assets))
+        asked: list[str] = []
+
+        def boom(hex_digest: str) -> None:
+            asked.append(hex_digest)
+            raise RuntimeError("x")
+
+        w.cache.path(next(iter(cached.assets.values()))).unlink()
+        suspects = SuspectFiles(w.cache, w.clock, lambda: {digest}, boom)
+        task = asyncio.create_task(suspects.run())
+        suspects.report(f"sha256:{digest}")
+        await eventually(lambda: asked == [digest])
+        await asyncio.sleep(0.01)
+        assert not task.done()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_shutdown_during_a_verification_is_clean(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("signora_agent.cache.VERIFY_CHUNK", 16)
+    async with world() as w:
+        data = content(7, 20000)  # 1250 thread hops
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        known = {digest}
+        suspects = SuspectFiles(w.cache, w.clock, lambda: known, w.engine.invalidate)
+        task = asyncio.create_task(suspects.run())
+        suspects.report(f"sha256:{digest}")
+        await asyncio.sleep(0.01)
+        task.cancel()
+        results = await asyncio.gather(task, return_exceptions=True)
+        assert isinstance(results[0], asyncio.CancelledError)
+        # Half-way through: the file and its row are as they were, and nothing is left running.
+        assert w.cache.has(cached.assets[digest]) and w.cache.repairs() == set()
+        assert downloads_of(w, digest) == 1
