@@ -239,7 +239,7 @@ internal static partial class CheckIn
     /// §4, D26): the <c>image_1080p</c> rendition, or its <c>ready</c> rotated rendition for 90, 180 and
     /// 270. Null (black) without a fallback, or while the rotated rendition is not ready.
     /// </summary>
-    private static async Task<FallbackRef?> ResolveFallbackAsync(SignoraDbContext db, int rotation, CancellationToken ct)
+    internal static async Task<FallbackRef?> ResolveFallbackAsync(SignoraDbContext db, int rotation, CancellationToken ct)
     {
         var assetId = await db.CurrentOrganization.Select(o => o.FallbackAssetId).SingleOrDefaultAsync(ct);
         if (assetId is null)

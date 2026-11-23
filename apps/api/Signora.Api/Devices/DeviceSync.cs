@@ -62,15 +62,12 @@ internal static class DeviceSync
         }
         else if (latest is not null)
         {
-            var reported = await db.DeviceStates.AsNoTracking()
-                .Where(s => s.DeviceId == deviceId)
-                .Select(s => new { s.ActiveDeploymentId, s.ActiveManifestHash, s.PreviousManifestHash })
-                .SingleOrDefaultAsync(ct);
+            var reported = await LoadReportedAsync(db, deviceId, ct);
             if (reported is not null)
             {
                 // The manifest the device reports by hash: a display change may have repointed its row since, so
                 // the hash picks among this deployment's manifests (the device has a row for the deployment).
-                string[] hashes = [.. new[] { reported.ActiveManifestHash, reported.PreviousManifestHash }.OfType<string>()];
+                var hashes = reported.Hashes;
                 row = await db.DeploymentManifests.AsNoTracking()
                     .Where(m => m.DeploymentId == deploymentId && hashes.Contains(m.ContentHash))
                     .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id)
@@ -92,6 +89,59 @@ internal static class DeviceSync
             Encoding.UTF8.GetBytes(row.ManifestJson),
             "application/json",
             entityTag: new EntityTagHeaderValue($"\"{row.ContentHash}\""));
+    }
+
+    /// <summary>What the device last reported (<c>device_state</c>): its active deployment and the hashes of its active and previous manifests.</summary>
+    internal sealed record ReportedManifests(Guid? ActiveDeploymentId, string[] Hashes);
+
+    internal static async Task<ReportedManifests?> LoadReportedAsync(SignoraDbContext db, Guid deviceId, CancellationToken ct)
+    {
+        var state = await db.DeviceStates.AsNoTracking()
+            .Where(s => s.DeviceId == deviceId)
+            .Select(s => new { s.ActiveDeploymentId, s.ActiveManifestHash, s.PreviousManifestHash })
+            .SingleOrDefaultAsync(ct);
+        return state is null
+            ? null
+            : new ReportedManifests(state.ActiveDeploymentId, [.. new[] { state.ActiveManifestHash, state.PreviousManifestHash }.OfType<string>()]);
+    }
+
+    /// <summary>
+    /// The stored text of every manifest the device may read, in a constant number of queries (api-spec.md
+    /// §8.3 and §8.4): the manifest of its open row, those of its own deployments whose hash it reports as
+    /// active or previous, and, when it reports a deployment ID as active without a hash match, the manifest
+    /// of its most recent row for that deployment. A superset of what <see cref="GetManifestAsync"/> serves: that returns one
+    /// manifest per deployment, this every reported-hash one (a manifest the device still reports stays readable).
+    /// </summary>
+    internal static async Task<List<string>> ReadableManifestsAsync(SignoraDbContext db, Guid deviceId, CancellationToken ct)
+    {
+        var manifests = await db.DeviceDeployments.AsNoTracking()
+            .Where(d => d.DeviceId == deviceId && d.SupersededAt == null)
+            .Join(db.DeploymentManifests, d => d.ManifestId, m => m.Id, (d, m) => new { m.Id, m.DeploymentId, m.ManifestJson })
+            .ToListAsync(ct);
+        var reported = await LoadReportedAsync(db, deviceId, ct);
+        if (reported is null)
+        {
+            return [.. manifests.Select(m => m.ManifestJson)];
+        }
+
+        var hashes = reported.Hashes;
+        var reportedManifests = await db.DeploymentManifests.AsNoTracking()
+            .Where(m => hashes.Contains(m.ContentHash)
+                && db.DeviceDeployments.Any(d => d.DeviceId == deviceId && d.DeploymentId == m.DeploymentId))
+            .Select(m => new { m.Id, m.DeploymentId, m.ManifestJson })
+            .ToListAsync(ct);
+        manifests = [.. manifests.UnionBy(reportedManifests, m => m.Id)];
+        if (reported.ActiveDeploymentId is { } active && manifests.All(m => m.DeploymentId != active))
+        {
+            var latest = await db.DeviceDeployments.AsNoTracking()
+                .Where(d => d.DeviceId == deviceId && d.DeploymentId == active)
+                .OrderByDescending(d => d.AssignedAt).ThenByDescending(d => d.Id)
+                .Join(db.DeploymentManifests, d => d.ManifestId, m => m.Id, (d, m) => m.ManifestJson)
+                .FirstOrDefaultAsync(ct);
+            return latest is null ? [.. manifests.Select(m => m.ManifestJson)] : [.. manifests.Select(m => m.ManifestJson), latest];
+        }
+
+        return [.. manifests.Select(m => m.ManifestJson)];
     }
 
     private sealed record ManifestBytes(string ContentHash, string ManifestJson);
