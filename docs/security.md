@@ -176,7 +176,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | G5 | TOK-3 | Strict Ed25519 verification through a vetted library; public keys that are not valid, non-low-order points are rejected at pairing (`400`) | api-spec.md §8.1 | M1 |
 | G6 | TOK-5 | The agent keeps access tokens in memory only | sync-protocol.md §3.3 | M1 (#46) |
 | G7 | DEV-4 | `/logs` requires an `upload_logs` command delivered to the calling device; one upload each, retries idempotent | api-spec.md §8.7; database-schema.md §2.3 | With commands (D17; not yet in a milestone) |
-| G8 | DEV-5 | Playback events must match an item of a deployment assigned to the device; others are rejected and counted | api-spec.md §8.6 | M4 |
+| G8 | DEV-5 | Playback events must match an item of a deployment assigned to the device; others are rejected and counted | api-spec.md §8.6 | M4 (#117) |
 | G9 | MEDIA-1 | `ffprobe`/`ffmpeg` with `-protocol_whitelist file` and `-format_whitelist` (the allowed upload formats); only the JPEG, PNG and WebP libvips loaders, untrusted ones blocked; CPU and memory limits on the worker, a timeout on every run (`processing_timeout`, not retried) | infrastructure.md §4.1 | M2 |
 | G10 | MEDIA-5 | Device-side validation of every manifest value used in a path or an mpv option | sync-protocol.md §6.2; player-spec.md §7.3 | M1 (agent paths), M4 (renderer, #121: closed) |
 | G11 | REL-2, REL-3 | Safe tar extraction; signing key only in a protected `release` environment | player-spec.md §9; sync-protocol.md §12 | M6 |
