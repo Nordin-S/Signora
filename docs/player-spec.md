@@ -74,6 +74,8 @@ dashboard_hint = "app.example.com"     # shown on the pairing screen
 
 `cmdline.txt` additions: `quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0 video=HDMI-A-1:1920x1080@60D`. The `D` forces the connector on, so the Pi outputs even if the TV was off at boot.
 
+Nothing may write text to the screen from power-on to the first frame. `quiet` is not enough: the kernel console still owns tty1, the console the TV shows, and early boot units write to it. In the #123 demo the boot partition's `systemd-fsck` printed two lines (twice, as the console redrew at the KMS mode switch), and cloud-init printed its stages. So `cmdline.txt` sets `console=tty3` in place of `console=tty1`: the console moves to a VT that is never shown, and the journal still has everything. The image does not ship cloud-init (Raspberry Pi Imager installs it on a stock card). The acceptance check is a watched reboot: black, then content, with no text. The screen still goes black two or three times while the firmware, then the kernel and then mpv set the mode; that is expected.
+
 `config.txt`: `disable_splash=1`, `dtoverlay=vc4-kms-v3d`, `hdmi_enable_4kp60=0`, and `max_framebuffers=1` (Pi 4).
 
 `/etc/systemd/system.conf.d/watchdog.conf`: `RuntimeWatchdogSec=15`, `RebootWatchdogSec=2min`. This enables the SoC hardware watchdog, so a kernel or system hang reboots the Pi.
