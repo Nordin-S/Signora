@@ -36,6 +36,7 @@ from signora_agent.download import STORAGE_TIMEOUT
 from signora_agent.identity import load_or_create, record_device, wipe
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import NeedsPairing, Pairing, Revoked, Tokens, authenticate
+from signora_agent.playback import PlaybackUploader, ProofOfPlay
 from signora_agent.sync import SyncEngine
 from signora_agent.timing import Clock
 from signora_agent.watchdog import blocking
@@ -124,7 +125,7 @@ class Agent:
             follow_redirects=False,
             transport=self._media_transport,
         )
-        sync_task = None
+        sync_task = upload_task = None
         try:
             cache = Cache(self._data_dir, db, self._clock)
             await blocking("cache", cache.reconcile)
@@ -153,6 +154,13 @@ class Agent:
             await blocking("sync state", engine.load)
             # Its own task: a long download never delays a check-in (sync-protocol.md §4).
             sync_task = asyncio.create_task(engine.run())
+            # Proof of play: the link persists and acks what the renderer reports, one loop
+            # uploads it.
+            proof = ProofOfPlay(db, self._clock, self._data_dir)
+            self._link.playback = proof
+            upload_task = asyncio.create_task(
+                PlaybackUploader(self._api, tokens, self._clock, proof, state).run()
+            )
             check_in = CheckIn(
                 self._api,
                 tokens,
@@ -163,13 +171,16 @@ class Agent:
                 player_version=self._version,
                 sync=engine,
                 deployments=deployments,
+                playback=proof,
             )
             await check_in.run()
         finally:
-            if sync_task is not None:
-                sync_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await sync_task
+            self._link.playback = None  # before the database closes
+            for task in (upload_task, sync_task):
+                if task is not None:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
             await media.aclose()
             await blocking("agent.db", db.close)
 

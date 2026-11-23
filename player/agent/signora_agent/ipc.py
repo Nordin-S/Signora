@@ -12,15 +12,21 @@ import contextlib
 import logging
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from signora_common.ipc import (
+    MAX_ACK_EVENT_IDS,
     MAX_LINE_BYTES,
+    Ack,
     Activate,
     Activated,
     ActivationFailed,
     AgentMessage,
     Hello,
+    ItemError,
     LineSplitter,
+    PlayEnded,
+    PlayStarted,
     ShowBlack,
     ShowIdle,
     ShowPairing,
@@ -30,6 +36,9 @@ from signora_common.ipc import (
     describe_error,
     encode,
 )
+
+if TYPE_CHECKING:
+    from signora_agent.playback import ProofOfPlay
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +57,9 @@ class RendererLink:
         self.hello: Hello | None = None
         self.status: Status | None = None  # the latest, while the renderer is connected
         self.wanted: str | None = None  # the manifest the renderer should play (`active`)
+        # Where proof of play goes; set while a session has its database. Without it the events
+        # are not acked, so the renderer keeps them for the next connection.
+        self.playback: ProofOfPlay | None = None
         self._waiting: tuple[str, asyncio.Future[Activated | ActivationFailed]] | None = None
 
     @property
@@ -154,6 +166,7 @@ class RendererLink:
         lines = LineSplitter()
         while data := await reader.read(MAX_LINE_BYTES):
             dropped = lines.dropped
+            ended: list[PlayEnded] = []
             for line in lines.feed(data):
                 try:
                     message = decode_renderer_message(line)
@@ -173,8 +186,26 @@ class RendererLink:
                         self.status = message
                     case Activated() | ActivationFailed():
                         self._answered(message)
-                    case _:
-                        # Proof of play arrives with its own issue (M4).
-                        log.debug("ignored %s from the renderer", message.type)
+                    case PlayStarted():
+                        if self.playback is not None:
+                            self.playback.started(message)
+                    case ItemError():
+                        if self.playback is not None:
+                            self.playback.item_error(message)
+                    case PlayEnded():
+                        ended.append(message)
+            if ended:
+                await self._ack(ended)
             if lines.dropped > dropped:
                 log.warning("dropped a renderer message over %d bytes", MAX_LINE_BYTES)
+
+    async def _ack(self, events: list[PlayEnded]) -> None:
+        """Persists what one read brought, then acks it: the ack never goes out before the
+        commit, so an event the renderer dropped from its queue is on disk."""
+        playback = self.playback
+        if playback is None:
+            log.debug("no database yet; %d play events stay with the renderer", len(events))
+            return
+        ids = await playback.store(events)
+        for start in range(0, len(ids), MAX_ACK_EVENT_IDS):
+            self._send(Ack(event_ids=ids[start : start + MAX_ACK_EVENT_IDS]))

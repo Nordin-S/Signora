@@ -20,7 +20,7 @@ How a Signora Player becomes a trusted device, learns what to play, fetches it, 
 | User-Agent | `Signora-Player/<version> (<model>)` |
 | Compression | Requests: JSON bodies are sent uncompressed (the largest, a check-in with inventory, stays under about 20 KB), so the server decompresses nothing a device sends. The log upload is the one exception: its body is a gzip file (`Content-Type: application/gzip`, api-spec.md §8.7). Responses: `Accept-Encoding: gzip`. |
 | Retries | Only on network errors, `429`, `502`, `503`, `504`. Honor `Retry-After`. Otherwise use exponential backoff with full jitter: `min(cap, base · 2^n) · random(0.5, 1.0)`. |
-| Backoff | Check-in: base 30 s, cap 5 min. Downloads: base 5 s, cap 5 min. Token: base 5 s, cap 2 min. |
+| Backoff | Check-in: base 30 s, cap 5 min. Downloads: base 5 s, cap 5 min. Token: base 5 s, cap 2 min. Proof-of-play upload: base 30 s, cap 5 min. |
 | Thundering herd | The first check-in after boot waits `random(0, 10)` s. Every interval is jittered ±10 %. |
 | Clock | The device never validates server timestamps against its own clock. `serverTime` is used only to log skew. |
 
@@ -309,9 +309,9 @@ Commands are executed once each: the agent records executed command IDs in SQLit
 ## 11. Proof of play
 
 1. The renderer emits `play_ended` over IPC for every item that started, with `status` set to `completed` (natural end or image duration elapsed), `interrupted` (switch, shutdown or restart) or `failed` (decode or open error). The event ID is a UUIDv7 generated at `start-file`.
-2. The agent appends events to SQLite (`playback_event` buffer) in the same transaction that acknowledges the IPC message.
-3. Every `playbackUploadIntervalSeconds` (5 min), and on reconnect, the agent uploads the oldest ≤ 1000 events and deletes them on `200`. It repeats until the buffer is empty.
-4. The buffer is capped at 200,000 events (about 35 days at one event per 15 s). On overflow the oldest are dropped, and the count is reported in `health` as `droppedPlaybackEvents`.
+2. The agent appends the events of one socket read to SQLite (`playback_event` buffer, `INSERT OR IGNORE` by `id`) in one transaction, and sends the IPC `ack` only after it committed, in batches of at most 1000 ids. A crash between commit and `ack` loses nothing (the renderer sends the events again at its next connection) and doubles nothing (a repeated `id` is ignored). Events the database could not take are not acked and stay with the renderer.
+3. Every `playbackUploadIntervalSeconds` (5 min, bounded to 30 s..1 h, jittered ±10 %), and again after a failure with the backoff of §2, the agent uploads the oldest ≤ 1000 events and deletes them on `200` (accepted, duplicates and rejected alike: the answer covers the whole batch). It repeats until the buffer is empty. One loop, one request at a time. Network errors, `429`, `5xx` and `401` (after one token refresh) keep the batch for the next attempt. A `400` means the server refused the whole batch, which a retry would not change: the agent deletes it and counts its events as dropped, so it cannot block the queue.
+4. The buffer is capped at 200,000 events (about 35 days at one event per 15 s). On overflow the oldest are dropped in the same transaction as the insert. The running total is kept in SQLite (`kv.dropped_playback_events`) and reported in `health` as `droppedPlaybackEvents`. The check-in also carries `currentItem` (the item `status` names, with the `startedAt` of its `play_started` and the advertisement from the manifest on disk) and `lastPlaybackError` (the last `item_error`, with the agent's time).
 5. `clockSynced` is recorded per event at start time.
 
 ## 12. Player self-update

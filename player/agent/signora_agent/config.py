@@ -63,6 +63,7 @@ def load_settings(path: Path) -> Settings:
 class Intervals:
     check_in: float = 30.0
     inventory: float = 900.0
+    playback_upload: float = 300.0
 
 
 def intervals(config: dict[str, Any]) -> Intervals:
@@ -71,6 +72,7 @@ def intervals(config: dict[str, Any]) -> Intervals:
     return Intervals(
         check_in=_bounded(config.get("checkInIntervalSeconds"), 30.0, 5.0, 600.0),
         inventory=_bounded(config.get("inventoryIntervalSeconds"), 900.0, 60.0, 86400.0),
+        playback_upload=_bounded(config.get("playbackUploadIntervalSeconds"), 300.0, 30.0, 3600.0),
     )
 
 

@@ -8,7 +8,7 @@ migration step (`MIGRATIONS`), so a later milestone adds its tables without touc
 
 import sqlite3
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +31,13 @@ MIGRATIONS: Sequence[str] = (
       next_attempt_at TEXT NOT NULL
     );
     """,
+    """
+    CREATE TABLE playback_event (
+      id         TEXT PRIMARY KEY,
+      payload    TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    """,
 )
 
 
@@ -45,7 +52,8 @@ class Database:
             # full or unreadable disk is not: that fails startup and systemd tries again.
             if error.sqlite_errorcode not in (sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT):
                 raise
-            # Everything in it can be rebuilt: the cache files are re-indexed, backoffs reset.
+            # Nearly everything in it can be rebuilt (the cache files are re-indexed, backoffs
+            # reset); only the proof-of-play events not uploaded yet are lost.
             for suffix in ("", "-wal", "-shm"):
                 Path(f"{path}{suffix}").unlink(missing_ok=True)
             self._open(path)
@@ -75,6 +83,20 @@ class Database:
     def run(self, sql: str, params: Sequence[Any] = ()) -> list[tuple[Any, ...]]:
         with self._lock:
             return self._connection.execute(sql, params).fetchall()
+
+    def transaction[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
+        """`work(connection)` as one transaction: all of its statements commit together, or none
+        do (a raised error, a power cut). Nothing else uses the connection meanwhile."""
+        with self._lock:
+            self._connection.execute("BEGIN IMMEDIATE")
+            try:
+                result = work(self._connection)
+                self._connection.execute("COMMIT")
+            except BaseException:
+                if self._connection.in_transaction:
+                    self._connection.execute("ROLLBACK")
+                raise
+            return result
 
     def close(self) -> None:
         with self._lock:

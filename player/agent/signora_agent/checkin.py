@@ -19,6 +19,7 @@ from signora_agent.config import ServerState, intervals
 from signora_agent.deployments import Deployments
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import Revoked, Tokens
+from signora_agent.playback import ProofOfPlay
 from signora_agent.sync import SyncEngine, parse_desired, parse_fallback
 from signora_agent.timing import CHECK_IN_BACKOFF, Backoff, Clock
 from signora_agent.watchdog import blocking
@@ -52,6 +53,7 @@ class CheckIn:
         player_version: str | None = None,
         sync: SyncEngine | None = None,
         deployments: Deployments | None = None,
+        playback: ProofOfPlay | None = None,
         network: Callable[[], Network] | None = None,
         health: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
         inventory: Callable[[str | None, str | None], dict[str, Any]] | None = None,
@@ -59,7 +61,7 @@ class CheckIn:
     ) -> None:
         self._api, self._tokens, self._clock, self._link = api, tokens, clock, link
         self._data_dir, self._state = data_dir, server_state
-        self._sync, self._deployments = sync, deployments
+        self._sync, self._deployments, self._playback = sync, deployments, playback
         self._version = player_version or metadata.version("signora-agent")
         # Resolved here, not as defaults, so tests can replace the probes in `system`.
         self._network = network or system.network
@@ -127,6 +129,14 @@ class CheckIn:
         display = status.display.model_dump(mode="json") if status else _NO_DISPLAY
         facts = await blocking("facts", self._facts)
         health = await blocking("health", self._health, self._data_dir, display)
+        current_item = last_error = None
+        if self._playback is not None:
+            health = {
+                **health,
+                "droppedPlaybackEvents": await blocking("playback", self._playback.dropped),
+            }
+            current_item = await self._playback.current_item(status)
+            last_error = self._playback.last_error_block()
         inventory = None
         if with_inventory:
             inventory = await blocking(
@@ -145,9 +155,9 @@ class CheckIn:
                 "status": _player_status(self._link),
                 "active": self._deployed("active"),
                 "previous": self._deployed("previous"),
-                "currentItem": None,
+                "currentItem": current_item,
                 "sync": self._sync.check_in_block() if self._sync else _IDLE_SYNC,
-                "lastPlaybackError": None,
+                "lastPlaybackError": last_error,
                 "health": health,
                 "update": {"pendingVersion": None, "failedVersion": None, "failedAt": None},
                 "inventory": inventory,

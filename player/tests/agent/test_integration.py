@@ -12,27 +12,33 @@ runs only when SIGNORA_PLAYER_IT=1:
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import secrets
 import signal
 import socket
+import sqlite3
 import subprocess
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
 
 from signora_agent.api import DeviceApi
 from signora_agent.config import Settings
+from signora_agent.db import Database
 from signora_agent.identity import load_or_create
 from signora_agent.ipc import RendererLink
 from signora_agent.main import Agent
+from signora_agent.playback import ProofOfPlay
 from signora_agent.timing import Clock
-from signora_common.ipc import ShowBlack, ShowIdle, ShowPairing
+from signora_common.ipc import PlayEnded, ShowBlack, ShowIdle, ShowPairing
 
 REPO = Path(__file__).resolve().parents[3]
 # The images of docker-compose.dev.yml, pinned the same way.
@@ -222,6 +228,81 @@ class RecordingLink(RendererLink):
 
     def last(self, kind: type) -> Any:
         return next((s for s in reversed(self.shown) if isinstance(s, kind)), None)
+
+
+def test_buffered_proof_of_play_is_uploaded_in_batches_and_checked_by_the_server(
+    stack: dict[str, Any], tmp_path: Path, run_dir: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Events in the buffer (left by an earlier run) are uploaded once the device is claimed, in
+    batches of at most 1000, and the real endpoint answers `200` to all of them. They name a
+    deployment this device was never given, so the server rejects every one (security.md DEV-5)
+    and the agent still removes them: a `200` is the answer for the whole batch (sync-protocol.md
+    §11)."""
+    base = stack["base"]
+    dashboard = Dashboard(base)
+    dashboard.sign_in()
+    data_dir = tmp_path / "data"
+    settings = Settings(base, "localhost", allow_insecure_http=True)
+    now = datetime.now(UTC)
+    events = [
+        PlayEnded(
+            id=uuid4(),
+            deployment_id=uuid4(),
+            manifest_hash="sha256:" + "a" * 64,
+            item_id=uuid4(),
+            advertisement_id=uuid4(),
+            asset_checksum="sha256:" + "b" * 64,
+            started_at=now - timedelta(seconds=15 * (1200 - i)),
+            ended_at=now - timedelta(seconds=15 * (1200 - i) - 15),
+            duration_ms=15000,
+            status="completed",
+            error_code=None,
+            clock_synced=True,
+        )
+        for i in range(1200)
+    ]
+    database = Database(data_dir / "state" / "agent.db")
+    ProofOfPlay(database, Clock(), data_dir).add(events)
+    database.close()
+    caplog.set_level(logging.INFO, logger="signora_agent.playback")
+
+    def buffered() -> int:
+        with contextlib.closing(sqlite3.connect(data_dir / "state" / "agent.db")) as connection:
+            return connection.execute("SELECT COUNT(*) FROM playback_event").fetchone()[0]
+
+    async def scenario() -> None:
+        link = RecordingLink(run_dir)
+        api = DeviceApi(base, "Signora-Player/0.1.0 (integration test)")
+        agent = asyncio.create_task(
+            Agent(settings, data_dir, api, link, Clock(), player_version="0.1.0").run()
+        )
+        try:
+            deadline = asyncio.get_running_loop().time() + 90
+            while not link.last(ShowPairing):
+                assert asyncio.get_running_loop().time() < deadline, "no pairing code"
+                await asyncio.sleep(0.2)
+            claim = await asyncio.to_thread(
+                dashboard.post,
+                "/devices/claim",
+                {"code": link.last(ShowPairing).display_code, "name": "Playback TV", "rotation": 0},
+            )
+            assert claim.status_code == 201, claim.text
+            deadline = asyncio.get_running_loop().time() + 90
+            while await asyncio.to_thread(buffered) > 0:
+                assert asyncio.get_running_loop().time() < deadline, "the buffer never emptied"
+                await asyncio.sleep(0.5)
+        finally:
+            agent.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await agent
+            await api.aclose()
+
+    asyncio.run(scenario())
+    uploaded = [r.getMessage() for r in caplog.records if r.getMessage().startswith("uploaded")]
+    assert uploaded == [
+        "uploaded 1000 playback events (accepted 0, duplicates 0, rejected 1000)",
+        "uploaded 200 playback events (accepted 0, duplicates 0, rejected 200)",
+    ]
 
 
 def test_pair_claim_check_in_revoke_and_pair_again(
