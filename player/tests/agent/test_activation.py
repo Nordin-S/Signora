@@ -1200,10 +1200,10 @@ async def test_a_boot_deployment_the_renderer_never_answers_falls_back_in_the_en
         r.renderer.behavior = "silent"
         before = len(r.timer.waits)
         task = asyncio.create_task(r.activator.resume())
-        for n in range(1, 5):  # four asks about b time out
+        for n in range(1, 6):  # four asks about b time out, then the first about a
             await eventually(lambda n=n: len(r.timer.waits) == before + n)
             r.timer.fire.set()
-        r.renderer.behavior = "activated"  # a is played
+        r.renderer.behavior = "activated"  # a gets its own count: asked again, and played
         failed = await task
         assert failed == [(b.deployment_id, b.manifest_hash, "timeout")]
         assert r.links() == (a.manifest_hash, None)

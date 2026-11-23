@@ -205,6 +205,7 @@ class Activator:
                 await self._clock.sleep(RETRY_PAUSE)
                 continue
             failed.append((active.deployment_id, active.manifest_hash, reason))
+            retries = timeouts = 0  # `previous` gets its own count
             try:
                 await self._shielded("activation", deployments.fall_back)
             except OSError as error:
