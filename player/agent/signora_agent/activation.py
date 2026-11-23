@@ -44,6 +44,7 @@ MAX_REASON = 200
 # Boot resume: answers about the renderer, not the deployment, are asked again after a pause.
 TRANSIENT = frozenset({"timeout", "mpv_unavailable"})
 RETRY_PAUSE = 5.0  # seconds
+RETRY_WARN_EVERY = 12  # the first retry and every 12th after it are warnings
 
 
 class Activator:
@@ -180,6 +181,7 @@ class Activator:
         the engine to report and back off."""
         deployments = self._deployments
         failed: list[tuple[str, str, str]] = []
+        retries = 0
         while (active := deployments.active) is not None:
             while not self._link.connected:  # no renderer, nothing to confirm yet
                 await self._clock.sleep(1.0)
@@ -190,7 +192,11 @@ class Activator:
             if reason in TRANSIENT:
                 # The renderer is not ready, which says nothing about the deployment: it plays
                 # `active` by itself once it is, so the links stay and it is asked again.
-                log.info("the renderer is not ready (%s); asking again", reason)
+                retries += 1
+                level = logging.WARNING if retries % RETRY_WARN_EVERY == 1 else logging.INFO
+                log.log(
+                    level, "the renderer is not ready (%s, %d times); asking again", reason, retries
+                )
                 await self._clock.sleep(RETRY_PAUSE)
                 continue
             failed.append((active.deployment_id, active.manifest_hash, reason))

@@ -1107,28 +1107,71 @@ async def test_a_boot_renderer_that_is_not_ready_is_asked_again(rig: Any) -> Non
         assert active is not None and active.manifest_hash == b.manifest_hash
 
 
-async def test_a_slow_boot_resume_does_not_hold_back_downloads(
+async def test_a_new_activation_replaces_a_boot_resume_that_waits(
     engine_rig: Any, server: Any
 ) -> None:
-    """A new deployment downloads while the renderer has not confirmed the old one yet; only
-    staging and activation wait for the resume (one activation at a time)."""
-    gate = asyncio.Event()
+    """A renderer that never confirms the deployment on disk does not hold back a new one: its
+    activation asks the renderer itself and replaces the resume."""
+    calls: list[str] = []
+    never = asyncio.Event()
 
     async def resume() -> list[tuple[str, str, str]]:
-        await gate.wait()
+        calls.append("resume")
+        await never.wait()
         return []
 
-    async with engine_rig(resume) as (r, engine):
-        desired = publish(server, 1)
-        engine.request(desired, None)
-        digests = list(server.storage.objects)
-        cached = r.data_dir / "cache" / "sha256"
-        await eventually(lambda: all(any(cached.glob(f"{d}.*")) for d in digests))
-        assert "staged" not in [report["state"] for report in server.sync_reports()]
-        gate.set()
+    async with engine_rig(resume) as (_r, engine):
+        await eventually(lambda: calls)
+        engine.request(publish(server, 1), None)
         await eventually(
             lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "active"
         )
+        assert calls == ["resume"]  # cut short, and not started again after a success
+
+
+async def test_a_failed_activation_starts_the_cut_resume_again(
+    engine_rig: Any, server: Any
+) -> None:
+    """The new deployment rolled back to the one on disk, which still needs confirming."""
+    calls: list[str] = []
+    never = asyncio.Event()
+
+    async def resume() -> list[tuple[str, str, str]]:
+        calls.append("resume")
+        await never.wait()
+        return []
+
+    async with engine_rig(resume) as (r, engine):
+        await eventually(lambda: calls)
+        r.renderer.behavior = "failed"
+        engine.request(publish(server, 1), None)
+        await eventually(
+            lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "failed"
+        )
+        await eventually(lambda: calls == ["resume", "resume"])
+
+
+async def test_a_boot_failure_before_the_first_check_in_keeps_its_backoff(
+    engine_rig: Any, server: Any, eventually: Any
+) -> None:
+    """Reported before any check-in answered, and still backed off once one asks for it."""
+    desired = publish(server, 1)
+
+    async def resume() -> list[tuple[str, str, str]]:
+        return [(desired.deployment_id, desired.manifest_hash, "file_missing")]
+
+    async with engine_rig(resume) as (r, engine):
+        await eventually(
+            lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "failed"
+        )
+        for _ in range(50):  # the engine's step after the resume runs before any check-in
+            await asyncio.sleep(0)
+        engine.request(desired, None)
+        for _ in range(50):
+            await asyncio.sleep(0)
+        rows = r.db.run("SELECT manifest_hash FROM manifest_attempt")
+        assert [row[0] for row in rows] == [desired.manifest_hash]
+        assert server.sync_reports()[-1]["state"] == "failed"  # not synced again at once
 
 
 async def test_a_boot_resume_that_raises_is_logged_and_the_engine_goes_on(
@@ -1148,8 +1191,8 @@ async def test_a_boot_resume_that_raises_is_logged_and_the_engine_goes_on(
 async def test_a_boot_failure_of_a_manifest_nobody_wants_is_not_reported(
     engine_rig: Any, server: Any
 ) -> None:
-    """Desired moved on before the resume failed: backoff is kept, but no `failed` report about
-    the old manifest stays in every check-in."""
+    """Desired moved on before the resume failed: no `failed` report about the old manifest
+    stays in every check-in."""
     gate = asyncio.Event()
     old = "sha256:" + "cd" * 32
 

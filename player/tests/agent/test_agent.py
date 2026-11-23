@@ -67,6 +67,7 @@ class ConfirmingLink(RecordingLink):
         super().__init__()
         self.activations: list[str] = []
         self._hold = hold
+        self._confirming: set[asyncio.Future[None]] = set()  # asyncio keeps tasks weakly
 
     @property
     def connected(self) -> bool:
@@ -83,7 +84,9 @@ class ConfirmingLink(RecordingLink):
             if not answer.done():
                 answer.set_result(Activated(manifest_hash=manifest_hash))
 
-        self._confirming = asyncio.ensure_future(confirm())
+        task = asyncio.ensure_future(confirm())
+        self._confirming.add(task)
+        task.add_done_callback(self._confirming.discard)
         return answer
 
 

@@ -226,6 +226,7 @@ class SyncEngine:
         self._resume = resume
         self._resumed: asyncio.Task[None] | None = None
         self._desired: Desired | None = None
+        self._requested = False  # a check-in answered: `_desired` is what the server wants
         self._fallback: FallbackRef | None = None
         self._changed = asyncio.Event()  # `desired` changed: aborts a running manifest sync
         self._wake = asyncio.Event()  # desired or the config fallback changed
@@ -251,6 +252,7 @@ class SyncEngine:
         """What the server wants now. Wakes the engine only when that differs from before, so a
         check-in every 30 s does not abort a running sync. A changed `desired` aborts a running
         manifest sync; a changed `config.fallback` never does (it is best effort)."""
+        self._requested = True
         if fallback != self._fallback:
             self._fallback = fallback
             self._wake.set()
@@ -325,29 +327,39 @@ class SyncEngine:
 
     async def _resume_boot(self) -> None:
         """Confirms the deployment on disk with the renderer (sync-protocol.md §8.2) and reports
-        and backs off each one that failed. A failure is published only while it concerns the
+        and backs off each one that failed. A failure is handled only while it concerns the
         desired manifest (or none is known yet): a report about a manifest the server no longer
         wants would stay in every check-in. An error is logged; it never stops the engine."""
         if self._resume is None:
             return
         try:
-            for deployment_id, checksum, reason in await self._resume():
+            failed = await self._resume()
+            for deployment_id, checksum, reason in failed:
                 desired = self._desired
-                run = _Run(Desired(deployment_id, checksum))
-                failure = SyncFailure("activation_failed", reason)
                 if desired is None or desired.manifest_hash == checksum:
-                    await self._failed(run, failure)
-                else:
-                    log.warning("boot deployment %s… failed: %s", checksum[7:19], failure)
-                    await blocking(
-                        "sync backoff", self._record_failure, run.desired, failure.code, reason
+                    await self._failed(
+                        _Run(Desired(deployment_id, checksum)),
+                        SyncFailure("activation_failed", reason),
                     )
+                else:
+                    log.warning("boot deployment %s… failed: %s", checksum[7:19], reason)
+            if failed:
+                self._wake.set()  # `active` changed: look at `desired` again
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("the boot resume hit an unexpected error")
-        finally:
-            self._wake.set()  # `active` may have changed: look at `desired` again
+
+    async def _replace_resume(self) -> bool:
+        """An activation replaces a boot resume that is still waiting for the renderer: it asks
+        the renderer itself, and rolls back to the deployment on disk if that fails. Returns
+        whether a resume was cut short (to be started again after a rollback)."""
+        resumed = self._resumed
+        if resumed is None or resumed.done():
+            return False
+        resumed.cancel()
+        await asyncio.gather(resumed, return_exceptions=True)
+        return True
 
     async def _step(self) -> None:
         # Cleared before the target is read, with no await between: a change after this point is
@@ -356,7 +368,8 @@ class SyncEngine:
         self._wake.clear()
         desired, fallback = self._desired, self._fallback
         # A different desired hash starts from a clean slate, run or not (§5).
-        await blocking("sync backoff", self._forget_other_manifests, desired)
+        if self._requested:  # before the first check-in answer nothing is known: keep it all
+            await blocking("sync backoff", self._forget_other_manifests, desired)
         waits: list[float] = []
         if desired is not None and not self._idle_for(desired):
             delay = await blocking("sync backoff", self._backoff_remaining, desired)
@@ -400,10 +413,7 @@ class SyncEngine:
             self.report = before
             return
         try:
-            if self._resumed is not None and not self._resumed.done():
-                await asyncio.shield(self._resumed)  # one activation at a time (§8.2)
-                if self._desired != desired:
-                    return
+            cut = await self._replace_resume()
             if self._stage is not None:
                 await self._stage(cached)
             if self._desired != desired:  # superseded while staging: sync the newer one
@@ -414,6 +424,8 @@ class SyncEngine:
                 await self._on_cached(cached)
         except SyncFailure as failure:
             await self._failed(run, failure)  # an activation that failed was reverted
+            if cut:  # the deployment on disk again: it still needs the renderer's confirmation
+                self._resumed = asyncio.create_task(self._resume_boot())
             return
         except BaseException:
             self._done = None  # not handed on: the next step tries again
