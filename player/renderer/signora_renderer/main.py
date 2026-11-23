@@ -63,9 +63,13 @@ class Fatal(Exception):
     """The renderer cannot go on; systemd restarts it."""
 
 
+# The standby screen keeps its wire name: `show_black` and status `black` (player-spec.md §7.4).
+_STATE = {"standby": "black"}
+
+
 @dataclass(frozen=True)
 class _Screen:
-    name: str  # the PNG's name in screens/ and the `status` state
+    name: str  # the PNG's name in screens/; the `status` state is _STATE.get(name, name)
     key: object  # what the PNG shows: a new key means a new render
     render: Callable[[], screens.Rendered]
 
@@ -124,6 +128,7 @@ class Controller:
         )
         # Nothing to play yet: black until the agent asks for pairing or idle (§7.5 step 2).
         self._request: ShowPairing | ShowPairingUnavailable | ShowIdle | ShowBlack = ShowBlack()
+        self._standby_rotation = 0  # the standby screen follows the last show_idle
         self._rendered: dict[str, object] = {}  # screen name → key of the PNG on disk
         self._shown: tuple[str, object] | None = None  # (name, key) mpv was last told to load
         self._loaded: Path | None = None  # that PNG's path
@@ -246,6 +251,7 @@ class Controller:
                 # Sent at every check-in, also while content plays: it only sets the screen for
                 # when nothing does.
                 self._request = message
+                self._standby_rotation = message.rotation
             case ShowPairing() | ShowPairingUnavailable() | ShowBlack():
                 # The device has no content any more (pairing again, wiped): stop playing.
                 self._request = message
@@ -299,8 +305,12 @@ class Controller:
 
     def _screen(self) -> _Screen:
         hostname, version = self._hostname, self._version
+        rotation = self._standby_rotation
+        standby = _Screen(
+            "standby", ("standby", rotation), lambda: screens.render_standby(rotation)
+        )
         if self._playback.mode == "fallback_black":  # nothing plays and there is no fallback image
-            return _Screen("black", "black", screens.render_black)
+            return standby
         match self._request:
             case ShowPairing() as pairing:
                 minutes = screens.minutes_left(pairing.expires_at, self._now())
@@ -328,7 +338,7 @@ class Controller:
                     ),
                 )
             case ShowBlack():
-                return _Screen("black", "black", screens.render_black)
+                return standby
 
     async def _show(self) -> None:
         """Renders the requested screen if its content changed, and loads it if it was
@@ -411,7 +421,8 @@ class Controller:
             fields = (self._status.state, self._status.manifest_hash, self._status.item_id)
         if fields is None:
             # What is on screen, not what was asked for.
-            fields = (self._shown[0] if self._shown is not None else "black", None, None)
+            name = self._shown[0] if self._shown is not None else "standby"
+            fields = (_STATE.get(name, name), None, None)
         state, manifest_hash, item_id = fields
         status = Status(
             state=state,  # type: ignore[arg-type]  # a screen name is a state

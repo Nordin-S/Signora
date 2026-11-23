@@ -543,7 +543,7 @@ def test_the_fallback_screen_is_black_without_a_fallback_image(
     async def body(run: Run) -> None:
         await eventually(lambda: run.status().state == "fallback")
         assert run.status().manifest_hash is None
-        black = str(data_dir / "screens" / "black.png")
+        black = str(data_dir / "screens" / "standby.png")
         await eventually(lambda: ["loadfile", black, "replace"] in run.commands(mpv_commands))
         await eventually(lambda: "WATCHDOG=1" in run.notes[-3:], timeout=3.0)
 
@@ -933,7 +933,7 @@ def test_a_fallback_image_that_does_not_open_gives_the_black_screen(
 
     async def body(run: Run) -> None:
         await eventually(lambda: run.status().state == "fallback")
-        black = str(data_dir / "screens" / "black.png")
+        black = str(data_dir / "screens" / "standby.png")
         await eventually(lambda: ["loadfile", black, "replace"] in run.commands(mpv_commands))
         assert run.status().manifest_hash is None
         await eventually(lambda: "WATCHDOG=1" in run.notes[-3:], timeout=3.0)

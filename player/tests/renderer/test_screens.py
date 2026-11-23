@@ -205,11 +205,78 @@ def test_retrying_text() -> None:
     assert screens.retrying(0) == "Retrying…"
 
 
-def test_black_screen() -> None:
-    rendered = screens.render_black()
+def test_background_is_the_wallpapers_navy() -> None:
+    wallpaper = Image.open(screens.ASSETS / "wallpaper.png").convert("RGB")
+
+    assert wallpaper.getpixel((960, 1000)) == pytest.approx(screens.BACKGROUND, abs=6)
+    for rendered in (
+        screens.render_idle("Lobby TV", NET, "h", "1.0.0", 0),
+        screens.render_pairing(PAIRING, 15, "h", "1.0.0"),
+    ):
+        assert rendered.image.getpixel((1919, 1079)) == screens.BACKGROUND
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_standby_screen_for_each_rotation(rotation: int) -> None:
+    rendered = screens.render_standby(rotation)
 
     assert rendered.image.size == (1920, 1080)
-    assert rendered.image.getcolors() == [(1920 * 1080, (0, 0, 0))]
+    portrait = rotation in (90, 270)
+    assert rendered.logical_size == ((1080, 1920) if portrait else (1920, 1080))
+    wallpaper = Image.open(screens.ASSETS / "wallpaper.png").convert("RGB")
+    if portrait:
+        # The logo centred on navy: the corners are plain navy, the middle is not.
+        upright = rendered.image.transpose(
+            Image.Transpose.ROTATE_90 if rotation == 90 else Image.Transpose.ROTATE_270
+        )
+        assert upright.getpixel((0, 0)) == screens.BACKGROUND
+        assert upright.getpixel((1079, 1919)) == screens.BACKGROUND
+        assert has_ink(upright, rendered.boxes["logo"])
+        assert rendered.boxes["logo"] == (284, 704, 796, 1216)
+    else:
+        upright = (
+            rendered.image.transpose(Image.Transpose.ROTATE_180) if rotation else rendered.image
+        )
+        assert upright.tobytes() == wallpaper.tobytes()
+
+
+def test_package_assets_exist_with_the_expected_size() -> None:
+    assert Image.open(screens.ASSETS / "wallpaper.png").size == (1920, 1080)
+    logo = Image.open(screens.ASSETS / "logo.png")
+    assert logo.size == (512, 512)
+    assert logo.mode == "RGBA"
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_header_shows_the_logo_next_to_the_wordmark(rotation: int) -> None:
+    rendered = screens.render_idle("Lobby TV", NET, "h", "1.0.0", rotation)
+    left, top, right, _ = rendered.boxes["wordmark"]
+    upright = rendered.image
+    if rotation:
+        undo = {90: Image.Transpose.ROTATE_90, 180: Image.Transpose.ROTATE_180}
+        upright = upright.transpose(undo.get(rotation, Image.Transpose.ROTATE_270))
+    logo_size = round(0.1 * min(rendered.logical_size))
+    # Coloured (blue) logo pixels sit in the left logo-sized square, text is near white.
+    square = upright.crop((left, top, left + logo_size, top + logo_size)).convert("RGB")
+    assert any(b > 150 and r < 120 for _, (r, _g, b) in square.getcolors(1 << 20) or [])
+    assert right - left > logo_size  # the wordmark text follows the logo
+
+
+def test_qr_code_has_no_logo_and_a_white_quiet_zone() -> None:
+    rendered = screens.render_pairing(PAIRING, 15, "h", "1.0.0")
+    left, top, right, bottom = rendered.boxes["qr"]
+    tile = rendered.image.crop((left, top, right, bottom)).convert("RGB")
+
+    # Only black and white pixels: nothing blue from the logo inside the code.
+    assert {colour for _, colour in tile.getcolors(10)} == {(0, 0, 0), (255, 255, 255)}
+    scale = (right - left) // segno.make(PAIRING.claim_url, error="m", micro=False).symbol_size(
+        1, 4
+    )[0]
+    quiet = 4 * scale
+    assert tile.crop((0, 0, tile.width, quiet)).getcolors() == [
+        (tile.width * quiet, (255, 255, 255))
+    ]
+    assert left + (right - left) == right <= 1920 - round(0.08 * 1080)
 
 
 def test_png_round_trips() -> None:

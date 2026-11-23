@@ -27,7 +27,8 @@ SANS = "DejaVuSans.ttf"
 SANS_BOLD = "DejaVuSans-Bold.ttf"
 MONO_BOLD = "DejaVuSansMono-Bold.ttf"
 
-BACKGROUND = (14, 17, 22)
+# The wallpaper's dark navy (player-spec.md §7.4, Branding).
+BACKGROUND = (1, 11, 38)
 TEXT = (242, 244, 247)
 MUTED = (150, 160, 175)
 ACCENT = (255, 196, 61)
@@ -66,8 +67,29 @@ class Rendered:
         return buffer.getvalue()
 
 
-def render_black() -> Rendered:
-    return Rendered(Image.new("RGB", OUTPUT_SIZE, (0, 0, 0)), OUTPUT_SIZE)
+ASSETS = Path(__file__).parent / "assets"
+
+
+@cache
+def _asset(name: str) -> Image.Image:
+    with Image.open(ASSETS / name) as image:
+        image.load()
+        return image.copy()
+
+
+def render_standby(rotation: int = 0) -> Rendered:
+    """The wallpaper full screen; in portrait the logo centred on navy, since the landscape
+    wallpaper does not fit. A full-screen PNG keeps mpv's video output up (player-spec.md §7.4)."""
+    if rotation in (90, 270):
+        width, height = OUTPUT_SIZE[::-1]
+        canvas = _Canvas(width, height)
+        logo = _asset("logo.png")
+        canvas.paste("logo", logo, ((width - logo.width) // 2, (height - logo.height) // 2), logo)
+    else:
+        width, height = OUTPUT_SIZE
+        canvas = _Canvas(width, height)
+        canvas.image = _asset("wallpaper.png").convert("RGB")
+    return canvas.finish(rotation)
 
 
 def render_pairing(
@@ -253,9 +275,23 @@ def _qr_image(data: str, short_edge: int) -> Image.Image:
     return tile.resize((modules * scale, modules * scale), Image.Resampling.NEAREST).convert("RGB")
 
 
+@cache
+def _logo(size: int) -> Image.Image:
+    return _asset("logo.png").resize((size, size), Image.Resampling.LANCZOS)
+
+
 def _wordmark(canvas: "_Canvas", margin: int) -> None:
-    size = round(0.055 * min(canvas.width, canvas.height))
-    canvas.lines("wordmark", (margin, margin), ["Signora"], _font(SANS_BOLD, size), TEXT)
+    """The logo and "Signora" in the header; recorded as one box."""
+    short = min(canvas.width, canvas.height)
+    logo = _logo(round(0.1 * short))
+    canvas.paste("wordmark", logo, (margin, margin), logo)
+    font = _font(SANS_BOLD, round(0.055 * short))
+    gap = round(0.02 * short)
+    middle = margin + logo.height // 2
+    text_at = (margin + logo.width + gap, middle)
+    canvas.draw.text(text_at, "Signora", font=font, fill=TEXT, anchor="lm")
+    text_box = canvas.draw.textbbox(text_at, "Signora", font=font, anchor="lm")
+    canvas.boxes["wordmark"] = _union(canvas.boxes["wordmark"], text_box)
 
 
 def _footer(canvas: "_Canvas", margin: int, parts: list[str]) -> int:
@@ -339,8 +375,10 @@ class _Canvas:
         self.draw = ImageDraw.Draw(self.image)
         self.boxes: dict[str, Box] = {}
 
-    def paste(self, name: str, image: Image.Image, at: tuple[int, int]) -> None:
-        self.image.paste(image, at)
+    def paste(
+        self, name: str, image: Image.Image, at: tuple[int, int], mask: Image.Image | None = None
+    ) -> None:
+        self.image.paste(image, at, mask)
         self.boxes[name] = (at[0], at[1], at[0] + image.width, at[1] + image.height)
 
     def lines(
