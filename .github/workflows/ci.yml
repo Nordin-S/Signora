@@ -48,7 +48,7 @@ jobs:
             while IFS= read -r f; do
               case "$f" in
                 "") ;;
-                docs/*|*.md|.gitignore) ;;
+                docs/*|*.md|.gitignore|art/*) ;;
                 player/*) player=true ;;
                 apps/web/*) web=true e2e=true ;;
                 packages/contracts/*) dotnet=true web=true e2e=true ;;
