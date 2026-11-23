@@ -349,7 +349,12 @@ while free < target_free + needed:
     unlink file, delete row
 ```
 
-Eviction runs only inside sync planning. Nothing deletes media in the background.
+Eviction runs only inside sync planning (the manifest sync and the `config.fallback` fetch). Nothing deletes media in the background.
+
+- `protected` is read from the `active` and `previous` links and a staging deployment's directory on disk (never from memory), plus the manifest being synced (its files are protected from the start of planning, before any directory exists) and the cached `config.fallback`. A file a protected manifest names stays even when it is flagged for repair (sync-protocol.md §13.1); an unprotected flagged file may go.
+- If a linked manifest cannot be read, the protected set is unknown and nothing is evicted (the sync then fails with `insufficient_storage` if short).
+- Each victim's file is unlinked first and its row deleted second. A crash in between leaves a row without a file, which `reconcile` drops; the reverse order would leave a file without a row, which `reconcile` would index again with a fresh age. Each eviction is logged (checksum prefix, size).
+- Still short after everything unprotected is gone → `insufficient_storage`, message "needs N bytes, M available" (M after eviction); playback continues.
 
 ### 6.6 Health collection
 

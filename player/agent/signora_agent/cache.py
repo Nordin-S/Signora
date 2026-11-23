@@ -3,8 +3,8 @@
 `cache/sha256/<hex>.<ext>` holds verified media, `cache/tmp/<hex>.part` in-progress downloads.
 Both names are built from a checksum's hex and its MIME type's extension, never from other text
 (security.md MEDIA-5). `cache_entry` is the index; the filesystem is the truth, and `reconcile`
-makes the two agree at startup. Eviction is M5: nothing here deletes a verified file except to
-repair a mismatch.
+makes the two agree at startup. A verified file is deleted only to repair a mismatch or by
+`make_room`, which sync planning calls (player-spec.md §6.5); nothing evicts in the background.
 
 All methods block (files, SQLite): call them through `watchdog.blocking`, except `verify`, which
 is a coroutine that does its own threading.
@@ -167,6 +167,36 @@ class Cache:
         """Bytes a sync may add without taking the partition below its free reserve."""
         free, total = self._disk_usage(self.media_dir)
         return free - int(total * FREE_RESERVE)
+
+    def make_room(self, needed: int, protected: set[str] | None) -> int:
+        """Evicts least recently used files until `free_for_download() >= needed` (player-spec.md
+        §6.5) and returns what is available afterwards, which is still short when everything
+        unprotected is gone. `protected` is the hex of files that must stay; None means the
+        caller could not tell, and nothing is evicted.
+
+        Each victim's file is unlinked first and its row deleted second: a crash in between
+        leaves a row without a file, which `reconcile` (and `has`) drop. The other order would
+        leave a file without a row, which `reconcile` would index again."""
+        available = self.free_for_download()
+        if available >= needed or protected is None:
+            return available
+        rows = self._db.run(
+            "SELECT checksum, ext, size_bytes FROM cache_entry ORDER BY last_used_at, added_at"
+        )
+        for checksum, ext, size in rows:
+            if checksum in protected or ext not in EXTENSIONS.values():
+                continue
+            try:
+                (self.media_dir / f"{checksum}.{ext}").unlink(missing_ok=True)
+            except OSError as error:
+                log.warning("could not evict %s…: %s", checksum[:12], os.strerror(error.errno or 0))
+                continue
+            self._db.run("DELETE FROM cache_entry WHERE checksum = ?", (checksum,))
+            log.info("evicted cache file %s… (%d bytes)", checksum[:12], size)
+            available = self.free_for_download()
+            if available >= needed:
+                break
+        return available
 
     def reconcile(self) -> None:
         """Startup (player-spec.md §6.4): drop rows without a (right-sized) file, index files

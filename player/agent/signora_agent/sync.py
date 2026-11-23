@@ -218,12 +218,14 @@ class SyncEngine:
         on_cached: OnCached | None = None,
         resume: Resume | None = None,
         active_hash: Callable[[], str | None] = lambda: None,
+        protected: Callable[[], set[str] | None] = lambda: None,
     ) -> None:
         self._api, self._tokens, self._clock = api, tokens, clock
         self._cache, self._db, self._media = cache, db, media
         self._allow_http = allow_http
         self._stage, self._on_cached, self._active_hash = stage, on_cached, active_hash
         self._resume = resume
+        self._protected = protected  # blocking: files on disk deployments name; None = unknown
         self._resumed: asyncio.Task[None] | None = None
         self._desired: Desired | None = None
         self._requested = False  # a check-in answered: `_desired` is what the server wants
@@ -473,7 +475,7 @@ class SyncEngine:
                 checksum=fallback.checksum, mime_type=fallback.mime_type, size_bytes=1
             )
             ref = sizeless.model_copy(update={"size_bytes": await urls.size_of(sizeless)})
-            if ref.size_bytes > await blocking("space", self._cache.free_for_download):
+            if ref.size_bytes > await self._make_room(ref.size_bytes, set()):
                 log.warning("not enough space for the fallback image")
                 return False
             await Downloader(self._cache, urls, self._media, self._clock).fetch(
@@ -483,6 +485,22 @@ class SyncEngine:
             log.warning("could not fetch the fallback image: %s", type(error).__name__)
             return False
         return True
+
+    async def _make_room(self, needed: int, extra: set[str]) -> int:
+        """Space for `needed` bytes, evicting LRU files outside the protected set (player-spec.md
+        §6.5): what deployments on disk name, the manifest being synced (`extra`) and the cached
+        `config.fallback`. Returns the bytes available afterwards."""
+        fallback = self._fallback
+
+        def evict() -> int:
+            protected = self._protected()
+            if protected is not None:
+                protected |= extra
+                if fallback is not None:
+                    protected.add(fallback.checksum.removeprefix("sha256:"))
+            return self._cache.make_room(needed, protected)
+
+        return await blocking("space", evict)
 
     async def _run_one(self, run: _Run) -> CachedManifest | None:
         result = await self._abortable(self._sync(run), self._changed)
@@ -552,7 +570,11 @@ class SyncEngine:
             missing = await blocking("plan", self._missing, list(assets.values()))
             missing.sort(key=lambda ref: ref.size_bytes)  # small first: activate sooner
             needed = sum(ref.size_bytes for ref in missing)
-            available = await blocking("space", self._cache.free_for_download) if missing else 0
+            available = (
+                await self._make_room(needed, {ref.hex for ref in assets.values()})
+                if missing
+                else 0
+            )
             if needed > available:
                 raise SyncFailure(
                     "insufficient_storage", f"needs {needed} bytes, {max(available, 0)} available"

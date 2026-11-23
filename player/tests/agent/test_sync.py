@@ -14,6 +14,7 @@ import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -32,7 +33,7 @@ from signora_agent.sync import (
     FallbackRef,
     SyncEngine,
 )
-from signora_common.manifest import manifest_hash
+from signora_common.manifest import AssetRef, manifest_hash
 
 SYNC_STATUS = "/device/v1/sync-status"
 MEDIA_URLS = "/device/v1/media-urls"
@@ -147,11 +148,24 @@ class World:
 def world(tmp_path: Path, server: Any, clock: Any) -> Callable[..., Any]:
     @asynccontextmanager
     async def start(
-        free: int = 100 * GB, total: int = 200 * GB, *, run: bool = True, active: str | None = None
+        free: int = 100 * GB,
+        total: int = 200 * GB,
+        *,
+        run: bool = True,
+        active: str | None = None,
+        protected: Callable[[], set[str] | None] | None = None,
+        used_counts: bool = False,
     ) -> AsyncIterator[World]:
+        """`used_counts`: `free` is what the partition has with an empty cache, so files in the
+        cache take space and an eviction gives it back."""
         db = Database(tmp_path / "state" / "agent.db")
         space = [free, total]
-        cache = Cache(tmp_path, db, clock, disk_usage=lambda _path: (space[0], space[1]))
+
+        def usage(path: Path) -> tuple[int, int]:
+            used = sum(f.stat().st_size for f in path.iterdir()) if used_counts else 0
+            return space[0] - used, space[1]
+
+        cache = Cache(tmp_path, db, clock, disk_usage=usage)
         cache.reconcile()
         api = DeviceApi(
             "https://device.example.com",
@@ -168,7 +182,15 @@ def world(tmp_path: Path, server: Any, clock: Any) -> Callable[..., Any]:
             cached.append(manifest)  # the end state stays `staged`: nothing activates here
 
         engine = SyncEngine(
-            api, tokens, clock, cache, db, media, stage=stage, active_hash=lambda: active
+            api,
+            tokens,
+            clock,
+            cache,
+            db,
+            media,
+            stage=stage,
+            active_hash=lambda: active,
+            protected=protected or (lambda: None),
         )
         w = World(server, clock, tmp_path, db, cache, engine, tokens, space, cached)
         if run:
@@ -645,6 +667,93 @@ async def test_space_is_the_free_bytes_minus_the_reserve(world: Any, eventually:
     async with world(free=2_000_000, total=10_000_000) as w:
         w.engine.request(w.publish([content(1, 501_000)]), None)
         await failed_with(w, eventually, "insufficient_storage")
+
+
+def old_file(w: World, seed: int, size: int, age: int) -> str:
+    """A cached file last used `age` seconds ago."""
+    data = content(seed, size)
+    digest = __import__("hashlib").sha256(data).hexdigest()
+    ref = AssetRef(checksum=f"sha256:{digest}", mime_type="image/jpeg", size_bytes=size)
+    w.cache.path(ref).write_bytes(data)
+    w.cache.add(ref)
+    stamp = (w.clock.now() - timedelta(seconds=age)).isoformat()
+    w.db.run("UPDATE cache_entry SET last_used_at = ? WHERE checksum = ?", (stamp, digest))
+    return digest
+
+
+def rows(w: World) -> set[str]:
+    return {row[0] for row in w.db.run("SELECT checksum FROM cache_entry")}
+
+
+async def test_sync_planning_evicts_the_oldest_unprotected_files_until_the_download_fits(
+    world: Any, eventually: Any
+) -> None:
+    async with world(free=10_000, total=10_000, run=False, protected=set, used_counts=True) as w:
+        newest = old_file(w, 1, 2000, age=10)
+        oldest = old_file(w, 2, 2000, age=300)
+        middle = old_file(w, 3, 2000, age=100)
+        # Used 6,000: free 4,000 minus the 15 % reserve of 1,500 = 2,500. The download needs
+        # 5,000, so two files go (oldest first); the newest stays.
+        w.engine.request(w.publish([content(7, 5000)]), None)
+        w.task = asyncio.create_task(w.engine.run())
+        await staged(w, eventually)
+        assert oldest not in rows(w) and middle not in rows(w)
+        assert newest in rows(w)
+        assert not (w.data_dir / "cache" / "sha256" / f"{oldest}.jpg").exists()
+
+
+async def test_eviction_stops_as_soon_as_there_is_room(world: Any, eventually: Any) -> None:
+    async with world(free=10_000, total=10_000, run=False, protected=set, used_counts=True) as w:
+        newest = old_file(w, 1, 2000, age=10)
+        oldest = old_file(w, 2, 2000, age=300)
+        middle = old_file(w, 3, 2000, age=100)
+        w.engine.request(w.publish([content(7, 3000)]), None)  # 2,500 available, 500 short
+        w.task = asyncio.create_task(w.engine.run())
+        await staged(w, eventually)
+        assert oldest not in rows(w)
+        assert middle in rows(w) and newest in rows(w)
+
+
+async def test_files_of_the_manifest_being_synced_and_the_config_fallback_are_never_evicted(
+    world: Any, eventually: Any
+) -> None:
+    async with world(free=10_000, total=10_000, run=False, protected=set, used_counts=True) as w:
+        # The oldest files are the ones the new manifest already has, and the cached fallback.
+        kept = old_file(w, 1, 2000, age=900)
+        fallback = old_file(w, 2, 2000, age=800)
+        gone = old_file(w, 3, 2000, age=100)
+        desired = w.publish([content(1, 2000), content(7, 3000)])
+        w.engine.request(desired, FallbackRef(f"sha256:{fallback}", "image/jpeg"))
+        w.task = asyncio.create_task(w.engine.run())
+        await staged(w, eventually)
+        assert {kept, fallback} <= rows(w)
+        assert gone not in rows(w)
+
+
+async def test_unknown_protection_evicts_nothing(world: Any, eventually: Any) -> None:
+    async with world(free=10_000, total=10_000, run=False, used_counts=True) as w:
+        old = old_file(w, 1, 6000, age=900)  # 2,500 available; 4,000 needed
+        w.engine.request(w.publish([content(7, 4000)]), None)
+        w.task = asyncio.create_task(w.engine.run())
+        report = await failed_with(w, eventually, "insufficient_storage")
+        assert old in rows(w)
+        assert report["errorMessage"] == "needs 4000 bytes, 2500 available"
+
+
+async def test_still_short_after_evicting_everything_unprotected_reports_the_numbers(
+    world: Any, eventually: Any
+) -> None:
+    async with world(free=10_000, total=10_000, run=False, used_counts=True) as w:
+        evictable = old_file(w, 1, 1000, age=900)
+        pinned = old_file(w, 2, 6000, age=800)
+        # free 3,000 minus 1,500 = 1,500 available; evicting 1,000 gives 2,500; 4,000 needed.
+        w.engine.request(w.publish([content(7, 4000)]), None)
+        w.engine._protected = lambda: {pinned}
+        w.task = asyncio.create_task(w.engine.run())
+        report = await failed_with(w, eventually, "insufficient_storage")
+        assert report["errorMessage"] == "needs 4000 bytes, 2500 available"
+        assert pinned in rows(w) and evictable not in rows(w)
+        assert w.storage.requests == []
 
 
 async def test_a_sync_that_failed_for_space_succeeds_when_space_frees_up(

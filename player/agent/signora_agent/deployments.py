@@ -155,6 +155,29 @@ class Deployments:
             found.update(ref.hex for ref in manifest.assets().values())
         return found
 
+    def protected_checksums(self) -> set[str] | None:
+        """The hex of every file that `active`, `previous` and a staging deployment name (items
+        and fallback), read from the links and manifests on disk, never from memory (player-spec
+        §6.5). None when a linked manifest cannot be read: the caller cannot tell what is safe
+        and must evict nothing. A link that does not exist protects nothing."""
+        names = {_name_of(self._link_target(link)) for link in (ACTIVE, PREVIOUS)}
+        staging = self._staging
+        found: set[str] = set()
+        for name in names | {staging}:
+            if name is None:
+                continue
+            try:
+                with (self._root / name / "manifest.json").open("rb") as file:
+                    manifest = parse_manifest(file.read(MAX_MANIFEST_BYTES + 1))
+            except FileNotFoundError:
+                if name == staging:
+                    continue  # not written yet: sync passes the manifest it is syncing itself
+                return None
+            except (OSError, ManifestError):
+                return None
+            found.update(ref.hex for ref in manifest.assets().values())
+        return found
+
     # Boot check
 
     def boot_check(self) -> None:
