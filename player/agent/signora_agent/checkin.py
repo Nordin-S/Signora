@@ -5,6 +5,7 @@ up; device name, rotation and config down. The active and previous deployment ar
 
 import json
 import logging
+import sqlite3
 from collections.abc import Callable
 from datetime import datetime
 from importlib import metadata
@@ -69,6 +70,7 @@ class CheckIn:
         self._inventory = inventory or system.inventory
         self._facts = facts or _facts
         self._next_inventory = float("-inf")  # after boot
+        self._dropped: int | None = None  # the last count read from the buffer
 
     async def run(self) -> NoReturn:
         """Checks in forever. Raises Revoked, or NeedsPairing from the token refresh."""
@@ -131,10 +133,11 @@ class CheckIn:
         health = await blocking("health", self._health, self._data_dir, display)
         current_item = last_error = None
         if self._playback is not None:
-            health = {
-                **health,
-                "droppedPlaybackEvents": await blocking("playback", self._playback.dropped),
-            }
+            try:
+                self._dropped = await blocking("playback", self._playback.dropped)
+            except sqlite3.Error as error:  # the last known count stands, as for a failed statvfs
+                log.warning("could not read the dropped playback count: %s", type(error).__name__)
+            health = {**health, "droppedPlaybackEvents": self._dropped}
             current_item = await self._playback.current_item(status)
             last_error = self._playback.last_error_block()
         inventory = None

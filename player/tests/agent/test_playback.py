@@ -17,7 +17,7 @@ import pytest
 from signora_agent.api import ApiError, DeviceApi, Unreachable
 from signora_agent.config import ServerState, intervals
 from signora_agent.db import Database
-from signora_agent.ipc import RendererLink
+from signora_agent.ipc import PlaybackState, RendererLink
 from signora_agent.playback import (
     MAX_BATCH,
     MAX_BUFFERED,
@@ -82,8 +82,13 @@ def db(tmp_path: Path) -> Iterator[Database]:
 
 
 @pytest.fixture
-def proof(db: Database, clock: Any, tmp_path: Path) -> ProofOfPlay:
-    return ProofOfPlay(db, clock, tmp_path)
+def link_state() -> PlaybackState:
+    return PlaybackState()
+
+
+@pytest.fixture
+def proof(db: Database, clock: Any, tmp_path: Path, link_state: PlaybackState) -> ProofOfPlay:
+    return ProofOfPlay(db, clock, tmp_path, link_state)
 
 
 class Uploading:
@@ -348,12 +353,12 @@ def write_manifest(data_dir: Path, item_id: UUID, advertisement_id: UUID) -> Non
 
 
 async def test_the_current_item_is_the_one_status_names_with_its_play_started(
-    proof: ProofOfPlay, tmp_path: Path
+    proof: ProofOfPlay, link_state: PlaybackState, tmp_path: Path
 ) -> None:
     item, advertisement = uuid4(), uuid4()
     write_manifest(tmp_path, item, advertisement)
     assert await proof.current_item(playing(item)) is None  # no play_started yet
-    proof.started(started(item, T0 + timedelta(milliseconds=120)))
+    link_state.started = (item, T0 + timedelta(milliseconds=120))
     assert await proof.current_item(playing(item)) == {
         "itemId": str(item),
         "advertisementId": str(advertisement),
@@ -366,27 +371,29 @@ async def test_the_current_item_is_the_one_status_names_with_its_play_started(
 
 
 async def test_an_item_the_manifest_does_not_know_is_not_reported(
-    proof: ProofOfPlay, tmp_path: Path
+    proof: ProofOfPlay, link_state: PlaybackState, tmp_path: Path
 ) -> None:
     item = uuid4()
     write_manifest(tmp_path, uuid4(), uuid4())
-    proof.started(started(item))
+    link_state.started = (item, T0)
     assert await proof.current_item(playing(item)) is None
 
 
 async def test_the_last_playback_error_comes_from_item_error(
-    proof: ProofOfPlay, clock: Any
+    proof: ProofOfPlay, clock: Any, run_dir: Path
 ) -> None:
+    link = RendererLink(run_dir / "agent.sock", clock)
+    proof = ProofOfPlay(proof._db, clock, Path("/nonexistent"), link.state)
     assert proof.last_error_block() is None
     item = uuid4()
-    proof.item_error(ItemError(item_id=item, checksum=CHECKSUM, code="decode_failed", detail=None))
+    link._item_error(ItemError(item_id=item, checksum=CHECKSUM, code="decode_failed", detail=None))
     assert proof.last_error_block() == {
         "code": "decode_failed",
         "at": "2026-11-20T10:00:00Z",
         "itemId": str(item),
     }
     clock.t += 60
-    proof.item_error(ItemError(item_id=item, checksum=CHECKSUM, code="suspect_file", detail="x"))
+    link._item_error(ItemError(item_id=item, checksum=CHECKSUM, code="suspect_file", detail="x"))
     block = proof.last_error_block()
     assert block is not None and block["code"] == "suspect_file"
     assert block["at"] == "2026-11-20T10:01:00Z"
@@ -481,23 +488,98 @@ async def test_a_backlog_is_acked_in_batches_of_at_most_1000(
     assert proof.buffered() == 2500
 
 
-async def test_started_and_item_error_reach_the_check_in_state(
-    proof: ProofOfPlay, run_dir: Path
+async def test_started_and_item_error_are_kept_without_a_session_database(
+    run_dir: Path,
 ) -> None:
+    """The link outlives sessions: what the renderer said while there was no database (or between
+    two sessions) is still there for the next check-in."""
     link = RendererLink(run_dir / "agent.sock")
-    link.playback = proof
     await link.start()
     renderer = Renderer()
     try:
         await renderer.connect(run_dir / "agent.sock")
         item = uuid4()
         renderer.send(
-            started(item),
+            started(item, T0),
             ItemError(item_id=item, checksum=CHECKSUM, code="open_failed", detail=None),
         )
-        await _until(lambda: proof.last_error_block())
-        block = proof.last_error_block()
-        assert block is not None and block["code"] == "open_failed"
+        await _until(lambda: link.state.error)
+        assert link.state.started == (item, T0)
+        assert link.state.error is not None and link.state.error.code == "open_failed"
     finally:
         await renderer.close()
         await link.close()
+
+
+async def test_a_failing_dropped_count_reports_the_last_known_value(
+    tmp_path: Path, clock: Any, server: Any, proof: ProofOfPlay, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from signora_agent.checkin import CheckIn
+
+    link = RendererLink(tmp_path / "agent.sock", clock)
+    check_in = CheckIn(
+        None,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        clock,
+        link,
+        tmp_path,
+        ServerState(tmp_path / "c.json"),
+        player_version="1.0.0",
+        playback=proof,
+    )
+    await proof.store([ended(0)])
+    assert (await check_in._payload(False))["health"]["droppedPlaybackEvents"] == 0
+
+    def broken() -> int:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(proof, "dropped", broken)
+    assert (await check_in._payload(False))["health"]["droppedPlaybackEvents"] == 0  # not a crash
+
+
+async def test_events_are_stored_while_the_agent_boots_offline(
+    tmp_path: Path, clock: Any, run_dir: Path
+) -> None:
+    """A device that has a key but cannot reach the server (an offline boot) already has its
+    database, so what the renderer reports is stored and acked, not held for weeks."""
+    from signora_agent.config import Settings
+    from signora_agent.identity import load_or_create
+    from signora_agent.main import Agent
+
+    data_dir = tmp_path / "data"
+    load_or_create(data_dir / "identity")  # paired earlier: the key exists
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no network")
+
+    api = DeviceApi(
+        "https://device.example.com", "Signora-Player/1.0.0 (test)", httpx.MockTransport(down)
+    )
+    link = RendererLink(run_dir / "agent.sock", clock)
+    await link.start()
+    agent = asyncio.create_task(
+        Agent(
+            Settings("https://device.example.com", "app.example.com"),
+            data_dir,
+            api,
+            link,
+            clock,
+            player_version="1.0.0",
+        ).run()
+    )
+    renderer = Renderer()
+    try:
+        await _until(lambda: link.playback is not None)
+        await renderer.connect(run_dir / "agent.sock")
+        event = ended()
+        renderer.send(event)
+        await _until(lambda: renderer.acked())
+        assert renderer.acked() == [event.id]
+        assert link.playback is not None and link.playback.buffered() == 1
+    finally:
+        agent.cancel()
+        await asyncio.gather(agent, return_exceptions=True)
+        await renderer.close()
+        await link.close()
+        await api.aclose()
+    assert link.playback is None

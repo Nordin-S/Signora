@@ -11,9 +11,13 @@ import asyncio
 import contextlib
 import logging
 import os
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import UUID
 
+from signora_agent.timing import Clock
 from signora_common.ipc import (
     MAX_ACK_EVENT_IDS,
     MAX_LINE_BYTES,
@@ -42,6 +46,24 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+
+@dataclass(frozen=True)
+class ItemErrorReport:
+    code: str
+    at: datetime
+    item_id: UUID
+
+
+@dataclass
+class PlaybackState:
+    """What the renderer last said about playback, for the check-in. It lives as long as the
+    link (the agent process), not a session: a session restart forgets nothing, and a renderer
+    that reconnects says again which item is on screen."""
+
+    started: tuple[UUID, datetime] | None = None  # the latest play_started
+    error: ItemErrorReport | None = None  # the latest item_error
+
+
 Screen = ShowPairing | ShowPairingUnavailable | ShowIdle | ShowBlack
 
 # As on the renderer's side: a peer that stops reading is dropped past this many unsent bytes.
@@ -49,8 +71,10 @@ MAX_WRITE_BUFFER = 1024 * 1024
 
 
 class RendererLink:
-    def __init__(self, socket: Path) -> None:
+    def __init__(self, socket: Path, clock: Clock | None = None) -> None:
         self._socket = socket
+        self._clock = clock or Clock()
+        self.state = PlaybackState()
         self._server: asyncio.Server | None = None
         self._writer: asyncio.StreamWriter | None = None
         self.screen: Screen | None = None
@@ -187,17 +211,23 @@ class RendererLink:
                     case Activated() | ActivationFailed():
                         self._answered(message)
                     case PlayStarted():
-                        if self.playback is not None:
-                            self.playback.started(message)
+                        self.state.started = (message.item_id, message.started_at)
                     case ItemError():
-                        if self.playback is not None:
-                            self.playback.item_error(message)
+                        self._item_error(message)
                     case PlayEnded():
                         ended.append(message)
             if ended:
                 await self._ack(ended)
             if lines.dropped > dropped:
                 log.warning("dropped a renderer message over %d bytes", MAX_LINE_BYTES)
+
+    def _item_error(self, message: ItemError) -> None:
+        self.state.error = ItemErrorReport(message.code, self._clock.now(), message.item_id)
+        log.warning("item %s failed to play: %s", message.item_id, message.code)
+        if message.code == "suspect_file":
+            # sync-protocol.md §13 has the agent re-hash the file; that is not built yet (the
+            # cache only checks sizes; #132), so for now the failure is reported and nothing more.
+            log.warning("a file that played before failed; it is not re-verified yet")
 
     async def _ack(self, events: list[PlayEnded]) -> None:
         """Persists what one read brought, then acks it: the ack never goes out before the

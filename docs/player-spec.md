@@ -460,8 +460,8 @@ Newline-delimited JSON over `/run/signora/agent.sock` (agent listens, mode 0660,
 | R → A | `status` | `state` (`pairing`/`idle`/`playing`/`fallback`/`black`), `manifestHash`, `itemId`, `display {width,height,refreshHz,connected}` (sent on change and every 10 s) |
 | R → A | `activated` | `manifestHash` |
 | R → A | `activation_failed` | `manifestHash`, `reason` |
-| R → A | `play_started` | `eventId`, `itemId`, `startedAt` |
-| R → A | `play_ended` | full proof-of-play event (sync-protocol.md §11) |
+| R → A | `play_started` | `eventId`, `itemId`, `startedAt` (sent again after `hello` and `status` on every connection while an item is on screen) |
+| R → A | `play_ended` | full proof-of-play event (sync-protocol.md §11); sent again at every connection and, while unacknowledged, every 60 s (at most 100 per second) |
 | R → A | `item_error` | `itemId`, `checksum`, `code` (`open_failed`/`decode_failed`/`suspect_file`), `detail` |
 | A → R | `activate` | `manifestHash` (renderer reads `active`) |
 | A → R | `show_pairing` | `displayCode`, `claimUrl`, `expiresAt`, `network`, `dashboardHint` |

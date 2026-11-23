@@ -20,7 +20,6 @@ The blocking methods run through `watchdog.blocking`; the async ones are for the
 import json
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NoReturn
@@ -29,10 +28,11 @@ from uuid import UUID
 from signora_agent.api import ApiError, DeviceApi, Unreachable
 from signora_agent.config import ServerState, intervals
 from signora_agent.db import Database
+from signora_agent.ipc import PlaybackState
 from signora_agent.pairing import NeedsPairing, Revoked, Tokens
 from signora_agent.timing import PLAYBACK_BACKOFF, Backoff, Clock
 from signora_agent.watchdog import blocking
-from signora_common.ipc import ItemError, PlayEnded, PlayStarted, Status
+from signora_common.ipc import PlayEnded, Status
 from signora_common.manifest import MAX_ITEMS, ManifestError, hex_of, parse_manifest
 
 log = logging.getLogger(__name__)
@@ -55,13 +55,6 @@ def _utc(moment: datetime) -> str:
     return moment.isoformat().replace("+00:00", "Z")
 
 
-@dataclass(frozen=True)
-class ItemErrorReport:
-    code: str
-    at: datetime
-    item_id: UUID
-
-
 class ProofOfPlay:
     """The buffer, plus what the check-in reports from the renderer's messages: the item on
     screen and the last playback error."""
@@ -71,29 +64,18 @@ class ProofOfPlay:
         db: Database,
         clock: Clock,
         data_dir: Path,
+        state: PlaybackState | None = None,
         *,
         max_buffered: int = MAX_BUFFERED,
     ) -> None:
         self._db, self._clock = db, clock
         self._manifests = data_dir / "deployments"
         self._max_buffered = max_buffered
-        self._started: tuple[UUID, datetime] | None = None  # the latest play_started
-        self._error: ItemErrorReport | None = None
+        self._state = state or PlaybackState()
         # item id → advertisement id, of the manifest last used; read from disk once per hash.
         self._advertisements: tuple[str, dict[UUID, UUID]] | None = None
 
     # From the renderer (event loop)
-
-    def started(self, message: PlayStarted) -> None:
-        self._started = (message.item_id, message.started_at)
-
-    def item_error(self, message: ItemError) -> None:
-        self._error = ItemErrorReport(message.code, self._clock.now(), message.item_id)
-        log.warning("item %s failed to play: %s", message.item_id, message.code)
-        if message.code == "suspect_file":
-            # sync-protocol.md §13 has the agent re-hash the file; that is not built yet (the
-            # cache only checks sizes; #132), so for now the failure is reported and nothing more.
-            log.warning("a file that played before failed; it is not re-verified yet")
 
     async def store(self, events: Sequence[PlayEnded]) -> list[UUID]:
         """Persists `events`; the ids to ack (all of them, duplicates included), or none when
@@ -110,14 +92,14 @@ class ProofOfPlay:
     # The check-in
 
     def last_error_block(self) -> dict[str, str] | None:
-        error = self._error
+        error = self._state.error
         if error is None:
             return None
         return {"code": error.code, "at": _utc(error.at), "itemId": str(error.item_id)}
 
     async def current_item(self, status: Status | None) -> dict[str, str] | None:
         """The item on screen: the renderer's `status` says which, its `play_started` when."""
-        started = self._started
+        started = self._state.started
         if (
             status is None
             or status.state != "playing"

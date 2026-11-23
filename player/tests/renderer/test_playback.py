@@ -759,6 +759,81 @@ def test_the_unacknowledged_queue_is_capped_at_10000_dropping_the_oldest(tmp_pat
     assert len(queue.unacked()) == playback.MAX_UNACKED - 2
 
 
+def test_an_event_nobody_acknowledged_is_due_again_after_a_minute_and_then_every_minute(
+    tmp_path: Path,
+) -> None:
+    now = [0.0]
+    queue = playback.Playback(
+        data_dir=tmp_path,
+        send=lambda message: None,
+        now=lambda: T0,
+        monotonic=lambda: now[0],
+        clock_synced=lambda: True,
+    )
+    events = [ended(n) for n in range(5)]
+    queue._emit_ended(events[0])
+    now[0] = 30.0
+    for event in events[1:]:
+        queue._emit_ended(event)
+    assert queue.stale_unacked(100) == []
+    now[0] = 61.0
+    assert queue.stale_unacked(100) == [events[0]]  # only the one sent over a minute ago
+    assert queue.stale_unacked(100) == []  # and not again at once
+    now[0] = 95.0
+    assert queue.stale_unacked(2) == events[1:3]  # a batch at most
+    assert queue.stale_unacked(100) == events[3:]
+    queue.ack([events[1].id])
+    now[0] = 130.0
+    assert queue.stale_unacked(100) == [events[0]]  # the others were sent at 95
+
+
+def test_unacknowledged_events_are_sent_again_while_the_agent_stays_connected(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(playback, "RESEND_AFTER", 0.3)
+    build_deployment(data_dir, [media("image", b"one", seconds=1), media("image", b"two")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: len(run.of(PlayEnded)) >= 1)
+        first = run.of(PlayEnded)[0].id
+        # The agent never acks (a full disk): the same event arrives again, on the same connection.
+        await eventually(lambda: len([e for e in run.of(PlayEnded) if e.id == first]) >= 3)
+        assert run.agent.connections == 1
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_reconnecting_agent_is_told_which_item_is_on_screen(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(agent_link, "RECONNECT_DELAY", 0.1)
+    built = build_deployment(data_dir, [media("image", b"one", seconds=600)])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        await eventually(lambda: len(run.of(PlayStarted)) == 1)
+        run.agent.disconnect()
+        await eventually(lambda: run.agent.connections == 2)
+        await eventually(lambda: len(run.of(PlayStarted)) == 2)
+        first, again = run.of(PlayStarted)
+        assert again == first  # the same play, not a new one
+        assert str(again.item_id) == built.item_ids[0]
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
 def test_a_video_that_stops_advancing_stops_the_watchdog(
     data_dir: Path,
     fake_mpv_args: Any,

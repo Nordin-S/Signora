@@ -730,9 +730,9 @@ async def test_proof_of_play_is_persisted_uploaded_and_reported(
         assert await playback.store([event]) == [event.id]
         await eventually(lambda: str(event.id) in h.server.played)
         assert h.server.played[str(event.id)]["durationMs"] == 15000
-        assert playback.buffered() == 0
+        await eventually(lambda: playback.buffered() == 0)
 
-        playback.item_error(
+        h.link._item_error(
             ItemError(
                 item_id=event.item_id,
                 checksum=event.asset_checksum,
