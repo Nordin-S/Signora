@@ -252,7 +252,7 @@ activate(m):
 
 - `rename(2)` of a symlink is atomic. After a power cut at any point, `active` points either to the old or the new complete deployment.
 - **Boot check:** if `active` points to a directory without `ready`, or with a manifest whose hash does not match its directory name, the agent and the renderer both fall back to `previous`. With neither valid, the renderer shows idle or fallback.
-- **Renderer switch** happens at the next item boundary (decision D12). A long video delays the switch by at most its remaining length. "Activated" is reported when the first item of the new manifest starts.
+- **Renderer switch** happens at the next item boundary (decision D12). A long video delays the switch by at most its remaining length. "Activated" is reported when the first item of the new manifest is on screen (mpv's `file-loaded`).
 - `gc_deployments()` deletes `deployments/*` directories other than `active`, `previous` and the one currently staging.
 
 ## 9. Server-side deployment state

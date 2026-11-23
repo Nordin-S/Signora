@@ -1,14 +1,15 @@
 """One mpv process and its JSON IPC connection (player-spec.md §7.2).
 
 mpv answers each `{"command": [...], "request_id": n}` line with a line carrying the same
-`request_id`, and interleaves event lines (`{"event": ...}`). The renderer acts on no events
-before playlists (M4), so the reader drops them.
+`request_id`, and interleaves event lines (`{"event": ...}`). The reader hands `start-file`,
+`file-loaded` and `end-file` to `on_event` and drops the rest.
 """
 
 import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,9 @@ log = logging.getLogger(__name__)
 CONNECT_TIMEOUT = 3.0  # player-spec.md §7.5: connect IPC, retry for 3 s
 COMMAND_TIMEOUT = 1.0
 _READ_LIMIT = 1024 * 1024
+
+# The events playback follows (player-spec.md §7.3).
+PLAYBACK_EVENTS = frozenset({"start-file", "file-loaded", "end-file"})
 
 # Board → profile file in signora_renderer/profiles/. The Pi 5 profile follows from #29.
 _BOARDS = {"Raspberry Pi 4": "pi4", "Raspberry Pi 5": "pi5"}
@@ -86,6 +90,7 @@ class Mpv:
     ) -> None:
         self.process = process
         self.closed = asyncio.Event()
+        self.on_event: Callable[[dict[str, Any]], None] | None = None
         self._writer = writer
         self._pending: dict[int, asyncio.Future[Any]] = {}
         self._next_id = 0
@@ -157,8 +162,12 @@ class Mpv:
         except ValueError:
             log.warning("mpv sent a line that is not JSON")
             return
-        if not isinstance(message, dict) or "request_id" not in message:
-            return  # an event
+        if not isinstance(message, dict):
+            return
+        if "request_id" not in message:
+            if self.on_event is not None and message.get("event") in PLAYBACK_EVENTS:
+                self.on_event(message)
+            return
         future = self._pending.get(message["request_id"])
         if future is None or future.done():
             return

@@ -52,6 +52,14 @@ class AgentLink:
             return
         writer.write(encode(message))
 
+    async def drain(self) -> None:
+        """Waits until what was sent has left for the agent. Raises ConnectionError when the
+        connection is gone."""
+        writer = self._writer
+        if writer is None or writer.is_closing():
+            raise ConnectionError("the agent is not connected")
+        await writer.drain()
+
     async def run(
         self,
         on_message: Callable[[AgentMessage], None],
