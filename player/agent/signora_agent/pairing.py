@@ -5,6 +5,7 @@ exception message (security.md TOK-5). Neither does the pairing code: the screen
 log does not.
 """
 
+import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -112,18 +113,24 @@ class Tokens:
     def __init__(self, api: DeviceApi, identity: Identity, clock: Clock, token: Token) -> None:
         self._api, self._identity, self._clock = api, identity, clock
         self._token: Token | None = token
+        # The check-in loop and the sync engine share this: one refresh at a time.
+        self._lock = asyncio.Lock()
 
     async def get(self) -> str:
         """Raises Revoked, or NeedsPairing when the server no longer knows the key."""
-        if self._token is None or self._clock.monotonic() >= self._token.refresh_at:
-            token = await authenticate(self._api, self._identity, self._clock)
-            if token is None:
-                raise NeedsPairing
-            self._token = token
-        return self._token.value
+        async with self._lock:
+            if self._token is None or self._clock.monotonic() >= self._token.refresh_at:
+                token = await authenticate(self._api, self._identity, self._clock)
+                if token is None:
+                    raise NeedsPairing
+                self._token = token
+            return self._token.value
 
-    def invalidate(self) -> None:
-        self._token = None
+    def invalidate(self, refused: str | None = None) -> None:
+        """Forgets the token. Given the token a request was refused with, only when it is still
+        the current one: another task may have replaced it already."""
+        if refused is None or (self._token is not None and self._token.value == refused):
+            self._token = None
 
 
 @dataclass(frozen=True)

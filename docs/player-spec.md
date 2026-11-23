@@ -257,7 +257,7 @@ signora_agent/
 └── db.py             SQLite schema + migrations (PRAGMA user_version)
 ```
 
-Dependencies (locked with `uv`): `httpx`, `cryptography`, `pydantic`, `psutil`. The stdlib covers `sqlite3`, `asyncio` and `tomllib`. sd_notify is a 10-line datagram-socket helper (`signora_common.systemd`, shared with the renderer), not a dependency. M1 has `main`, `config`, `identity`, `api`, `timing`, `pairing`, `checkin`, `ipc` and `system`; the others arrive with their milestones.
+Dependencies (locked with `uv`): `httpx`, `cryptography`, `pydantic`, `psutil`. The stdlib covers `sqlite3`, `asyncio` and `tomllib`. sd_notify is a 10-line datagram-socket helper (`signora_common.systemd`, shared with the renderer), not a dependency. M1 has `main`, `config`, `identity`, `api`, `timing`, `pairing`, `checkin`, `ipc` and `system`; M4 adds `sync`, `download`, `cache` and `db` (#119: manifest to fully cached; staging and activation, #120, plug into `SyncEngine`'s `on_cached`); the others arrive with their milestones. The manifest model is shared with the renderer as `signora_common.manifest` (`parse_manifest`, the only way in; its docstring lists what a consumer may rely on).
 
 The agent takes `--config` (default `/boot/firmware/signora/signora.toml`), `--data-dir` and `--run-dir`. In `Authenticating` it first shows the idle screen with the name from `agent-config.json`, if it has one, so a paired device that starts offline still shows its name. Every check-in is clamped to the API's limits before sending (strings to 200 characters without control or format characters, list and inventory sizes; api-spec.md §8.2), because a check-in over a limit is rejected whole.
 
@@ -331,7 +331,7 @@ CREATE TABLE playback_event (
 CREATE TABLE executed_command (id TEXT PRIMARY KEY, executed_at TEXT NOT NULL);
 ```
 
-SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files, deletes files without rows, and deletes `tmp/` parts older than 7 days.
+Only the tables a milestone needs exist, each added by its own migration step (`db.MIGRATIONS`, `PRAGMA user_version`): `kv`, `cache_entry` and `manifest_attempt` so far. A file that is not a database (SQLITE_NOTADB or SQLITE_CORRUPT) is deleted and recreated, because everything in it can be rebuilt; any other error (busy, full, I/O) fails startup and systemd restarts the agent. SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files (or with a file of the wrong size), indexes files named `<64 hex>.<ext>` that have no row (they were verified before the rename, so a lost index never costs the cache), deletes other files, and deletes `tmp/` parts older than 7 days.
 
 ### 6.5 Cache eviction
 

@@ -264,7 +264,7 @@ def test_pair_claim_check_in_revoke_and_pair_again(
             assert json.loads((data_dir / "identity/device.json").read_text())["deviceId"] == (
                 device_id
             )
-            (data_dir / "cache").mkdir()
+            (data_dir / "cache").mkdir(exist_ok=True)
 
             revoke = await asyncio.to_thread(dashboard.post, f"/devices/{device_id}/revoke", {})
             assert revoke.status_code in (200, 204), revoke.text
