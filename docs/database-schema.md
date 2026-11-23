@@ -515,7 +515,7 @@ CREATE INDEX playback_event_ad_time_idx     ON playback_event (organization_id, 
 CREATE INDEX playback_event_device_time_idx ON playback_event (device_id, started_at);
 ```
 
-There are no foreign keys, so ingest stays cheap and history survives device or advertisement deletion. Inserts use `ON CONFLICT (id, started_at) DO NOTHING`, so a retried batch is a no-op. Events with `clock_synced = false` are stored as reported. Reports in later phases can filter or re-base them on `received_at`.
+There are no foreign keys, so ingest stays cheap and history survives device or advertisement deletion. Inserts use `ON CONFLICT (id, started_at) DO NOTHING`, so a retried batch is a no-op. `playback_event` is not an EF entity (no foreign keys, no tenant filter: ingest writes it with raw SQL and the device's token supplies `organization_id`); the migration `PlaybackEvents` creates it, the default partition and the current and next month's partitions. The status check is named `playback_event_status_check`. Events with `clock_synced = false` are stored as reported. Reports in later phases can filter or re-base them on `received_at`.
 
 ### 2.8 Audit log
 
@@ -588,6 +588,8 @@ Implementation in `Signora.Core` (`Tenancy/`):
 | `PurgeStaleUploads` | daily 03:30 UTC | Assets in `uploading` for over 24 h: delete the object if present, then the row |
 | `PurgeDeletedMedia` | daily 03:40 UTC | See §4.3 |
 | `ScheduleRotations` | every minute | Requeue expired `rotated_rendition` claims; enqueue `ProcessRotations` (queue `media`, at most one waiting or running) when rows are queued. It is also enqueued after a commit that queued rows (infrastructure.md §4.2) |
+
+`PartitionMaintenance` calls the database function `playback_event_maintain(now, months_ahead, retention_months)`, because the worker's role `signora_app` may neither create nor drop tables. The migration creates the function as `signora_owner` with `SECURITY DEFINER` (fixed `search_path`), revokes `EXECUTE` from `PUBLIC` and grants it to `signora_app`. It creates the partitions `playback_event_YYYY_MM` of this month and the next 2 (existing ones are left alone), detaches and drops those that end 13 months ago or earlier, and deletes default-partition rows whose `received_at` is that old. It is idempotent, and a transaction-level advisory lock makes overlapping runs take turns. When the default partition already holds rows in the range of a partition it creates (an unsynced clock ahead of time), it moves them into the new partition.
 
 ### 4.2 Deletion guards (API, `409 in_use`)
 

@@ -3189,6 +3189,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/device/v1/playback-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["PlaybackEventsRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PlaybackEventsResponse"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["HttpValidationProblemDetails"];
+                    };
+                };
+                /** @description Unauthorized */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Too Many Requests */
+                429: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -3904,6 +3970,38 @@ export interface components {
             at: null | string;
             /** Format: uuid */
             itemId: null | string;
+        };
+        PlaybackEventItem: {
+            /** Format: uuid */
+            id?: null | string;
+            /** Format: uuid */
+            deploymentId?: null | string;
+            manifestHash?: null | string;
+            /** Format: uuid */
+            itemId?: null | string;
+            /** Format: uuid */
+            advertisementId?: null | string;
+            assetChecksum?: null | string;
+            /** Format: date-time */
+            startedAt?: null | string;
+            /** Format: date-time */
+            endedAt?: null | string;
+            /** Format: int32 */
+            durationMs?: null | number;
+            status?: null | string;
+            errorCode?: null | string;
+            clockSynced?: null | boolean;
+        };
+        PlaybackEventsRequest: {
+            events?: null | components["schemas"]["PlaybackEventItem"][];
+        };
+        PlaybackEventsResponse: {
+            /** Format: int32 */
+            accepted: number;
+            /** Format: int32 */
+            duplicates: number;
+            /** Format: int32 */
+            rejected: number;
         };
         PlayerRelease: {
             version: string;

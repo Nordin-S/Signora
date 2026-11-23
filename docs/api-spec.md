@@ -695,7 +695,7 @@ Reports for a manifest that is not the device's open desired manifest (another d
 // rejected: the event does not match this device's deployments (security.md DEV-5). The device drops rejected events.
 ```
 
-An event is accepted only when its `deploymentId` was assigned to this device (an open or past `device_deployment`) and its `itemId`, `advertisementId` and `assetChecksum` belong to one item of that deployment's snapshot. A device can then misreport only its own plays of its own content.
+An event is accepted only when its `deploymentId` was assigned to this device (an open or past `device_deployment`) and its `itemId`, `advertisementId` and `assetChecksum` belong to one item of that deployment's snapshot. A device can then misreport only its own plays of its own content. "Belong to one item" is checked against the deployment's snapshot (the rotation-0 files) and the manifests the device has for it (its `device_deployment` rows' manifests and those it reports by hash), so the rotated files of a rotated display count. The batch is checked with a constant number of queries and stored with one multi-row `INSERT … ON CONFLICT (id, started_at) DO NOTHING`; `duplicates` is the matching events that were already stored. A malformed event (not a UUID or hash, an unknown `status`, `endedAt` before `startedAt`, a negative `durationMs`, a missing field, an `errorCode` over 200 characters or with control characters) is a `400` for the whole batch, with no event stored.
 
 ### 8.7 Release and logs
 
