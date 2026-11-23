@@ -25,6 +25,7 @@ from signora_agent.api import DeviceApi
 from signora_agent.cache import Cache
 from signora_agent.db import Database
 from signora_agent.pairing import Revoked
+from signora_agent.suspect import MAX_PENDING, RECHECK_AFTER, SuspectFiles
 from signora_agent.sync import (
     CachedManifest,
     Desired,
@@ -1197,3 +1198,150 @@ async def test_tokens_refresh_once_for_concurrent_callers_and_ignore_a_stale_inv
     assert await tokens.get() == "t0"
     tokens.invalidate("t0")
     assert await tokens.get() == "t1"
+
+
+# A cached file the renderer doubts (sync-protocol.md §13)
+
+
+@asynccontextmanager
+async def suspects_for(w: World, cached: CachedManifest) -> AsyncIterator[SuspectFiles]:
+    known = {ref.hex for ref in cached.assets.values()}
+    suspects = SuspectFiles(w.cache, w.clock, lambda: known, w.engine.invalidate)
+    task = asyncio.create_task(suspects.run())
+    try:
+        yield suspects
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def downloads_of(w: World, digest: str) -> int:
+    return sum(1 for requested, _ in w.storage.requests if requested == digest)
+
+
+async def test_a_corrupt_cache_file_is_dropped_and_downloaded_again_once(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        good, other = content(1, 4000), content(2, 900)
+        w.engine.request(w.publish([good, other]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(good)
+        ref = cached.assets[digest]
+        path = w.cache.path(ref)
+        other_path = w.cache.path(cached.assets[w.digest(other)])
+        other_mtime = other_path.stat().st_mtime_ns
+        path.write_bytes(b"x" * len(good))  # right size, wrong bytes: only a hash notices
+        assert w.cache.has(ref)
+
+        async with suspects_for(w, cached) as suspects:
+            for _ in range(5):  # the renderer repeats it on every pass while the file is bad
+                suspects.report(f"sha256:{digest}")
+                await asyncio.sleep(0)
+            await eventually(lambda: downloads_of(w, digest) == 2)
+            await eventually(lambda: path.exists() and path.read_bytes() == good)
+            suspects.report(f"sha256:{digest}")  # ... and after it is back
+            await eventually(lambda: w.reports()[-1]["state"] == "active")
+
+        assert downloads_of(w, digest) == 2  # one drop, one download
+        assert len(w.cached) == 1  # nothing staged again: the deployment is unchanged
+        assert other_path.stat().st_mtime_ns == other_mtime  # no other file was touched
+        states = [r["state"] for r in w.reports()]
+        assert "failed" in states or "downloading" in states
+        assert w.attempts() == []
+        assert list(w.cache.tmp_dir.iterdir()) == []
+
+
+async def test_a_missing_cache_file_is_fetched_again(world: Any, eventually: Any) -> None:
+    async with world() as w:
+        data = content(3, 2500)
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        path = w.cache.path(cached.assets[digest])
+        path.unlink()
+        async with suspects_for(w, cached) as suspects:
+            suspects.report(f"sha256:{digest}")
+            await eventually(lambda: path.exists() and path.read_bytes() == data)
+        assert downloads_of(w, digest) == 2
+
+
+async def test_a_file_that_verifies_is_not_hashed_again_within_the_debounce_window(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with world() as w:
+        data = content(4, 1500)
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        calls: list[str] = []
+        real = w.cache.verify
+
+        async def counting(hex_digest: str) -> bool:
+            calls.append(hex_digest)
+            return await real(hex_digest)
+
+        monkeypatch.setattr(w.cache, "verify", counting)
+        async with suspects_for(w, cached) as suspects:
+            suspects.report(f"sha256:{digest}")
+            await eventually(lambda: calls == [digest])
+            for _ in range(3):
+                suspects.report(f"sha256:{digest}")
+                await asyncio.sleep(0.01)
+            assert calls == [digest]
+            w.clock.t += RECHECK_AFTER + 1
+            suspects.report(f"sha256:{digest}")
+            await eventually(lambda: len(calls) == 2)
+        assert w.cache.path(cached.assets[digest]).read_bytes() == data
+        assert downloads_of(w, digest) == 1  # intact: nothing fetched
+
+
+async def test_unknown_or_malformed_suspect_checksums_are_ignored(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with world() as w:
+        data = content(5, 800)
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        unknown = w.digest(content(6, 800))  # in storage and cache terms: not in the manifests
+        w.cache.add(
+            next(iter(cached.assets.values())).model_copy(update={"checksum": f"sha256:{unknown}"})
+        )
+        calls: list[str] = []
+
+        async def counting(hex_digest: str) -> bool:
+            calls.append(hex_digest)
+            return True
+
+        monkeypatch.setattr(w.cache, "verify", counting)
+        async with suspects_for(w, cached) as suspects:
+            for bad in ("", "sha256:abc", "sha256:" + "A" * 64, "md5:" + "a" * 64, "x" * 5000):
+                suspects.report(bad)
+            for index in range(MAX_PENDING * 2):
+                suspects.report(f"sha256:{index:064x}")  # well-formed, but nobody names them
+            suspects.report(f"sha256:{unknown}")
+            await asyncio.sleep(0.05)
+        assert calls == []  # nothing was hashed, nothing dropped
+        assert w.cache.has(next(iter(cached.assets.values())))
+
+
+async def test_shutdown_during_a_verification_is_clean(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("signora_agent.cache.VERIFY_CHUNK", 16)
+    async with world() as w:
+        data = content(7, 20000)  # 1250 thread hops
+        w.engine.request(w.publish([data]), None)
+        cached = await staged(w, eventually)
+        digest = w.digest(data)
+        known = {digest}
+        suspects = SuspectFiles(w.cache, w.clock, lambda: known, w.engine.invalidate)
+        task = asyncio.create_task(suspects.run())
+        suspects.report(f"sha256:{digest}")
+        await asyncio.sleep(0.01)
+        task.cancel()
+        results = await asyncio.gather(task, return_exceptions=True)
+        assert isinstance(results[0], asyncio.CancelledError)
+        # Half-way through: the file and its row are as they were, and nothing is left running.
+        assert w.cache.has(cached.assets[digest])
+        assert downloads_of(w, digest) == 1

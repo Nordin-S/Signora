@@ -344,13 +344,25 @@ There is one global current release (decision D14). A downgrade is just a differ
 | Item fails to play | renderer `item_error` | Skip to the next item, record a `failed` event | `lastPlaybackError` → `degraded` |
 | All items fail | renderer | Show fallback | `status=fallback` → `degraded` |
 | New deployment unplayable | `activation_failed` from the renderer, or no answer within 60 s + the longest item on screen | Revert to the old deployment (D13) | `activation_failed` |
-| Cached file corrupt | renderer decode error on a previously good file | Agent re-hashes that file. On mismatch: delete it, mark the manifest for re-sync (re-download). | `checksum_mismatch` (cache) |
+| Cached file corrupt | renderer `item_error` `suspect_file` (a file that played before failed) | Agent re-hashes that file (§13.1). On mismatch or a missing file: delete it and re-download it. | `checksum_mismatch` (cache) |
 | Renderer hung | systemd watchdog (5 s) | Restart within 10 s, resume from item 0 | `interrupted` event |
 | Agent crash | systemd | Restart. Playback unaffected. | gap in check-ins |
 | Power loss mid-sync | boot check (§8.2) | Old or new complete deployment plays; `.part` downloads resume | — |
 | Clock not synced | `timedatectl` | Normal operation. Events flagged. | `clockSynced=false` |
 | HDMI disconnected / TV off | DRM connector status | Keep the renderer running and re-probe every 10 s | `display.connected=false` → `degraded` |
 | Bad player release | guard timeout | Automatic rollback (§12) | `update.failedVersion` |
+
+### 13.1 Re-verifying a suspect cache file
+
+Cached files are trusted by size (§7), so only the renderer can notice a file that went bad. When it sends `item_error` with `suspect_file`:
+
+1. **Filter.** The checksum must be `sha256:<64 lowercase hex>` and a file that `active` or `previous` names (items and fallback); anything else is ignored and logged. At most 16 checksums wait, and they are verified one at a time.
+2. **Verify.** `Cache.verify` re-hashes the file in a thread, one 4 MiB chunk per hop, so the event loop stays free and shutdown stops it between chunks. A missing or unindexed file counts as bad. A bad file is deleted with its `cache_entry` row; a good one stays.
+3. **Debounce.** A checksum that was verified or dropped is not looked at again for 10 minutes (`RECHECK_AFTER`). The renderer repeats `suspect_file` on every pass while a file is bad or missing, so these repeats cost no hash, no second drop and no second download. A file that goes bad again within those 10 minutes is caught by the next error after them.
+4. **Re-download.** After a drop the sync engine (`SyncEngine.invalidate`) plans the manifest it is idle for once more, although its hash is already active, and downloads what is missing through the usual path (`.part`, verify, rename, §7). When that manifest is the one on screen, nothing is staged or activated: the deployment is unchanged and no other file is touched. It reports `failed` with `checksum_mismatch` ("a cached file failed re-verification") at once, then `downloading`, then `active`. A failed re-download backs off like any sync (§5).
+5. **Recovery on screen.** There is no message to the renderer. It skips the bad item meanwhile (player-spec.md §7.3), and the content-addressed path is the same after the download, so the next pass of the playlist plays it. If every item failed, the renderer is on the fallback screen and starts the playlist again every 5 minutes.
+
+A bad file in `previous` is dropped as well, but only the desired manifest is planned again: if `previous` is not it, that file comes back only when a later desired manifest names it.
 
 ## 14. Compatibility and versioning
 

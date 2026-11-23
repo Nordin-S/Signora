@@ -139,6 +139,22 @@ class Deployments:
         confirmed `active` in this run."""
         return (self.active, self.previous) if self.confirmed else (None, None)
 
+    def referenced_checksums(self) -> set[str]:
+        """The hex of every file `active` and `previous` name (items and fallback)."""
+        found: set[str] = set()
+        for deployed in (self.active, self.previous):
+            if deployed is None:
+                continue
+            try:
+                with (self._root / hex_of(deployed.manifest_hash) / "manifest.json").open(
+                    "rb"
+                ) as file:
+                    manifest = parse_manifest(file.read(MAX_MANIFEST_BYTES + 1))
+            except (OSError, ManifestError):
+                continue
+            found.update(ref.hex for ref in manifest.assets().values())
+        return found
+
     # Boot check
 
     def boot_check(self) -> None:

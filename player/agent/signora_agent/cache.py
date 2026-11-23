@@ -6,9 +6,11 @@ Both names are built from a checksum's hex and its MIME type's extension, never 
 makes the two agree at startup. Eviction is M5: nothing here deletes a verified file except to
 repair a mismatch.
 
-All methods block (files, SQLite): call them through `watchdog.blocking`.
+All methods block (files, SQLite): call them through `watchdog.blocking`, except `verify`, which
+is a coroutine that does its own threading.
 """
 
+import hashlib
 import logging
 import os
 import re
@@ -16,9 +18,11 @@ import shutil
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from typing import Any
 
 from signora_agent.db import Database
 from signora_agent.timing import Clock
+from signora_agent.watchdog import blocking
 from signora_common.manifest import EXTENSIONS, AssetRef
 
 log = logging.getLogger(__name__)
@@ -27,6 +31,7 @@ log = logging.getLogger(__name__)
 # without going below it fails with `insufficient_storage`.
 FREE_RESERVE = 0.15
 STALE_PART_SECONDS = 7 * 24 * 3600
+VERIFY_CHUNK = 4 * 1024 * 1024  # `verify` reads and hashes this much per thread hop
 
 _MEDIA_FILE = re.compile(rf"^[0-9a-f]{{64}}\.({'|'.join(EXTENSIONS.values())})$")
 _PART_FILE = re.compile(r"^[0-9a-f]{64}\.part$")
@@ -109,6 +114,22 @@ class Cache:
                 (self.media_dir / f"{hex_digest}.{ext}").unlink(missing_ok=True)
         self._db.run("DELETE FROM cache_entry WHERE checksum = ?", (hex_digest,))
 
+    async def verify(self, hex_digest: str) -> bool:
+        """Re-hashes a cached file (sync-protocol.md §13). False, after dropping it, when the file
+        is missing, unindexed or does not hash to its name; the next sync plan fetches it again.
+        The hash runs in a thread one chunk at a time, so the event loop stays free and a cancel
+        (shutdown) stops between chunks without leaving a thread or half a drop behind."""
+        rows = await blocking(
+            "cache", self._db.run, "SELECT ext FROM cache_entry WHERE checksum = ?", (hex_digest,)
+        )
+        ok = False
+        if rows and rows[0][0] in EXTENSIONS.values():
+            ok = await _rehash(self.media_dir / f"{hex_digest}.{rows[0][0]}", hex_digest)
+        if not ok:
+            log.warning("cache file %s… failed re-verification; dropping it", hex_digest[:12])
+            await blocking("cache", self.drop, hex_digest)
+        return ok
+
     def free_for_download(self) -> int:
         """Bytes a sync may add without taking the partition below its free reserve."""
         free, total = self._disk_usage(self.media_dir)
@@ -159,6 +180,23 @@ class Cache:
 def _disk_usage(path: Path) -> tuple[int, int]:
     usage = shutil.disk_usage(path)
     return usage.free, usage.total
+
+
+async def _rehash(path: Path, hex_digest: str) -> bool:
+    digest = hashlib.sha256()
+
+    def feed(file: Any) -> bool:
+        chunk = file.read(VERIFY_CHUNK)
+        digest.update(chunk)
+        return bool(chunk)
+
+    try:
+        with path.open("rb") as file:
+            while await blocking("verify cache file", feed, file):
+                pass
+    except OSError:
+        return False
+    return digest.hexdigest() == hex_digest
 
 
 def _age(path: Path, now: float) -> float:

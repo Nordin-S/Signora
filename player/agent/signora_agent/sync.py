@@ -229,6 +229,7 @@ class SyncEngine:
         self._changed = asyncio.Event()  # `desired` changed: aborts a running manifest sync
         self._wake = asyncio.Event()  # desired or the config fallback changed
         self._done: str | None = None  # the manifest hash that is cached and handed on
+        self._stale = False  # a cached file was dropped: plan the idle manifest again
         self._fb_key: str | None = None  # the config fallback being tried, and its backoff
         self._fb_backoff: Backoff | None = None
         self._fb_next = 0.0  # monotonic
@@ -257,6 +258,25 @@ class SyncEngine:
                 self.report = Report("idle")  # nothing to repeat about a manifest nobody wants
             self._changed.set()
             self._wake.set()
+
+    def invalidate(self) -> None:
+        """A cached file turned out to be bad and was dropped (sync-protocol.md §13). The engine
+        plans the manifest it is idle for once more and downloads what is missing; when that is
+        the manifest on screen it stages and activates nothing, the deployment is unchanged."""
+        self._stale = True
+        desired = self._desired
+        if desired is not None and self._at(desired):
+            self.publish(
+                Report(
+                    "failed",
+                    desired.deployment_id,
+                    desired.manifest_hash,
+                    error_code="checksum_mismatch",
+                    error_message="a cached file failed re-verification",
+                ),
+                urgent=True,
+            )
+        self._wake.set()
 
     def check_in_block(self) -> dict[str, Any]:
         return self.report.check_in_block()
@@ -327,13 +347,24 @@ class SyncEngine:
         else:
             await self._wake.wait()
 
-    def _idle_for(self, desired: Desired) -> bool:
+    def _at(self, desired: Desired) -> bool:
         return desired.manifest_hash in (self._active_hash(), self._done)
+
+    def _idle_for(self, desired: Desired) -> bool:
+        return self._at(desired) and not self._stale
 
     async def _sync_manifest(self, desired: Desired) -> None:
         run = _Run(desired)
+        refetch = self._stale and self._at(desired)
+        self._stale = False  # a drop during this run sets it again
         cached = await self._run_one(run)
         if cached is None or self._desired != desired:  # failed, aborted or changed meanwhile
+            self._stale = self._stale or refetch  # not known to be fetched: look again
+            return
+        if refetch:
+            # The missing files are back where the deployment on disk and on screen expects them.
+            await blocking("sync backoff", self._forget_attempts, desired)
+            self.publish(run.report("active"), urgent=True, persist=True)
             return
         try:
             if self._stage is not None:

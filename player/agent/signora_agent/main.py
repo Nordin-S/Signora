@@ -37,6 +37,7 @@ from signora_agent.identity import Identity, load_or_create, record_device, wipe
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import NeedsPairing, Pairing, Revoked, Tokens, authenticate
 from signora_agent.playback import PlaybackUploader, ProofOfPlay
+from signora_agent.suspect import SuspectFiles
 from signora_agent.sync import SyncEngine
 from signora_agent.timing import Clock
 from signora_agent.watchdog import blocking
@@ -149,7 +150,7 @@ class Agent:
             follow_redirects=False,
             transport=self._media_transport,
         )
-        sync_task = upload_task = None
+        sync_task = upload_task = suspect_task = None
         try:
             cache = Cache(self._data_dir, db, self._clock)
             await blocking("cache", cache.reconcile)
@@ -176,6 +177,11 @@ class Agent:
                 ),
             )
             await blocking("sync state", engine.load)
+            suspects = SuspectFiles(
+                cache, self._clock, deployments.referenced_checksums, engine.invalidate
+            )
+            self._link.on_suspect = suspects.report
+            suspect_task = asyncio.create_task(suspects.run())
             # Its own task: a long download never delays a check-in (sync-protocol.md §4).
             sync_task = asyncio.create_task(engine.run())
             # Proof of play: the link persists and acks what the renderer reports, one loop
@@ -197,7 +203,8 @@ class Agent:
             )
             await check_in.run()
         finally:
-            for task in (upload_task, sync_task):
+            self._link.on_suspect = None
+            for task in (suspect_task, upload_task, sync_task):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
