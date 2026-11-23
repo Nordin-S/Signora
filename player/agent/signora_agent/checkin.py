@@ -18,6 +18,7 @@ from signora_agent.api import CHECK_IN, ApiError, DeviceApi, Reply, Unreachable
 from signora_agent.config import ServerState, intervals
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import Revoked, Tokens
+from signora_agent.sync import SyncEngine, parse_desired, parse_fallback
 from signora_agent.timing import CHECK_IN_BACKOFF, Backoff, Clock
 from signora_agent.watchdog import blocking
 from signora_common.ipc import Network, ShowIdle
@@ -27,6 +28,13 @@ log = logging.getLogger(__name__)
 # The first check-in after boot waits random(0, 10) s (sync-protocol.md §2).
 FIRST_CHECK_IN_SPREAD = 10.0
 
+_IDLE_SYNC = {
+    "state": "idle",
+    "deploymentId": None,
+    "manifestHash": None,
+    "errorCode": None,
+    "errorMessage": None,
+}
 _NO_DISPLAY = {"connected": False, "width": None, "height": None, "refreshHz": None}
 
 
@@ -41,6 +49,7 @@ class CheckIn:
         server_state: ServerState,
         *,
         player_version: str | None = None,
+        sync: SyncEngine | None = None,
         network: Callable[[], Network] | None = None,
         health: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
         inventory: Callable[[str | None, str | None], dict[str, Any]] | None = None,
@@ -48,6 +57,7 @@ class CheckIn:
     ) -> None:
         self._api, self._tokens, self._clock, self._link = api, tokens, clock, link
         self._data_dir, self._state = data_dir, server_state
+        self._sync = sync
         self._version = player_version or metadata.version("signora-agent")
         # Resolved here, not as defaults, so tests can replace the probes in `system`.
         self._network = network or system.network
@@ -134,13 +144,7 @@ class CheckIn:
                 "active": None,
                 "previous": None,
                 "currentItem": None,
-                "sync": {
-                    "state": "idle",
-                    "deploymentId": None,
-                    "manifestHash": None,
-                    "errorCode": None,
-                    "errorMessage": None,
-                },
+                "sync": self._sync.check_in_block() if self._sync else _IDLE_SYNC,
                 "lastPlaybackError": None,
                 "health": health,
                 "update": {"pendingVersion": None, "failedVersion": None, "failedAt": None},
@@ -162,6 +166,12 @@ class CheckIn:
             self._state.update(config, device)
         except OSError as error:
             log.warning("could not persist the server config: %s", error)
+        if self._sync is not None and "desired" in body:
+            # A missing or malformed `desired` keeps what the engine has; an explicit null
+            # means no deployment is assigned.
+            desired = parse_desired(body["desired"])
+            if desired is not None or body["desired"] is None:
+                self._sync.request(desired, parse_fallback(config.get("fallback")))
         await self._show_idle()
 
     async def _show_idle(self) -> None:

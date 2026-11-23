@@ -7,6 +7,7 @@ state. The IPC server runs beside the state machine for the agent's whole life.
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import signal
 import sys
@@ -15,8 +16,11 @@ from importlib import metadata
 from pathlib import Path
 from typing import NoReturn
 
+import httpx
+
 from signora_agent import system, watchdog
 from signora_agent.api import DeviceApi
+from signora_agent.cache import Cache
 from signora_agent.checkin import CheckIn, show_idle
 from signora_agent.config import (
     DEFAULT_CONFIG_FILE,
@@ -25,9 +29,12 @@ from signora_agent.config import (
     Settings,
     load_settings,
 )
+from signora_agent.db import Database
+from signora_agent.download import STORAGE_TIMEOUT
 from signora_agent.identity import load_or_create, record_device, wipe
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import NeedsPairing, Pairing, Revoked, Tokens, authenticate
+from signora_agent.sync import SyncEngine
 from signora_agent.timing import Clock
 from signora_agent.watchdog import blocking
 from signora_common.ipc import ShowBlack
@@ -48,10 +55,12 @@ class Agent:
         clock: Clock,
         *,
         player_version: str,
+        media_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._settings, self._data_dir = settings, data_dir
         self._api, self._link, self._clock = api, link, clock
         self._version = player_version
+        self._media_transport = media_transport
         self.identity_dir = data_dir / "identity"
 
     async def run(self) -> NoReturn:
@@ -100,16 +109,52 @@ class Agent:
                 self._clock.now(),
             )
         log.info("authenticated as device %s", token.device_id)
-        check_in = CheckIn(
-            self._api,
-            Tokens(self._api, identity, self._clock, token),
-            self._clock,
-            self._link,
-            self._data_dir,
-            state,
-            player_version=self._version,
+        tokens = Tokens(self._api, identity, self._clock, token)
+        db = await blocking("agent.db", Database, self._data_dir / "state" / "agent.db")
+        media = httpx.AsyncClient(
+            # Storage is authorized by the presigned URL alone: no auth, no redirects, raw bytes.
+            headers={
+                "User-Agent": f"Signora-Player/{self._version}",
+                "Accept-Encoding": "identity",
+            },
+            timeout=STORAGE_TIMEOUT,
+            follow_redirects=False,
+            transport=self._media_transport,
         )
-        await check_in.run()
+        sync_task = None
+        try:
+            cache = Cache(self._data_dir, db, self._clock)
+            await blocking("cache", cache.reconcile)
+            engine = SyncEngine(
+                self._api,
+                tokens,
+                self._clock,
+                cache,
+                db,
+                media,
+                allow_http=self._settings.allow_insecure_http,
+            )
+            await blocking("sync state", engine.load)
+            # Its own task: a long download never delays a check-in (sync-protocol.md §4).
+            sync_task = asyncio.create_task(engine.run())
+            check_in = CheckIn(
+                self._api,
+                tokens,
+                self._clock,
+                self._link,
+                self._data_dir,
+                state,
+                player_version=self._version,
+                sync=engine,
+            )
+            await check_in.run()
+        finally:
+            if sync_task is not None:
+                sync_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sync_task
+            await media.aclose()
+            await blocking("agent.db", db.close)
 
 
 async def watchdog_loop(notify: Callable[[str], None] = sd_notify) -> NoReturn:
@@ -161,8 +206,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--run-dir", type=Path, default=Path("/run/signora"))
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    # httpx logs every request URL at INFO; nothing secret is in them, but it is noise.
+    # httpx logs every request URL at INFO, and storage URLs carry a signature (MEDIA-2).
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     try:
         settings = load_settings(args.config)
     except ConfigError as error:

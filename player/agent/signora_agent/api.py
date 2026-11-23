@@ -22,6 +22,8 @@ PAIRING = "/device/v1/pairing"
 CHALLENGE = "/device/v1/token/challenge"
 TOKEN = "/device/v1/token"
 CHECK_IN = "/device/v1/check-in"
+MEDIA_URLS = "/device/v1/media-urls"
+SYNC_STATUS = "/device/v1/sync-status"
 
 RETRYABLE = frozenset({429, 502, 503, 504})
 # A Retry-After is honoured, up to an hour.
@@ -51,6 +53,15 @@ class ApiError(Exception):
 
 def invalid_response(what: str) -> ApiError:
     return ApiError(200, f"invalid_response: {what}")
+
+
+@dataclass(frozen=True)
+class Blob:
+    """A `GET` answer: the exact body bytes and the ETag header as sent (`304` has no body)."""
+
+    status: int
+    body: bytes
+    etag: str | None
 
 
 @dataclass(frozen=True)
@@ -102,6 +113,50 @@ class DeviceApi:
             code if isinstance(code, str) else "unknown",
             _retry_after(response.headers.get("Retry-After"), date),
         )
+
+    async def get(
+        self,
+        path: str,
+        *,
+        token: str,
+        max_bytes: int,
+        if_none_match: str | None = None,
+    ) -> Blob:
+        """`GET` with the body kept as exact bytes (a manifest is hashed as received). A body over
+        `max_bytes` is refused while it streams in. `304` is a result, not an error."""
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+        if if_none_match is not None:
+            headers["If-None-Match"] = f'"{if_none_match}"'
+        try:
+            with busy(path):
+                async with self._client.stream("GET", path, headers=headers) as response:
+                    if response.status_code == 304:
+                        return Blob(304, b"", response.headers.get("ETag"))
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body += chunk
+                        if len(body) > max_bytes:
+                            raise invalid_response("body too large")
+        except httpx.HTTPError as error:
+            raise Unreachable(f"{path}: {type(error).__name__}") from None
+        date = _http_date(response.headers.get("Date"))
+        if response.is_success:
+            return Blob(response.status_code, bytes(body), response.headers.get("ETag"))
+        problem = _json_object_from(bytes(body)) or {}
+        code = problem.get("code")
+        raise ApiError(
+            response.status_code,
+            code if isinstance(code, str) else "unknown",
+            _retry_after(response.headers.get("Retry-After"), date),
+        )
+
+
+def _json_object_from(content: bytes) -> dict[str, Any] | None:
+    try:
+        value = json.loads(content)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def _json_object(response: httpx.Response) -> dict[str, Any] | None:

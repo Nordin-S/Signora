@@ -145,6 +145,8 @@ stateDiagram-v2
 
 - **One sync at a time.** If `desired` changes mid-sync, the current sync is aborted. Files already verified stay in the cache, because they are content-addressed and harmless. The new sync starts from `FetchingManifest`.
 - **Failure backoff** is per manifest hash, stored in SQLite (`manifest_attempt`): 1 min, 5 min, 15 min, then every 60 min. A different desired hash resets it. `insufficient_storage` retries every 15 min, because space may free up as other manifests age out.
+- **Error codes** (`sync-status` `errorCode`): `manifest_invalid` (hash or ETag mismatch, bad schema, a manifest for another deployment), `insufficient_storage`, `download_failed` (10 attempts per file, a denied checksum, or a manifest that cannot be fetched: 404, 5xx, network), `checksum_mismatch`, `storage_error` (an `OSError` on the data partition; not retried within the sync). A token that cannot be had is not reported; the check-in loop handles it. The backoff is stored as a wall-clock time and capped at 60 min when read, so a clock that stepped back cannot park a manifest.
+- **The fallback** from `config` is synced as part of a manifest sync (when the manifest itself does not carry it); a fallback change alone does not start a sync (M5, with eviction).
 - **Display-only changes** (same assets, new fit, background or resolution) go `Planning → Staged → Activating` in a second or so. A rotation change points the manifest at that rotation's renditions (D26), so the device downloads them like new content first.
 
 ## 6. Manifest format v1

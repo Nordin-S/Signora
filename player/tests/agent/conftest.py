@@ -9,6 +9,7 @@ import asyncio
 import base64
 import hashlib
 import inspect
+import itertools
 import json
 import random
 import secrets
@@ -89,12 +90,22 @@ class FakeServer:
         self.challenges: dict[str, str] = {}  # id → nonce
         self.tokens: dict[str, tuple[str, float]] = {}  # token → (fingerprint, issued at)
         self.requests: list[Seen] = []
+        self.scripted_hits: list[int] = []  # indexes in `requests` that got a scripted answer
         # path → responses to send instead of the normal one, oldest first
         self.scripted: dict[str, list[httpx.Response | Exception]] = {}
         self.device_name = "Lobby TV"
         self.rotation = 0
         self.issued: list[str] = []  # every token and code handed out, for the log checks
         self.token_delay = 0.0  # virtual seconds each /token takes
+        # sync (api-spec.md §8.2-§8.5)
+        self.desired: dict[str, str] | None = None  # sent in every check-in reply
+        self.config_fallback: dict[str, str] | None = None
+        self.manifests: dict[str, bytes] = {}  # deployment id → the exact bytes served
+        self.etags: dict[str, str] = {}  # deployment id → an ETag to send instead of the hash
+        self.storage = FakeStorage(clock)
+        self.denied: set[str] = set()  # checksums /media-urls refuses
+        self.url_lifetime = 900  # seconds, on the server's clock
+        self.url_batches: list[int] = []
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self._handle)
@@ -137,10 +148,15 @@ class FakeServer:
         assert "Content-Encoding" not in request.headers  # uncompressed (sync-protocol.md §2)
         if self.scripted.get(path):
             scripted = self.scripted[path].pop(0)
+            self.scripted_hits.append(len(self.requests) - 1)
             if isinstance(scripted, Exception):
                 raise scripted
             return self._dated(scripted)
+        if path.startswith("/device/v1/deployments/"):
+            return self._dated(self._deployment(request))
         handler = {
+            "/device/v1/media-urls": self._media_urls,
+            "/device/v1/sync-status": self._sync_status,
             "/device/v1/pairing": self._pairing,
             "/device/v1/token/challenge": self._challenge,
             "/device/v1/token": self._token,
@@ -221,6 +237,57 @@ class FakeServer:
             },
         )
 
+    def _bearer(self, request: httpx.Request) -> httpx.Response | None:
+        """The token check of the sync endpoints. Engine tests use a stub token the server never
+        issued, so only the scheme is checked there."""
+        if not request.headers.get("Authorization", "").startswith("Bearer "):
+            return problem(401, "token_invalid")
+        return None
+
+    def _deployment(self, request: httpx.Request) -> httpx.Response:
+        refused = self._bearer(request)
+        if refused:
+            return refused
+        deployment_id = request.url.path.rsplit("/", 1)[1]
+        body = self.manifests.get(deployment_id)
+        if body is None:
+            return problem(404, "deployment_not_assigned")
+        etag = '"' + self.etags.get(deployment_id, hashlib.sha256(body).hexdigest()) + '"'
+        if request.headers.get("If-None-Match") == etag:
+            return httpx.Response(304, headers={"ETag": etag})
+        return httpx.Response(
+            200, content=body, headers={"ETag": etag, "Content-Type": "application/json"}
+        )
+
+    def _media_urls(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        refused = self._bearer(request)
+        if refused:
+            return refused
+        assert len(body["checksums"]) <= 100
+        self.url_batches.append(len(body["checksums"]))
+        expires = self.server_now() + timedelta(seconds=self.url_lifetime)
+        urls, denied = [], []
+        for checksum in body["checksums"]:
+            digest = checksum.removeprefix("sha256:")
+            if checksum in self.denied or digest not in self.storage.objects:
+                denied.append(checksum)
+                continue
+            urls.append(
+                {
+                    "checksum": checksum,
+                    "url": self.storage.sign(digest),
+                    "sizeBytes": len(self.storage.objects[digest]),
+                    "expiresAt": expires.isoformat().replace("+00:00", "Z"),
+                }
+            )
+        return httpx.Response(200, json={"urls": urls, "denied": denied})
+
+    def _sync_status(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
+        return self._bearer(request) or httpx.Response(204)
+
+    def sync_reports(self) -> list[dict[str, Any]]:
+        return self.bodies("/device/v1/sync-status")
+
     def _check_in(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         auth = request.headers.get("Authorization", "")
         token = auth.removeprefix("Bearer ")
@@ -232,18 +299,117 @@ class FakeServer:
             200,
             json={
                 "serverTime": self.server_now().isoformat().replace("+00:00", "Z"),
-                "desired": None,
+                "desired": self.desired,
                 "release": None,
                 "commands": [],
                 "config": {
                     "checkInIntervalSeconds": 30,
                     "inventoryIntervalSeconds": 900,
                     "playbackUploadIntervalSeconds": 300,
-                    "fallback": None,
+                    "fallback": self.config_fallback,
                 },
                 "device": {"name": self.device_name, "rotation": self.rotation},
             },
         )
+
+
+class _Chunks(httpx.AsyncByteStream):
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    async def __aiter__(self) -> Any:
+        for start in range(0, len(self._content), 65536):
+            yield self._content[start : start + 65536]
+
+
+class _StorageTransport(httpx.AsyncBaseTransport):
+    def __init__(self, storage: "FakeStorage") -> None:
+        self._storage = storage
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        answer = await self._storage._handle(request)
+        return httpx.Response(
+            answer.status_code, headers=answer.headers, stream=_Chunks(answer.content)
+        )
+
+
+class FakeStorage:
+    """Object storage behind presigned URLs (sync-protocol.md §7): `GET /<hex>?sig=<n>`. It checks
+    that the agent sends no credentials, honours `Range`, and refuses URLs that were never issued
+    or have been expired by the test (403, as R2 does)."""
+
+    def __init__(self, clock: FakeClock) -> None:
+        self.clock = clock
+        self.objects: dict[str, bytes] = {}  # hex → content
+        self.valid: set[str] = set()
+        self.requests: list[tuple[str, str | None]] = []  # (hex, Range header)
+        self.statuses: dict[str, list[int]] = {}  # hex → statuses to answer instead, oldest first
+        self.corrupt: dict[str, int] = {}  # hex → how many downloads return flipped bytes
+        self.cut_at: dict[str, int] = {}  # hex → end the next response after this many bytes
+        self.honor_range = True
+        self.gates: dict[str, asyncio.Event] = {}  # hex → a response waits until it is set
+        self.inflight = self.max_inflight = 0
+        self._sigs = itertools.count(1)
+
+    def transport(self) -> httpx.AsyncBaseTransport:
+        # Not MockTransport: it reads the whole body before the client sees it.
+        return _StorageTransport(self)
+
+    def add(self, content: bytes) -> str:
+        digest = hashlib.sha256(content).hexdigest()
+        self.objects[digest] = content
+        return digest
+
+    def sign(self, digest: str) -> str:
+        sig = str(next(self._sigs))
+        self.valid.add(sig)
+        return f"https://storage.example.com/{digest}?sig={sig}"
+
+    def expire_urls(self) -> None:
+        self.valid.clear()
+
+    async def _handle(self, request: httpx.Request) -> httpx.Response:
+        assert "Authorization" not in request.headers  # the URL is the authorization
+        assert request.headers["Accept-Encoding"] == "identity"
+        digest = request.url.path.lstrip("/")
+        self.requests.append((digest, request.headers.get("Range")))
+        self.inflight += 1
+        self.max_inflight = max(self.max_inflight, self.inflight)
+        try:
+            gate = self.gates.get(digest)
+            if gate:
+                await gate.wait()
+            await asyncio.sleep(0.005)  # lets parallel downloads overlap
+            return self._answer(request, digest)
+        finally:
+            self.inflight -= 1
+
+    def _answer(self, request: httpx.Request, digest: str) -> httpx.Response:
+        if self.statuses.get(digest):
+            return httpx.Response(self.statuses[digest].pop(0))
+        if request.url.params.get("sig") not in self.valid:
+            return httpx.Response(403)
+        content = self.objects.get(digest)
+        if content is None:
+            return httpx.Response(404)
+        if self.corrupt.get(digest):
+            self.corrupt[digest] -= 1
+            content = bytes(b ^ 0xFF for b in content)
+        start = 0
+        header = request.headers.get("Range")
+        if header and self.honor_range:
+            start = int(header.removeprefix("bytes=").removesuffix("-"))
+            if start >= len(content):
+                return httpx.Response(416)
+        body = content[start:]
+        if digest in self.cut_at:
+            body = body[: self.cut_at.pop(digest)]
+        if start:
+            end = len(content) - 1
+            return httpx.Response(
+                206, content=body, headers={"Content-Range": f"bytes {start}-{end}/{len(content)}"}
+            )
+        return httpx.Response(200, content=body)
 
 
 def problem(status: int, code: str, retry_after: str | None = None) -> httpx.Response:

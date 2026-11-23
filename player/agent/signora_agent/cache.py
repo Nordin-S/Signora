@@ -1,0 +1,158 @@
+"""The content-addressed media cache (player-spec.md §4, §6.4; sync-protocol.md §7).
+
+`cache/sha256/<hex>.<ext>` holds verified media, `cache/tmp/<hex>.part` in-progress downloads.
+Both names are built from a checksum's hex and its MIME type's extension, never from other text
+(security.md MEDIA-5). `cache_entry` is the index; the filesystem is the truth, and `reconcile`
+makes the two agree at startup. Eviction is M5: nothing here deletes a verified file except to
+repair a mismatch.
+
+All methods block (files, SQLite): call them through `watchdog.blocking`.
+"""
+
+import logging
+import os
+import re
+import shutil
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from signora_agent.db import Database
+from signora_agent.timing import Clock
+from signora_common.manifest import EXTENSIONS, AssetRef
+
+log = logging.getLogger(__name__)
+
+# Eviction keeps this share of the partition free (sync-protocol.md §7); a sync that cannot fit
+# without going below it fails with `insufficient_storage`.
+FREE_RESERVE = 0.15
+STALE_PART_SECONDS = 7 * 24 * 3600
+
+_MEDIA_FILE = re.compile(rf"^[0-9a-f]{{64}}\.({'|'.join(EXTENSIONS.values())})$")
+_PART_FILE = re.compile(r"^[0-9a-f]{64}\.part$")
+
+
+class Cache:
+    def __init__(
+        self,
+        data_dir: Path,
+        db: Database,
+        clock: Clock,
+        disk_usage: Callable[[Path], tuple[int, int]] | None = None,
+    ) -> None:
+        self.media_dir = data_dir / "cache" / "sha256"
+        self.tmp_dir = data_dir / "cache" / "tmp"
+        self._db, self._clock = db, clock
+        self._disk_usage = disk_usage or _disk_usage
+
+    def ensure_dirs(self) -> None:
+        for directory in (self.media_dir, self.tmp_dir):
+            directory.mkdir(mode=0o750, parents=True, exist_ok=True)
+
+    def path(self, ref: AssetRef) -> Path:
+        return self.media_dir / ref.cache_name
+
+    def part(self, ref: AssetRef) -> Path:
+        return self.tmp_dir / f"{ref.hex}.part"
+
+    def has(self, ref: AssetRef) -> bool:
+        """The file is in the index and on disk with the manifest's size. Trusted by size: the
+        full hash was checked when it was downloaded (sync-protocol.md §7). A file of the wrong
+        size is corrupt and removed, so the next plan fetches it again."""
+        rows = self._db.run(
+            "SELECT ext, size_bytes FROM cache_entry WHERE checksum = ?", (ref.hex,)
+        )
+        if not rows:
+            return False
+        path = self.path(ref)
+        try:
+            ok = rows[0][0] == EXTENSIONS[ref.mime_type] and path.stat().st_size == ref.size_bytes
+        except OSError:
+            ok = False
+        if not ok:
+            log.warning("cache entry %s… does not match its file; dropping it", ref.hex[:12])
+            self.drop(ref.hex)
+        return ok
+
+    def known(self, checksum: str, mime_type: str) -> AssetRef | None:
+        """A cached file by checksum alone, with the size the index recorded (the fallback from
+        `config` carries no size). Dropped like `has` when file and row disagree."""
+        hex_digest = checksum.removeprefix("sha256:")
+        rows = self._db.run("SELECT size_bytes FROM cache_entry WHERE checksum = ?", (hex_digest,))
+        if not rows:
+            return None
+        ref = AssetRef(checksum=checksum, mime_type=mime_type, size_bytes=rows[0][0])
+        return ref if self.has(ref) else None
+
+    def add(self, ref: AssetRef) -> None:
+        """Indexes a file that was just verified and renamed into place."""
+        now = self._clock.now().isoformat()
+        self._db.run(
+            "INSERT OR REPLACE INTO cache_entry"
+            " (checksum, ext, size_bytes, added_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
+            (ref.hex, EXTENSIONS[ref.mime_type], ref.size_bytes, now, now),
+        )
+
+    def drop(self, hex_digest: str) -> None:
+        """Removes a file and its row."""
+        rows = self._db.run("SELECT ext FROM cache_entry WHERE checksum = ?", (hex_digest,))
+        for (ext,) in rows:
+            if ext in EXTENSIONS.values():
+                (self.media_dir / f"{hex_digest}.{ext}").unlink(missing_ok=True)
+        self._db.run("DELETE FROM cache_entry WHERE checksum = ?", (hex_digest,))
+
+    def free_for_download(self) -> int:
+        """Bytes a sync may add without taking the partition below its free reserve."""
+        free, total = self._disk_usage(self.media_dir)
+        return free - int(total * FREE_RESERVE)
+
+    def reconcile(self) -> None:
+        """Startup (player-spec.md §6.4): drop rows without a (right-sized) file, delete files
+        without rows, delete `tmp/` parts older than 7 days and anything in `tmp/` that is not a
+        part."""
+        self.ensure_dirs()
+        rows = self._db.run("SELECT checksum, ext, size_bytes FROM cache_entry")
+        indexed = set()
+        for checksum, ext, size in rows:
+            path = self.media_dir / f"{checksum}.{ext}"
+            try:
+                good = ext in EXTENSIONS.values() and path.stat().st_size == size
+            except OSError:
+                good = False
+            if good:
+                indexed.add(path.name)
+            else:
+                log.warning("cache entry %s… has no usable file; dropping it", str(checksum)[:12])
+                self._db.run("DELETE FROM cache_entry WHERE checksum = ?", (checksum,))
+                path.unlink(missing_ok=True)
+        for path in self.media_dir.iterdir():
+            if path.name not in indexed or not _MEDIA_FILE.match(path.name):
+                log.warning("deleting unindexed cache file %s", path.name[:80])
+                _remove(path)
+        now = time.time()
+        for path in self.tmp_dir.iterdir():
+            stale = not _PART_FILE.match(path.name) or _age(path, now) > STALE_PART_SECONDS
+            if stale:
+                _remove(path)
+
+
+def _disk_usage(path: Path) -> tuple[int, int]:
+    usage = shutil.disk_usage(path)
+    return usage.free, usage.total
+
+
+def _age(path: Path, now: float) -> float:
+    try:
+        return now - path.lstat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _remove(path: Path) -> None:
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError as error:
+        log.warning("could not delete %s: %s", path.name[:80], os.strerror(error.errno or 0))

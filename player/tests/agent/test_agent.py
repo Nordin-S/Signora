@@ -63,7 +63,15 @@ class Harness:
         self.api = DeviceApi(
             SETTINGS.api_base_url, "Signora-Player/1.0.0 (test)", transport=server.transport()
         )
-        self.agent = Agent(SETTINGS, data_dir, self.api, self.link, clock, player_version="1.0.0")
+        self.agent = Agent(
+            SETTINGS,
+            data_dir,
+            self.api,
+            self.link,
+            clock,
+            player_version="1.0.0",
+            media_transport=server.storage.transport(),
+        )
         self.task: asyncio.Task[Any] | None = None
 
     def fingerprint(self) -> str:
@@ -271,12 +279,23 @@ async def test_401_refreshes_the_token_once(
 ) -> None:
     async with harness() as h:
         await paired(h, eventually)
-        before = h.server.paths().count(TOKEN)
         server.script(CHECK_IN, problem(401, "token_expired"))
-        await eventually(lambda: h.server.paths().count(TOKEN) == before + 1)
-        await eventually(lambda: h.server.paths()[-1] == CHECK_IN)
+        await eventually(lambda: server.scripted_hits)
+        # The virtual clock lets the loop spin: it can check in many more times after the retry
+        # (#61), and a token can be refreshed for its age too. So the sequence is read from the
+        # refused request on, not from the end of the log.
+        refused = server.scripted_hits[0]
+        await eventually(lambda: len(h.server.paths()) >= refused + 4)
+        paths = h.server.paths()
         # Refused, refreshed, retried once.
-        assert h.server.paths()[-4:] == [CHECK_IN, "/device/v1/token/challenge", TOKEN, CHECK_IN]
+        assert paths[refused : refused + 4] == [
+            CHECK_IN,
+            "/device/v1/token/challenge",
+            TOKEN,
+            CHECK_IN,
+        ]
+        refused_auth = h.server.requests[refused].headers["Authorization"]
+        assert h.server.requests[refused + 3].headers["Authorization"] != refused_auth
 
 
 async def test_a_second_401_backs_off_instead_of_looping(
@@ -301,7 +320,7 @@ async def test_revoked_device_wipes_and_pairs_again_with_a_new_key(
         await paired(h, eventually)
         old = h.fingerprint()
         for name in ("cache/sha256", "deployments/abc"):
-            (h.data_dir / name).mkdir(parents=True)
+            (h.data_dir / name).mkdir(parents=True, exist_ok=True)
             (h.data_dir / name / "f").write_bytes(b"x")
         (h.data_dir / "active").symlink_to("deployments/abc")
         (h.data_dir / "releases").mkdir()
@@ -354,7 +373,7 @@ async def test_no_other_check_in_response_wipes(
 ) -> None:
     async with harness() as h:
         await paired(h, eventually)
-        (h.data_dir / "cache").mkdir()
+        (h.data_dir / "cache").mkdir(exist_ok=True)
         fingerprint = h.fingerprint()
         before = len(h.link.shown)
         server.script(CHECK_IN, *[problem(status, code) for _ in range(3)])
@@ -581,3 +600,100 @@ async def test_a_401_retry_reports_a_fresh_device_time(
         await eventually(lambda: len(h.check_ins()) >= count + 2)
         refused, retried = h.check_ins()[count : count + 2]
         assert retried["deviceTime"] > refused["deviceTime"]
+
+
+def publish_manifest(server: Any, files: list[bytes]) -> dict[str, str]:
+    """A one-image-per-file deployment on the fake server; returns `desired` as sent."""
+    import hashlib
+    from uuid import uuid4
+
+    items = []
+    for content in files:
+        digest = server.storage.add(content)
+        items.append(
+            {
+                "id": str(uuid4()),
+                "advertisementId": str(uuid4()),
+                "type": "image",
+                "asset": {
+                    "checksum": f"sha256:{digest}",
+                    "mimeType": "image/jpeg",
+                    "sizeBytes": len(content),
+                    "width": 1920,
+                    "height": 1080,
+                    "durationMs": None,
+                    "rendition": "image_1080p",
+                },
+                "durationSeconds": 10,
+                "fit": "contain",
+                "background": "#000000",
+            }
+        )
+    deployment_id = str(uuid4())
+    body = json.dumps(
+        {
+            "schemaVersion": 1,
+            "deploymentId": deployment_id,
+            "deploymentVersion": 1,
+            "campaignId": None,
+            "createdAt": "2026-11-15T10:00:00.000Z",
+            "display": {"rotation": 0, "width": 1920, "height": 1080},
+            "fallback": None,
+            "items": items,
+        },
+        separators=(",", ":"),
+    ).encode()
+    server.manifests[deployment_id] = body
+    return {
+        "deploymentId": deployment_id,
+        "manifestHash": "sha256:" + hashlib.sha256(body).hexdigest(),
+    }
+
+
+async def test_a_desired_manifest_is_synced_and_the_check_in_repeats_the_report(
+    harness: Any, eventually: Any, server: Any
+) -> None:
+    server.desired = publish_manifest(server, [b"a" * 5000, b"b" * 9000])
+    async with harness() as h:
+        await paired(h, eventually)
+        digests = list(server.storage.objects)
+        await eventually(
+            lambda: all((h.data_dir / "cache" / "sha256" / f"{d}.jpg").exists() for d in digests)
+        )
+        await eventually(lambda: h.check_ins()[-1]["sync"]["state"] == "staged")
+        sync = h.check_ins()[-1]["sync"]
+        assert sync["manifestHash"] == server.desired["manifestHash"]
+        assert sync["errorCode"] is None
+        assert server.sync_reports()[-1]["state"] == "staged"
+        # Real tokens, as issued by /token, were used for every sync call.
+        for seen in server.requests:
+            if seen.path in ("/device/v1/media-urls", "/device/v1/sync-status"):
+                assert seen.headers["Authorization"].removeprefix("Bearer ") in server.tokens
+
+
+async def test_check_ins_go_on_while_a_download_is_stuck(
+    harness: Any, eventually: Any, server: Any
+) -> None:
+    server.desired = publish_manifest(server, [b"c" * 5000])
+    gate = asyncio.Event()
+    server.storage.gates[next(iter(server.storage.objects))] = gate
+    async with harness() as h:
+        await paired(h, eventually)
+        await eventually(lambda: server.storage.requests)
+        count = len(h.check_ins())
+        await eventually(lambda: len(h.check_ins()) >= count + 3)  # not delayed by the download
+        assert h.check_ins()[-1]["sync"]["state"] == "downloading"
+        gate.set()
+        await eventually(lambda: h.check_ins()[-1]["sync"]["state"] == "staged")
+
+
+async def test_a_revoked_device_stops_syncing_and_loses_its_cache(
+    harness: Any, eventually: Any, server: Any
+) -> None:
+    server.desired = publish_manifest(server, [b"d" * 5000])
+    async with harness() as h:
+        await paired(h, eventually)
+        await eventually(lambda: h.check_ins()[-1]["sync"]["state"] == "staged")
+        server.revoke()
+        await eventually(lambda: len(h.link.screens(ShowPairing)) >= 2)
+        assert not (h.data_dir / "cache").exists() and not (h.data_dir / "state").exists()
