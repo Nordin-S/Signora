@@ -37,7 +37,7 @@ export function DashboardPage() {
         ) : (
           <>
             <Counts data={query.data} />
-            <Alerts alerts={query.data.alerts} />
+            <Alerts alerts={query.data.alerts} deviceCount={query.data.alertDeviceCount} />
             <RecentDeployments deployments={query.data.recentDeployments} />
           </>
         )}
@@ -90,7 +90,7 @@ function Counts({ data }: { data: Dashboard }) {
 function alertText(alert: DashboardAlert) {
   switch (alert.type) {
     case 'device_offline':
-      return 'is offline'
+      return alert.since ? `is offline, last seen ${formatLastSeen(alert.since)}` : 'is offline'
     case 'sync_failed':
       return alert.code ? `could not get its content (${alert.code})` : 'could not get its content'
     case 'display_disconnected':
@@ -98,7 +98,9 @@ function alertText(alert: DashboardAlert) {
   }
 }
 
-function Alerts({ alerts }: { alerts: DashboardAlert[] }) {
+function Alerts({ alerts, deviceCount }: { alerts: DashboardAlert[]; deviceCount: number }) {
+  const named = new Set(alerts.map((a) => a.deviceId)).size
+  const more = deviceCount - named
   return (
     <section aria-labelledby="alerts-title" className="mt-8">
       <h2 id="alerts-title" className="text-lg font-semibold">
@@ -116,13 +118,18 @@ function Alerts({ alerts }: { alerts: DashboardAlert[] }) {
               >
                 <span className="font-medium wrap-anywhere">{alert.deviceName}</span>{' '}
                 <span className="wrap-anywhere">{alertText(alert)}</span>
-                {alert.since && (
-                  <span className="block text-muted-foreground">Since {formatLastSeen(alert.since) ?? formatDateTime(alert.since)}</span>
+                {alert.type === 'sync_failed' && alert.since && (
+                  <span className="block text-muted-foreground">Failed {formatLastSeen(alert.since)}</span>
                 )}
               </Link>
             </li>
           ))}
         </ul>
+      )}
+      {more > 0 && (
+        <Link to="/devices" className="mt-3 inline-flex min-h-11 items-center underline underline-offset-4">
+          and {more} more {more === 1 ? 'device' : 'devices'} with alerts
+        </Link>
       )}
     </section>
   )

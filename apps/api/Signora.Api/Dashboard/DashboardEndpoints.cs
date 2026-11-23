@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -33,37 +34,35 @@ internal static class DashboardEndpoints
     {
         var devices = db.DevicesWithStatus(time.GetUtcNow(), thresholds.Value).AsNoTracking();
 
-        // One transaction, so the counts, deployments and alerts are one state.
-        var body = await SerializableTransaction.RunAsync(db, async c =>
-        {
-            var byStatus = await devices.Where(r => r.Status != DeviceStatus.Revoked)
-                .GroupBy(r => r.Status)
-                .Select(g => new { Status = g.Key, Count = g.Count() })
-                .ToDictionaryAsync(g => g.Status, g => g.Count, c);
-            int Count(DeviceStatus status) => byStatus.GetValueOrDefault(status);
-            var counts = new DashboardDevices(
-                byStatus.Values.Sum(),
-                Count(DeviceStatus.Online),
-                Count(DeviceStatus.Offline),
-                Count(DeviceStatus.Degraded),
-                Count(DeviceStatus.Pending));
+        // One read-only snapshot, so the counts, deployments and alerts are one state without the
+        // predicate locks (and 40001s for writers) a serializable read would take.
+        db.ChangeTracker.Clear();
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await db.Database.ExecuteSqlRawAsync("SET TRANSACTION READ ONLY", ct);
+        var byStatus = await devices.Where(r => r.Status != DeviceStatus.Revoked)
+            .GroupBy(r => r.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Status, g => g.Count, ct);
+        int Count(DeviceStatus status) => byStatus.GetValueOrDefault(status);
+        var counts = new DashboardDevices(
+            byStatus.Values.Sum(),
+            Count(DeviceStatus.Online),
+            Count(DeviceStatus.Offline),
+            Count(DeviceStatus.Degraded),
+            Count(DeviceStatus.Pending));
 
-            var activeCampaigns = await (
-                from dd in db.DeviceDeployments.AsNoTracking()
-                where dd.SupersededAt == null
-                join d in db.Deployments.AsNoTracking() on dd.DeploymentId equals d.Id
-                select d.CampaignId)
-                .Distinct()
-                .CountAsync(c);
-            var mediaAssets = await db.MediaAssets.AsNoTracking().CountAsync(c);
+        var activeCampaigns = await (
+            from dd in db.DeviceDeployments.AsNoTracking()
+            where dd.SupersededAt == null
+            join d in db.Deployments.AsNoTracking() on dd.DeploymentId equals d.Id
+            select d.CampaignId)
+            .Distinct()
+            .CountAsync(ct);
+        var mediaAssets = await db.MediaAssets.AsNoTracking().CountAsync(ct);
 
-            return new DashboardResponse(
-                counts,
-                activeCampaigns,
-                mediaAssets,
-                await RecentAsync(db, c),
-                await AlertsAsync(db, devices, c));
-        }, ct);
+        var (alerts, alertDevices) = await AlertsAsync(db, devices, ct);
+        var body = new DashboardResponse(counts, activeCampaigns, mediaAssets, await RecentAsync(db, ct), alerts, alertDevices);
+        await transaction.CommitAsync(ct);
         return TypedResults.Ok(body);
     }
 
@@ -135,16 +134,18 @@ internal static class DashboardEndpoints
     /// and reachable ones that report no display. An offline device reports nothing new, so its display is
     /// not alerted on; a revoked or pending device has no alerts.
     /// </summary>
-    private static async Task<IReadOnlyList<DashboardAlert>> AlertsAsync(
+    private static async Task<(IReadOnlyList<DashboardAlert> Alerts, int Devices)> AlertsAsync(
         SignoraDbContext db, IQueryable<DeviceWithStatus> devices, CancellationToken ct)
     {
         var open = db.DeviceDeployments.AsNoTracking().Where(dd => dd.SupersededAt == null);
-        var rows = await devices
+        var needing = devices
             .Where(r => r.Status == DeviceStatus.Online || r.Status == DeviceStatus.Degraded || r.Status == DeviceStatus.Offline)
             .LeftJoin(open, r => r.Device.Id, dd => dd.DeviceId, (r, dd) => new { Device = r, Deployment = dd })
             .Where(x => x.Device.Status == DeviceStatus.Offline
                 || x.Deployment!.Status == DeviceDeploymentStatus.Failed
-                || x.Device.State!.DisplayConnected == false)
+                || x.Device.State!.DisplayConnected == false);
+        var total = await needing.CountAsync(ct);
+        var rows = await needing
             .OrderBy(x => x.Device.Device.Name).ThenBy(x => x.Device.Device.Id)
             .Select(x => new
             {
@@ -180,6 +181,6 @@ internal static class DashboardEndpoints
             }
         }
 
-        return alerts;
+        return (alerts, total);
     }
 }

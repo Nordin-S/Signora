@@ -3563,6 +3563,8 @@ export interface components {
             mediaAssets: number;
             recentDeployments: components["schemas"]["DashboardDeployment"][];
             alerts: components["schemas"]["DashboardAlert"][];
+            /** Format: int32 */
+            alertDeviceCount: number;
         };
         DeployBlocker: {
             code: string;
@@ -3873,6 +3875,7 @@ export interface components {
             health: null | components["schemas"]["DeviceHealth"];
             player: null | components["schemas"]["DevicePlayer"];
             desired: null | components["schemas"]["DeviceListDesired"];
+            hasPendingAssignment: boolean;
             /** Format: date-time */
             createdAt: string;
         };

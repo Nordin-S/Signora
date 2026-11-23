@@ -110,9 +110,11 @@ internal sealed record DeviceListItem(
     DeviceHealth? Health,
     DevicePlayer? Player,
     DeviceListDesired? Desired,
+    bool HasPendingAssignment,
     DateTimeOffset CreatedAt)
 {
-    public static DeviceListItem From(DeviceWithStatus row, DeviceListDesired? desired)
+    /// <param name="waiting">A newer assignment waits for rotated renditions (D26): <c>pendingAssignment</c> on the detail.</param>
+    public static DeviceListItem From(DeviceWithStatus row, DeviceListDesired? desired, bool waiting)
     {
         var (d, s) = (row.Device, row.State);
         return new(
@@ -128,6 +130,7 @@ internal sealed record DeviceListItem(
             DeviceHealth.From(s),
             DevicePlayer.From(s),
             desired,
+            waiting,
             d.CreatedAt);
     }
 }

@@ -226,7 +226,7 @@ function DeviceCards({ devices }: { devices: DeviceListItem[] }) {
               {device.location ?? 'No location'}
             </span>
             <span className="mt-1 block text-sm text-muted-foreground">Last seen: {lastSeen(device)}</span>
-            {device.desired && (
+            {(device.desired || device.hasPendingAssignment) && (
               <span className="mt-2 block text-sm">
                 <DeviceSyncBadge device={device} />
               </span>

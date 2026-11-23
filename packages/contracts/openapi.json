@@ -4472,7 +4472,8 @@
           "activeCampaigns",
           "mediaAssets",
           "recentDeployments",
-          "alerts"
+          "alerts",
+          "alertDeviceCount"
         ],
         "type": "object",
         "properties": {
@@ -4498,6 +4499,10 @@
             "items": {
               "$ref": "#/components/schemas/DashboardAlert"
             }
+          },
+          "alertDeviceCount": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -5810,6 +5815,7 @@
           "health",
           "player",
           "desired",
+          "hasPendingAssignment",
           "createdAt"
         ],
         "type": "object",
@@ -5893,6 +5899,9 @@
                 "$ref": "#/components/schemas/DeviceListDesired"
               }
             ]
+          },
+          "hasPendingAssignment": {
+            "type": "boolean"
           },
           "createdAt": {
             "type": "string",

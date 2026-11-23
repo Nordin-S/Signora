@@ -37,9 +37,11 @@ internal sealed record DashboardAlert(
     string? Code,
     DateTimeOffset? Since);
 
+/// <param name="AlertDeviceCount">How many devices have alerts; more than the alerts name when it exceeds <see cref="DashboardEndpoints.MaxAlertDevices"/>.</param>
 internal sealed record DashboardResponse(
     DashboardDevices Devices,
     int ActiveCampaigns,
     int MediaAssets,
     IReadOnlyList<DashboardDeployment> RecentDeployments,
-    IReadOnlyList<DashboardAlert> Alerts);
+    IReadOnlyList<DashboardAlert> Alerts,
+    int AlertDeviceCount);

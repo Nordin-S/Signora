@@ -23,6 +23,7 @@ function listItem(overrides: Partial<DeviceListItem> = {}): DeviceListItem {
     health: null,
     player: { version: '1.0.0', updateState: null },
     desired: null,
+    hasPendingAssignment: false,
     createdAt: '2026-11-01T08:00:00.000Z',
     ...overrides,
   }
@@ -107,6 +108,7 @@ describe('device list', () => {
             listItem({ id: 'a', name: 'Synced TV', desired: desired('active'), reported: reported(true) }),
             listItem({ id: 'b', name: 'Behind TV', desired: desired('downloading'), reported: reported(false) }),
             listItem({ id: 'c', name: 'Empty TV' }),
+            listItem({ id: 'd', name: 'Waiting TV', desired: desired('active'), reported: reported(true), hasPendingAssignment: true }),
           ],
           nextCursor: null,
         }),
@@ -116,6 +118,7 @@ describe('device list', () => {
     await screen.findAllByRole('link', { name: /Synced TV/ })
     // Cards and table rows both render under jsdom.
     expect(screen.getAllByText('In sync')).toHaveLength(2)
+    expect(screen.getAllByText('Preparing new content')).toHaveLength(2)
     expect(screen.getAllByText('Out of sync')).toHaveLength(2)
     expect(screen.getAllByText('Downloading')).toHaveLength(2)
   })

@@ -101,7 +101,9 @@ public sealed class DashboardEndpointsTests(PostgresFixture postgres)
 
         using var response = await api.SendAsync(HttpMethod.Get, "/dashboard");
 
-        var alerts = (await ReadAsync(response)).GetProperty("alerts").EnumerateArray()
+        var body = await ReadAsync(response);
+        Assert.Equal(4, body.GetProperty("alertDeviceCount").GetInt32());
+        var alerts = body.GetProperty("alerts").EnumerateArray()
             .Select(a => (
                 Type: a.GetProperty("type").GetString(),
                 Device: a.GetProperty("deviceId").GetGuid(),

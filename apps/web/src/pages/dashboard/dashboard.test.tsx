@@ -18,6 +18,7 @@ function dashboard(overrides: Partial<Dashboard> = {}): Dashboard {
     recentDeployments: [
       { id: deploymentId, campaign: { id: 'c', name: 'Reception' }, version: 3, createdAt: '2026-11-01T08:00:00.000Z', summary: counts },
     ],
+    alertDeviceCount: 2,
     alerts: [
       { type: 'device_offline', deviceId, deviceName: 'Lobby', code: null, since: '2026-11-01T08:00:00.000Z' },
       { type: 'sync_failed', deviceId: 'b', deviceName: 'Cafe', code: 'insufficient_storage', since: null },
@@ -60,6 +61,14 @@ describe('dashboard', () => {
     const recent = screen.getByRole('link', { name: /Reception, version 3/ })
     expect(recent).toHaveAttribute('href', `/deployments/${deploymentId}`)
     expect(recent).toHaveTextContent('3 screens · 2 playing, 1 failed')
+    expect(screen.queryByRole('link', { name: /more devices? with alerts/ })).not.toBeInTheDocument()
+  })
+
+  it('says how many more devices have alerts than are named', async () => {
+    stubApi(() => json(dashboard({ alertDeviceCount: 102 })))
+    renderApp('/')
+
+    expect(await screen.findByRole('link', { name: 'and 100 more devices with alerts' })).toHaveAttribute('href', '/devices')
   })
 
   it('says so when nothing needs attention and nothing was deployed', async () => {

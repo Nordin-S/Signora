@@ -181,7 +181,7 @@ With `deviceId`, the device keeps its own settings and the create fields are ign
 }
 ```
 
-The list endpoint returns the same object without `inventory`, `display.detected`, `pendingAssignment` and `desired.progress` (a compact `desired`: deployment, campaign, playlist, manifest hash, assignment time, status and error). It reads the page and the open `device_deployment` rows in one query. `reported.inSync` is `reported.manifestHash == desired.manifestHash`: `null` when nothing is assigned, `false` while the device reports another manifest or none yet; `reported` itself is `null` before the first check-in, so the list shows such a device as out of sync from `desired` alone. The detail and the list have it alike.
+The list endpoint returns the same object without `inventory`, `display.detected`, `pendingAssignment` and `desired.progress` (it adds `hasPendingAssignment`, true while a newer assignment waits for rotated renditions, D26; a compact `desired`: deployment, campaign, playlist, manifest hash, assignment time, status and error). It reads the page and the open `device_deployment` rows in one query. `reported.inSync` is `reported.manifestHash == desired.manifestHash`: `null` when nothing is assigned, `false` while the device reports another manifest or none yet; `reported` itself is `null` before the first check-in, so the list shows such a device as out of sync from `desired` alone. The detail and the list have it alike.
 
 ### 4.3 Media library
 
@@ -429,7 +429,7 @@ CI builds and signs the artifact and emits `release.json` with the fields above.
 
 ### 4.8 Dashboard
 
-`GET /api/v1/dashboard` (Viewer) answers from a fixed number of queries (seven), whatever the number of devices, in one transaction, so the parts are one state. It sets no `ETag` (nothing versioned backs it).
+`GET /api/v1/dashboard` (Viewer) answers from a fixed number of queries (eight), whatever the number of devices, in one transaction, so the parts are one state. It sets no `ETag` (nothing versioned backs it).
 
 ```json
 // GET /api/v1/dashboard
@@ -441,7 +441,8 @@ CI builds and signs the artifact and emits `release.json` with the fields above.
     { "id": "...", "campaign": { "id": "...", "name": "Reception" }, "version": 5, "createdAt": "...",
       "summary": { "total": 12, "preparing": 0, "preparingFailed": 0, "pending": 1, "downloading": 1, "staged": 0, "active": 9, "failed": 1, "superseded": 0 } }
   ],
-  "alerts": [                        // derived, not stored; the devices of the first 100 by name
+  "alertDeviceCount": 120,           // devices with alerts; the alerts name the first 100 by name, so more than 100 means some are left out
+  "alerts": [                        // derived, not stored
     { "type": "device_offline", "deviceId": "...", "deviceName": "Lobby", "code": null, "since": "..." },
     { "type": "sync_failed", "deviceId": "...", "deviceName": "Cafe", "code": "insufficient_storage", "since": "..." },
     { "type": "display_disconnected", "deviceId": "...", "deviceName": "Entrance", "code": null, "since": null }

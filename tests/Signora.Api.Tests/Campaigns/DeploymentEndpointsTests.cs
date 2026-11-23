@@ -510,4 +510,20 @@ public sealed class DeploymentEndpointsTests(PostgresFixture postgres)
 
         Assert.False((await ReadAsync(response)).GetProperty("reported").GetProperty("inSync").GetBoolean());
     }
+
+    [Fact]
+    public async Task The_device_list_says_when_a_newer_assignment_waits_for_renditions()
+    {
+        await using var api = await Harness.StartAsync(postgres);
+        var content = await api.ContentAsync();
+        var (plain, turned) = (await api.DeviceAsync("A plain"), await api.DeviceAsync("B turned", rotation: 90));
+        var campaign = await api.CampaignAsync("Reception", content, plain, turned);
+        await DeployIdAsync(api, campaign);
+
+        using var response = await api.SendAsync(HttpMethod.Get, "/devices");
+
+        var items = (await ReadAsync(response)).GetProperty("items").EnumerateArray().ToDictionary(i => i.GetProperty("name").GetString()!);
+        Assert.False(items["A plain"].GetProperty("hasPendingAssignment").GetBoolean());
+        Assert.True(items["B turned"].GetProperty("hasPendingAssignment").GetBoolean());
+    }
 }

@@ -128,6 +128,7 @@ internal static class DeviceEndpoints
             .Select(r => new
             {
                 Row = r,
+                Waiting = db.DevicePendingAssignments.Any(a => a.DeviceId == r.Device.Id),
                 Desired = (
                     from dd in db.DeviceDeployments
                     where dd.DeviceId == r.Device.Id && dd.SupersededAt == null
@@ -153,7 +154,7 @@ internal static class DeviceEndpoints
             .ToListAsync(ct);
         var page = rows.Take(size).ToList();
         var next = rows.Count > size ? new NameCursor(page[^1].Row.Device.Name, page[^1].Row.Device.Id).Encode() : null;
-        return TypedResults.Ok(new DeviceList([.. page.Select(p => DeviceListItem.From(p.Row, p.Desired?.ToListDesired()))], next));
+        return TypedResults.Ok(new DeviceList([.. page.Select(p => DeviceListItem.From(p.Row, p.Desired?.ToListDesired(), p.Waiting))], next));
     }
 
     /// <summary>A device's open <c>device_deployment</c> with what the list shows of it.</summary>

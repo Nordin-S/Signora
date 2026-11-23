@@ -18,6 +18,7 @@ const emptyDashboard = {
   mediaAssets: 0,
   recentDeployments: [],
   alerts: [],
+  alertDeviceCount: 0,
 }
 
 /**
