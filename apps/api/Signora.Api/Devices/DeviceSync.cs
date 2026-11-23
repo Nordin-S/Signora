@@ -30,7 +30,7 @@ internal static class DeviceSync
     public static RouteGroupBuilder MapDeviceSyncEndpoints(this RouteGroupBuilder device)
     {
         device.MapGet("/deployments/{deploymentId:guid}", GetManifestAsync)
-            .Produces(StatusCodes.Status200OK, contentType: "application/json")
+            .Produces<System.Text.Json.JsonElement>(StatusCodes.Status200OK, "application/json")
             .Produces(StatusCodes.Status304NotModified)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status412PreconditionFailed);
@@ -42,31 +42,44 @@ internal static class DeviceSync
     /// <c>GET /device/v1/deployments/{id}</c>: the exact stored bytes of the manifest, the <c>ETag</c> its hash.
     /// The framework answers <c>If-None-Match</c> with <c>304</c> and an <c>If-Match</c> mismatch with <c>412</c>.
     /// The device gets the manifest of its own open row for that deployment, or, for a deployment it has
-    /// replaced, that of its most recent row when the device reports it as active or previous (re-verification).
+    /// replaced, the manifest of that deployment whose hash the device reports as active or previous, else (it
+    /// reports the deployment ID as active) that of its most recent row (re-verification).
     /// Anything else is <c>404 deployment_not_assigned</c>, whoever owns the deployment.
     /// </summary>
     private static async Task<Results<FileContentHttpResult, ProblemHttpResult>> GetManifestAsync(
         Guid deploymentId, SignoraDbContext db, HttpContext http, CancellationToken ct)
     {
         var deviceId = Guid.Parse(http.User.FindFirstValue(SignoraClaimTypes.DeviceId)!);
-        var row = await db.DeviceDeployments.AsNoTracking()
+        var rows = await db.DeviceDeployments.AsNoTracking()
             .Where(d => d.DeviceId == deviceId && d.DeploymentId == deploymentId)
-            .Join(db.DeploymentManifests, d => d.ManifestId, m => m.Id,
-                (d, m) => new { Open = d.SupersededAt == null, d.AssignedAt, d.Id, m.ContentHash, m.ManifestJson })
-            .OrderByDescending(r => r.Open).ThenByDescending(r => r.AssignedAt).ThenByDescending(r => r.Id)
-            .FirstOrDefaultAsync(ct);
-        if (row is not null && !row.Open)
+            .Select(d => new { Open = d.SupersededAt == null, d.AssignedAt, d.Id, d.ManifestId })
+            .ToListAsync(ct);
+        var latest = rows.OrderByDescending(r => r.Open).ThenByDescending(r => r.AssignedAt).ThenByDescending(r => r.Id).FirstOrDefault();
+        ManifestBytes? row = null;
+        if (latest is { Open: true })
+        {
+            row = await ManifestByIdAsync(db, latest.ManifestId, ct);
+        }
+        else if (latest is not null)
         {
             var reported = await db.DeviceStates.AsNoTracking()
                 .Where(s => s.DeviceId == deviceId)
                 .Select(s => new { s.ActiveDeploymentId, s.ActiveManifestHash, s.PreviousManifestHash })
                 .SingleOrDefaultAsync(ct);
-            if (reported is null
-                || (reported.ActiveDeploymentId != deploymentId
-                    && reported.ActiveManifestHash != row.ContentHash
-                    && reported.PreviousManifestHash != row.ContentHash))
+            if (reported is not null)
             {
-                row = null;
+                // The manifest the device reports by hash: a display change may have repointed its row since, so
+                // the hash picks among this deployment's manifests (the device has a row for the deployment).
+                string[] hashes = [.. new[] { reported.ActiveManifestHash, reported.PreviousManifestHash }.OfType<string>()];
+                row = await db.DeploymentManifests.AsNoTracking()
+                    .Where(m => m.DeploymentId == deploymentId && hashes.Contains(m.ContentHash))
+                    .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id)
+                    .Select(m => new ManifestBytes(m.ContentHash, m.ManifestJson))
+                    .FirstOrDefaultAsync(ct);
+                if (row is null && reported.ActiveDeploymentId == deploymentId)
+                {
+                    row = await ManifestByIdAsync(db, latest.ManifestId, ct);
+                }
             }
         }
 
@@ -81,11 +94,18 @@ internal static class DeviceSync
             entityTag: new EntityTagHeaderValue($"\"{row.ContentHash}\""));
     }
 
+    private sealed record ManifestBytes(string ContentHash, string ManifestJson);
+
+    private static Task<ManifestBytes?> ManifestByIdAsync(SignoraDbContext db, Guid id, CancellationToken ct) =>
+        db.DeploymentManifests.AsNoTracking().Where(m => m.Id == id)
+            .Select(m => new ManifestBytes(m.ContentHash, m.ManifestJson)).SingleOrDefaultAsync(ct);
+
     /// <summary>
     /// <c>POST /device/v1/sync-status</c>: progress and outcome of a sync. The device's open row is locked
     /// (<c>FOR UPDATE</c>, with the tenant and the device named in the SQL) before anything is decided, so a
-    /// deploy that supersedes it meanwhile is waited for and the report then finds the new row, whose manifest it
-    /// does not name: ignored with <c>204</c>, like any report for a manifest that is not the open desired one.
+    /// deploy that supersedes it meanwhile is waited for. Under READ COMMITTED the locked statement then finds no
+    /// row (the old one fails <c>superseded_at IS NULL</c>, the new one is not visible to this statement): the
+    /// report is ignored with <c>204</c>, like any report for a manifest that is not the open desired one.
     /// A transition the state machine (sync-protocol.md §9) does not have is ignored the same way.
     /// </summary>
     private static async Task<Results<NoContent, ValidationProblem>> SyncStatusAsync(
@@ -132,10 +152,11 @@ internal static class DeviceSync
 
         open.Status = state.Value;
         open.StatusAt = now;
-        open.BytesDone = request.BytesDone ?? open.BytesDone;
+        // A null keeps the stored value; done never exceeds total after the merge.
         open.BytesTotal = request.BytesTotal ?? open.BytesTotal;
-        open.FilesDone = request.FilesDone ?? open.FilesDone;
+        open.BytesDone = Clamp(request.BytesDone ?? open.BytesDone, open.BytesTotal);
         open.FilesTotal = request.FilesTotal ?? open.FilesTotal;
+        open.FilesDone = (int?)Clamp(request.FilesDone ?? open.FilesDone, open.FilesTotal);
         var failed = state.Value == DeviceDeploymentStatus.Failed;
         open.ErrorCode = failed ? request.ErrorCode : null;
         open.ErrorMessage = failed ? request.ErrorMessage : null;
@@ -156,19 +177,16 @@ internal static class DeviceSync
     }
 
     /// <summary>
-    /// sync-protocol.md §9: a report moves the row forward, a retry after <c>failed</c> goes back to
-    /// <c>downloading</c>, and <c>active</c> and <c>failed</c> are reachable from every status that has not got
-    /// there already (a check-in marks a row <c>active</c> from any status, too). A row that is <c>active</c>
-    /// or <c>staged</c> ignores a report that would move it back.
+    /// sync-protocol.md §9: every report is accepted from every status except <c>active</c>, which ignores
+    /// <c>downloading</c>, <c>staged</c> and <c>failed</c> (a display change sets it back to <c>pending</c>).
+    /// A check-in marks a row <c>active</c> from any status, too. That covers the retries (<c>failed</c> to
+    /// <c>downloading</c>, <c>staged</c> or <c>active</c>) and a re-download after a failed check
+    /// (<c>staged</c> to <c>downloading</c>).
     /// </summary>
-    private static bool Allowed(DeviceDeploymentStatus from, DeviceDeploymentStatus to) => to switch
-    {
-        DeviceDeploymentStatus.Downloading => from is DeviceDeploymentStatus.Pending or DeviceDeploymentStatus.Downloading or DeviceDeploymentStatus.Failed,
-        DeviceDeploymentStatus.Staged => from is DeviceDeploymentStatus.Pending or DeviceDeploymentStatus.Downloading or DeviceDeploymentStatus.Staged,
-        DeviceDeploymentStatus.Active => true,
-        DeviceDeploymentStatus.Failed => from is not DeviceDeploymentStatus.Active,
-        _ => false,
-    };
+    private static bool Allowed(DeviceDeploymentStatus from, DeviceDeploymentStatus to) =>
+        to == DeviceDeploymentStatus.Active || from != DeviceDeploymentStatus.Active;
+
+    private static long? Clamp(long? done, long? total) => done is { } d && total is { } t ? Math.Min(d, t) : done;
 
     /// <summary>The reported state, or null with <paramref name="errors"/> filled (api-spec.md §8.5).</summary>
     private static DeviceDeploymentStatus? Validate(SyncStatusRequest r, Dictionary<string, string[]> errors)
@@ -197,9 +215,19 @@ internal static class DeviceSync
         NonNegative(errors, "bytesTotal", r.BytesTotal);
         NonNegative(errors, "filesDone", r.FilesDone);
         NonNegative(errors, "filesTotal", r.FilesTotal);
+        NotAbove(errors, "bytesDone", r.BytesDone, r.BytesTotal);
+        NotAbove(errors, "filesDone", r.FilesDone, r.FilesTotal);
         DeviceInfo.Text(errors, "errorCode", r.ErrorCode, MaxTextLength);
         DeviceInfo.Text(errors, "errorMessage", r.ErrorMessage, MaxTextLength);
         return state;
+    }
+
+    private static void NotAbove(Dictionary<string, string[]> errors, string field, long? done, long? total)
+    {
+        if (done > total && !errors.ContainsKey(field))
+        {
+            errors[field] = ["At most the total."];
+        }
     }
 
     private static void NonNegative(Dictionary<string, string[]> errors, string field, long? value)
@@ -215,13 +243,15 @@ internal static class DeviceSync
 }
 
 /// <summary>api-spec.md §8.5. Required members are nullable here and checked in <c>Validate</c>, so a missing one is a 400.</summary>
-internal sealed record SyncStatusRequest(
-    Guid? DeploymentId,
-    string? ManifestHash,
-    string? State,
-    long? BytesDone,
-    long? BytesTotal,
-    int? FilesDone,
-    int? FilesTotal,
-    string? ErrorCode,
-    string? ErrorMessage);
+internal sealed class SyncStatusRequest
+{
+    public Guid? DeploymentId { get; init; }
+    public string? ManifestHash { get; init; }
+    public string? State { get; init; }
+    public long? BytesDone { get; init; }
+    public long? BytesTotal { get; init; }
+    public int? FilesDone { get; init; }
+    public int? FilesTotal { get; init; }
+    public string? ErrorCode { get; init; }
+    public string? ErrorMessage { get; init; }
+}

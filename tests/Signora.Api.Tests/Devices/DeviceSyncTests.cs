@@ -199,6 +199,86 @@ public sealed class DeviceSyncTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_replaced_deployment_serves_the_manifest_the_device_reports_by_hash_not_the_repointed_one()
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var x = await world.SeedAsync();
+        var y = await world.SeedAsync();
+        var row = await world.AssignAsync(device.Id, x);
+        // A display change repoints X's row to a second manifest (H2); then a deploy of Y supersedes it.
+        var h2Json = "{\"schemaVersion\":1,\"rotated\":true}";
+        var h2Hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(h2Json)));
+        await using (var db = world.Db())
+        {
+            var manifest = new DeploymentManifest { DeploymentId = x.DeploymentId, ContentHash = h2Hash, ManifestJson = h2Json };
+            db.DeploymentManifests.Add(manifest);
+            await db.SaveChangesAsync(Ct);
+            await db.DeviceDeployments.Where(d => d.Id == row).ExecuteUpdateAsync(u => u.SetProperty(d => d.ManifestId, manifest.Id), Ct);
+        }
+
+        await world.SupersedeAsync(row);
+        await world.AssignAsync(device.Id, y);
+        (await world.CheckInAsync(token, new { status = "playing", active = new { deploymentId = x.DeploymentId, manifestHash = x.ManifestHash } })).Dispose();
+
+        using var response = await world.GetManifestAsync(token, x.DeploymentId);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(x.Json, await response.Content.ReadAsStringAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Retries_and_re_downloads_are_accepted_from_failed_and_staged()
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var seed = await world.SeedAsync();
+        var id = await world.AssignAsync(device.Id, seed, DeviceDeploymentStatus.Failed);
+
+        await world.ReportAsync(token, seed, "staged");
+        Assert.Equal(DeviceDeploymentStatus.Staged, (await world.RowAsync(id)).Status);
+
+        await world.ReportAsync(token, seed, "downloading");
+        Assert.Equal(DeviceDeploymentStatus.Downloading, (await world.RowAsync(id)).Status);
+    }
+
+    [Theory]
+    [InlineData("bytesDone", "bytesTotal")]
+    [InlineData("filesDone", "filesTotal")]
+    public async Task Done_above_total_is_a_400_on_the_done_field(string done, string total)
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var seed = await world.SeedAsync();
+        var id = await world.AssignAsync(device.Id, seed);
+        var body = World.Report(seed, "downloading");
+        body[done] = 10;
+        body[total] = 5;
+
+        using var response = await world.SyncStatusAsync(token, body);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
+        Assert.Equal(done, Assert.Single(problem.GetProperty("errors").EnumerateObject()).Name);
+        Assert.Equal(DeviceDeploymentStatus.Pending, (await world.RowAsync(id)).Status);
+    }
+
+    [Fact]
+    public async Task Done_is_clamped_to_the_stored_total_when_a_report_leaves_the_total_out()
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var seed = await world.SeedAsync();
+        var id = await world.AssignAsync(device.Id, seed);
+        await world.ReportAsync(token, seed, "downloading", bytesDone: 1, bytesTotal: 50, filesDone: 1, filesTotal: 4);
+
+        await world.ReportAsync(token, seed, "downloading", bytesDone: 80, filesDone: 9);
+
+        var row = await world.RowAsync(id);
+        Assert.Equal((50L, 4), (row.BytesDone, row.FilesDone));
+    }
+
+    [Fact]
     public async Task The_manifest_needs_a_device_token_on_the_device_host()
     {
         await using var world = await World.StartAsync(postgres);

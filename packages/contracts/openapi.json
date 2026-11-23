@@ -3158,7 +3158,14 @@
             }
           },
           "200": {
-            "description": "OK"
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JsonElement"
+                }
+              }
+            }
           },
           "304": {
             "description": "Not Modified"
@@ -6935,17 +6942,6 @@
         }
       },
       "SyncStatusRequest": {
-        "required": [
-          "deploymentId",
-          "manifestHash",
-          "state",
-          "bytesDone",
-          "bytesTotal",
-          "filesDone",
-          "filesTotal",
-          "errorCode",
-          "errorMessage"
-        ],
         "type": "object",
         "properties": {
           "deploymentId": {

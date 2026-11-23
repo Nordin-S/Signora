@@ -3002,7 +3002,9 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["JsonElement"];
+                    };
                 };
                 /** @description Not Modified */
                 304: {
@@ -3993,19 +3995,19 @@ export interface components {
         };
         SyncStatusRequest: {
             /** Format: uuid */
-            deploymentId: null | string;
-            manifestHash: null | string;
-            state: null | string;
+            deploymentId?: null | string;
+            manifestHash?: null | string;
+            state?: null | string;
             /** Format: int64 */
-            bytesDone: null | number;
+            bytesDone?: null | number;
             /** Format: int64 */
-            bytesTotal: null | number;
+            bytesTotal?: null | number;
             /** Format: int32 */
-            filesDone: null | number;
+            filesDone?: null | number;
             /** Format: int32 */
-            filesTotal: null | number;
-            errorCode: null | string;
-            errorMessage: null | string;
+            filesTotal?: null | number;
+            errorCode?: null | string;
+            errorMessage?: null | string;
         };
         TokenRequest: {
             /** Format: uuid */
