@@ -26,7 +26,8 @@ public sealed class PartitionMaintenanceTests(PostgresFixture postgres) : IAsync
 
     private static string Name(int months) => $"playback_event_{Month(months):yyyy_MM}";
 
-    public async ValueTask InitializeAsync() => _database = await postgres.CreateDatabaseAsync();
+    // No pooling: a database per test would otherwise leave idle connections behind and exhaust the server's slots.
+    public async ValueTask InitializeAsync() => _database = new NpgsqlConnectionStringBuilder(await postgres.CreateDatabaseAsync()) { Pooling = false }.ConnectionString;
 
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
@@ -186,7 +187,7 @@ public sealed class PartitionMaintenanceTests(PostgresFixture postgres) : IAsync
     /// <summary>A partition made by hand, as the job would have made it in an earlier month (signora_owner owns the table).</summary>
     private async Task AddPartitionAsync(int months)
     {
-        var owner = new NpgsqlConnectionStringBuilder(postgres.OwnerConnectionString) { Database = new NpgsqlConnectionStringBuilder(_database).Database };
+        var owner = new NpgsqlConnectionStringBuilder(postgres.OwnerConnectionString) { Database = new NpgsqlConnectionStringBuilder(_database).Database, Pooling = false };
         await using var connection = new NpgsqlConnection(owner.ConnectionString);
         await connection.OpenAsync(Ct);
         await ExecuteAsync(
