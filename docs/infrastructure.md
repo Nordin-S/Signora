@@ -420,6 +420,11 @@ Known snags:
 - **The owner's login binding:** the dev owner is bound to the issuer and subject of their first login. A login through the tailnet issuer is a different identity and gets "no access". Clear `app_user.oidc_issuer`/`oidc_subject` for the owner before and after the demo so the next login binds again.
 - **Curly quotes on iOS:** Smart Punctuation turns the mock IdP's claims JSON into curly quotes, so the claims are silently dropped (`unknown_user`). Turn it off for the demo.
 
-The M1 run (#49) used this setup.
+- **Media from the Pi (M4 on):** the Pi downloads from S3 through presigned URLs, which are signed for `Storage:ServiceUrl`, and the dev bucket listens on `127.0.0.1:9000` only. For the demo, forward the LAN address to it (`socat TCP-LISTEN:9000,bind=<lan-ip>,reuseaddr,fork TCP:127.0.0.1:9000`) and start the API with `Storage__ServiceUrl=http://<lan-ip>:9000`; open the firewall for the Pi on 9000 as well as 5081. The worker keeps `localhost:9000`. Browser uploads then go to that LAN URL too, so they work from `http://localhost:5173` but not from the tailnet's HTTPS origin (mixed content): upload from the desktop.
+- **No phone needed after pairing:** when the claim flow is not what is being shown (M4 on), run the API on `localhost:5080` plus the device listener (`Urls`, `Signora__Hosts__Device=<lan-ip>:5081`) and use the dashboard at `http://localhost:5173`. The owner's localhost login binding stays as it is.
+- **`install-pi.sh` dashboard hint:** a bare host name; `localhost:5173` is refused by the agent (`dashboard_hint must be a hostname`).
+- **Boot text on a stock card:** Raspberry Pi Imager's cloud-init and the console on tty1 print text during boot. On a development Pi, `sudo touch /etc/cloud/cloud-init.disabled` and `console=tty3` in `/boot/firmware/cmdline.txt` (player-spec.md §2.5).
+
+The M1 run (#49) and the M4 run (#123) used this setup.
 
 Commands will be added to `CLAUDE.md` as each component is scaffolded.
