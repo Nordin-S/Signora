@@ -23,6 +23,8 @@ from signora_agent.identity import load_or_create
 from signora_agent.ipc import RendererLink
 from signora_agent.main import Agent
 from signora_common.ipc import (
+    Activated,
+    ActivationFailed,
     Display,
     ItemError,
     Network,
@@ -57,12 +59,32 @@ class RecordingLink(RendererLink):
         return [screen for screen in self.shown if isinstance(screen, kind)]
 
 
+class ConfirmingLink(RecordingLink):
+    """A connected renderer that confirms every `activate` at once, and records the hashes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.activations: list[str] = []
+
+    @property
+    def connected(self) -> bool:
+        return True
+
+    def activate_and_wait(self, manifest_hash: str) -> asyncio.Future[Activated | ActivationFailed]:
+        self.activations.append(manifest_hash)
+        answer = super().activate_and_wait(manifest_hash)
+        answer.set_result(Activated(manifest_hash=manifest_hash))
+        return answer
+
+
 class Harness:
-    def __init__(self, data_dir: Path, server: Any, clock: Any) -> None:
+    def __init__(
+        self, data_dir: Path, server: Any, clock: Any, link: RecordingLink | None = None
+    ) -> None:
         self.data_dir = data_dir
         self.server = server
         self.clock = clock
-        self.link = RecordingLink()
+        self.link = link or RecordingLink()
         self.api = DeviceApi(
             SETTINGS.api_base_url, "Signora-Player/1.0.0 (test)", transport=server.transport()
         )
@@ -87,8 +109,8 @@ class Harness:
 @pytest.fixture
 def harness(tmp_path: Path, server: Any, clock: Any) -> Callable[..., Any]:
     @asynccontextmanager
-    async def start() -> AsyncIterator[Harness]:
-        h = Harness(tmp_path / "data", server, clock)
+    async def start(link: RecordingLink | None = None) -> AsyncIterator[Harness]:
+        h = Harness(tmp_path / "data", server, clock, link)
         h.task = asyncio.create_task(h.agent.run())
         try:
             yield h
@@ -672,6 +694,24 @@ async def test_a_desired_manifest_is_synced_and_the_check_in_repeats_the_report(
         for seen in server.requests:
             if seen.path in ("/device/v1/media-urls", "/device/v1/sync-status"):
                 assert seen.headers["Authorization"].removeprefix("Bearer ") in server.tokens
+
+
+async def test_a_restart_reports_active_once_the_renderer_confirms_it(
+    harness: Any, eventually: Any, server: Any
+) -> None:
+    """The boot resume (sync-protocol.md §8.2): after a restart, `active` is reported again, but
+    only once the renderer has confirmed it is playing it."""
+    server.desired = publish_manifest(server, [b"e" * 5000])
+    wanted = server.desired["manifestHash"]
+    async with harness(ConfirmingLink()) as h:
+        await paired(h, eventually)
+        await eventually(lambda: (h.check_ins()[-1]["active"] or {}).get("manifestHash") == wanted)
+    server.requests.clear()
+    link = ConfirmingLink()
+    async with harness(link) as h:
+        await eventually(lambda: h.check_ins())
+        await eventually(lambda: (h.check_ins()[-1]["active"] or {}).get("manifestHash") == wanted)
+        assert link.activations[0] == wanted  # asked before it was reported
 
 
 async def test_check_ins_go_on_while_a_download_is_stuck(
