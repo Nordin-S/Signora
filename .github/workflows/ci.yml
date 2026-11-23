@@ -2,9 +2,11 @@ name: CI
 
 on:
   # Every PR, including stacked PRs onto feature branches, so `gh pr checks` is never empty.
+  # No push run on dev: a PR merges only from an up-to-date base with green checks (CLAUDE.md →
+  # Git), so that run would repeat a result we already have and spend Actions minutes.
   pull_request:
   push:
-    branches: [dev, main]
+    branches: [main]
 
 permissions:
   contents: read
@@ -17,8 +19,52 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which jobs this PR needs, from the files it changes. A job left out shows as skipped, which
+  # `gh pr checks` does not count as failing. Pushes (main) run everything, and so does any path
+  # not listed below, so a new top-level file can never skip a check by accident.
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      dotnet: ${{ steps.areas.outputs.dotnet }}
+      web: ${{ steps.areas.outputs.web }}
+      player: ${{ steps.areas.outputs.player }}
+      e2e: ${{ steps.areas.outputs.e2e }}
+    steps:
+      - id: areas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          dotnet=false web=false player=false e2e=false
+          if [ -z "$PR" ]; then
+            dotnet=true web=true player=true e2e=true
+          else
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+            while IFS= read -r f; do
+              case "$f" in
+                "") ;;
+                docs/*|*.md|.gitignore) ;;
+                player/*) player=true ;;
+                apps/web/*) web=true e2e=true ;;
+                packages/contracts/*) dotnet=true web=true e2e=true ;;
+                apps/api/*|apps/worker/*|packages/*|tests/*|infrastructure/*) dotnet=true e2e=true ;;
+                Signora.slnx|Directory.*.props|global.json|dotnet-tools.json|.editorconfig) dotnet=true e2e=true ;;
+                docker-compose.dev.yml|.env.example) dotnet=true e2e=true ;;
+                *) dotnet=true web=true player=true e2e=true ;;  # incl. .github/: run everything
+              esac
+            done <<< "$files"
+          fi
+          { echo "dotnet=$dotnet"; echo "web=$web"; echo "player=$player"; echo "e2e=$e2e"; } | tee -a "$GITHUB_OUTPUT"
+
   dotnet:
     name: .NET
+    needs: changes
+    if: needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -68,6 +114,8 @@ jobs:
 
   web:
     name: Web
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -110,6 +158,8 @@ jobs:
 
   player:
     name: Player
+    needs: changes
+    if: needs.changes.outputs.player == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     defaults:
@@ -144,6 +194,8 @@ jobs:
 
   e2e:
     name: End-to-end
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
