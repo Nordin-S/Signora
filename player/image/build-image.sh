@@ -34,6 +34,7 @@ player=$(cd "$here/.." && pwd)
 output=$player/dist
 ssh_key=
 while [ $# -gt 0 ]; do
+  case "$1" in --*) [ $# -ge 2 ] || usage ;; esac
   case "$1" in
     --api-base-url) api=$2; shift 2 ;;
     --dashboard-hint) hint=$2; shift 2 ;;
@@ -50,13 +51,17 @@ case "$api$hint" in *'"'* | *'\'* | *$'\n'*) fail "--api-base-url and --dashboar
 case "$flavor" in
   production)
     [ -z "$ssh_key" ] || fail "--ssh-key is for IMAGE_FLAVOR=dev only"
+    [[ $api == https://* ]] || fail "a production image needs an https:// --api-base-url"
     [ -z "$(git -C "$player" status --porcelain -- image systemd)" ] ||
       fail "player/image or player/systemd has uncommitted changes"
     name=signora-player-$version-arm64
     ;;
   dev)
     [ -f "$ssh_key" ] || fail "IMAGE_FLAVOR=dev needs --ssh-key <public key file>"
-    grep -q '^ssh-' "$ssh_key" || fail "$ssh_key is not an OpenSSH public key"
+    pubkey=$(head -n1 "$ssh_key")
+    [[ $pubkey =~ ^(ssh-|ecdsa-|sk-)[^[:space:]]+\ [A-Za-z0-9+/=]+ ]] ||
+      fail "the first line of $ssh_key is not an OpenSSH public key"
+    case "$pubkey" in *'"'* | *'$'* | *'`'* | *'\'*) fail "the key line may not contain \" \$ \` or \\" ;; esac
     name=signora-player-$version-dev-arm64
     ;;
   *) fail "IMAGE_FLAVOR must be production or dev" ;;
@@ -114,7 +119,7 @@ config=$work/config
   if [ "$flavor" = dev ]; then
     echo "ENABLE_SSH=1"
     echo "PUBKEY_ONLY_SSH=1"
-    echo "PUBKEY_SSH_FIRST_USER=\"$(head -n1 "$ssh_key")\""
+    echo "PUBKEY_SSH_FIRST_USER=\"$pubkey\""
     echo "PASSWORDLESS_SUDO=1"
   else
     echo "ENABLE_SSH=0"

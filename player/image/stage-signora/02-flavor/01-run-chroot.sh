@@ -9,8 +9,13 @@ if [ "${SIGNORA_IMAGE_FLAVOR}" = production ]; then
 	rm -f /etc/sudoers.d/010_pi-nopasswd
 	# Every account locked (root already is).
 	for user in $(cut -d: -f1 /etc/passwd); do
-		usermod --lock "$user" 2>/dev/null || true
+		usermod --lock "$user"
 	done
+	# Every shadow entry is now locked ("!") or has no password ("*").
+	if awk -F: '$2 !~ /^[!*]/' /etc/shadow | grep -q .; then
+		echo "accounts with a usable password: $(awk -F: '$2 !~ /^[!*]/ {print $1}' /etc/shadow)" >&2
+		exit 1
+	fi
 else
 	# The development user logs in only with the SSH key from the build; it has no password
 	# ('*' is not a lock for sshd, so key logins keep working) and passwordless sudo.

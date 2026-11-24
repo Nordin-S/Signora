@@ -15,13 +15,19 @@ install -D -m 0644 files/signora.toml "${ROOTFS_DIR}/boot/firmware/signora/signo
 # Boot settings (player-spec.md §2.5). The console moves to tty3, which is never shown, and
 # off the serial port (PHYS-3). ROOTDEV is filled in later by export-image.
 cmdline="${ROOTFS_DIR}/boot/firmware/cmdline.txt"
-sed -i -E 's/console=serial0,[0-9]+ ?//; s/console=tty1/console=tty3/' "$cmdline"
+sed -i -E 's/console=serial0,[^ ]* ?//; s/console=tty1/console=tty3/' "$cmdline"
 sed -i -E '1s/$/ quiet loglevel=3 logo.nologo vt.global_cursor_default=0 consoleblank=0 video=HDMI-A-1:1920x1080@60D/' "$cmdline"
-grep -q 'console=tty3' "$cmdline" && ! grep -q 'serial0' "$cmdline"
+if ! grep -q 'console=tty3' "$cmdline" || grep -Eq 'console=(serial|ttyAMA|ttyS|tty1( |$))' "$cmdline"; then
+	echo "cmdline.txt still has a visible or serial console: $(cat "$cmdline")" >&2
+	exit 1
+fi
 
 config="${ROOTFS_DIR}/boot/firmware/config.txt"
 sed -i -E 's/^max_framebuffers=.*/max_framebuffers=1/' "$config"
-grep -q '^dtoverlay=vc4-kms-v3d' "$config"
+if ! grep -q '^dtoverlay=vc4-kms-v3d' "$config"; then
+	echo "config.txt has no dtoverlay=vc4-kms-v3d" >&2
+	exit 1
+fi
 cat >>"$config" <<'CFG'
 
 # Signora (player-spec.md §2.5)
