@@ -197,6 +197,7 @@ def test_standby_screen_follows_the_rotation_of_the_last_idle(
     run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
 ) -> None:
     async def body(run: Run) -> None:
+        await eventually(lambda: run.agent.received)
         await eventually(lambda: loads(mpv_commands, run, "standby") == 1)
         landscape = (run.screens / "standby.png").read_bytes()
         assert Image.open(run.screens / "standby.png").size == (1920, 1080)
