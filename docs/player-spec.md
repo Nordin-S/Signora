@@ -39,7 +39,7 @@ Packages added (without recommends): `mpv`, `ffmpeg` libs (pulled by mpv), `font
 The root is never grown (user decision 2026-11-24, #148): it is read-only and OS updates arrive by re-imaging (§12), so it needs no free space, and every step left out of first boot is one a power cut cannot interrupt. The data partition gets the rest of the card.
 
 First boot (`signora-firstboot.service` running `/usr/lib/signora/firstboot.sh`, before the network, the clock and the player units; it reboots when it succeeds):
-1. Create partition 3 in the space after the root (`sfdisk --append`, made known with `partx`), then `mkfs.ext4 -L SIGNORA_DATA -m 1`, and add the data partition and the bind mounts of §2.3 to `/etc/fstab`.
+1. Create partition 3 from the first 1 MiB boundary after the root to the end of the card (`sfdisk --append` with that start: its default start is the first free gap, the few MiB before the boot partition), make it known with `partx`, and stop unless it is at least 4 GiB, then `mkfs.ext4 -L SIGNORA_DATA -m 1`, and add the data partition and the bind mounts of §2.3 to `/etc/fstab`.
 2. Create the directory skeleton (§4), copy the bootstrap release from `/usr/lib/signora/bootstrap-release/` to `releases/<version>/`, create the `current` symlink, and seed each bind-mount source in `system/` from what the image has at that path.
 3. Import network config from `/boot/firmware/signora/` (§2.4).
 4. Set hostname `signora-<last 6 hex digits of the CPU serial>`.

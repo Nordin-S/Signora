@@ -44,13 +44,23 @@ root=$(findmnt -n -o SOURCE /)
 disk=/dev/$(lsblk -n -d -o PKNAME "$root")
 [ "$(cat "/sys/class/block/${root#/dev/}/partition")" = 2 ] || { log "root is not partition 2 ($root)"; exit 1; }
 case "$disk" in *[0-9]) part=${disk}p3 ;; *) part=${disk}3 ;; esac
-if [ ! -e "/sys/class/block/${part#/dev/}" ]; then
+# The first 1 MiB boundary after the root. An explicit start: sfdisk's default is the first
+# free gap, which is the few MiB before the boot partition.
+rootsys=/sys/class/block/${root#/dev/}
+start=$((($(cat "$rootsys/start") + $(cat "$rootsys/size") + 2047) / 2048 * 2048))
+partsys=/sys/class/block/${part#/dev/}
+if [ ! -e "$partsys" ]; then
 	if ! sfdisk -q --dump "$disk" | grep -q "^$part "; then
-		log "creating $part"
-		echo ',,L' | sfdisk -q --append --no-reread --no-tell-kernel "$disk"
+		log "creating $part from sector $start"
+		echo "$start,,L" | sfdisk -q --append --no-reread --no-tell-kernel "$disk"
 	fi
 	partx --add --nr 3 "$disk"
 	udevadm settle
+fi
+# At least 4 GiB of media cache (player-spec.md §1 asks for a 32 GB card).
+if [ "$(cat "$partsys/start")" -ne "$start" ] || [ "$(cat "$partsys/size")" -lt 8388608 ]; then
+	log "$part is not a data partition of at least 4 GiB after the root: $(cat "$partsys/start") +$(cat "$partsys/size")"
+	exit 1
 fi
 if ! grep -q "^LABEL=$LABEL " /etc/fstab; then
 	cp /etc/fstab /etc/fstab.tmp

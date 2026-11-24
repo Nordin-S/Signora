@@ -24,15 +24,9 @@ esac
 # The root keeps its built size (§2.2), so pi-gen's first-boot grow is not wanted.
 systemctl disable rpi-resize.service 2>/dev/null || true
 
-# Boot splash (§2.5): the wallpaper theme, in the initramfs so it shows from early boot.
+# Boot splash (§2.5): the wallpaper theme. pi-gen builds every initramfs once at export
+# (update-initramfs is off until then), with the theme and overlayroot in it.
 plymouth-set-default-theme signora
-update-initramfs -u -k all
-for initrd in /boot/initrd.img-*; do
-	lsinitramfs "$initrd" | grep -q 'plymouth/themes/signora/wallpaper.png' ||
-		{ echo "$initrd has no Signora splash" >&2; exit 1; }
-	lsinitramfs "$initrd" | grep -q 'scripts/init-bottom/overlayroot' ||
-		{ echo "$initrd has no overlayroot" >&2; exit 1; }
-done
 
 # tty1 belongs to the renderer (player-spec.md §2.5).
 systemctl mask getty@tty1.service
