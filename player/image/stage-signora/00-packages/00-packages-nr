@@ -1,0 +1,6 @@
+# player-spec.md §2.1. mpv pulls the ffmpeg libraries; the bundle brings its own Python.
+mpv
+fonts-dejavu-core
+zstd
+polkitd
+ca-certificates
