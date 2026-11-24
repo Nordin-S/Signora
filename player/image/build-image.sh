@@ -12,8 +12,6 @@
 #   IMAGE_FLAVOR=dev        development image: SSH with --ssh-key only, passwordless sudo for
 #                           user signora-dev, a getty on tty2, allow_insecure_http = true.
 #     --ssh-key FILE        public key for signora-dev (required for dev)
-#     --wifi FILE           NetworkManager keyfile baked into the image (dev only; it holds
-#     --wifi-country CC     the Wi-Fi password, so never share such an image)
 #
 # Writes signora-player-<imageVersion>[-dev]-arm64.img.xz, its .sha256 and the package list
 # (.info). Needs Docker (privileged containers), git, sha256sum and qemu-user binfmt for
@@ -24,7 +22,7 @@ set -euo pipefail
 PIGEN_REPO=https://github.com/RPi-Distro/pi-gen
 PIGEN_COMMIT=c0d2c9f2cffc08bc56850b0a3eb23178f4226e8a
 
-usage() { sed -n '2,20p' "$0" >&2; exit 2; }
+usage() { sed -n '2,18p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 version=$1 bundle=$2
 shift 2
@@ -34,15 +32,13 @@ api=https://device.example.com hint=app.example.com
 here=$(cd "$(dirname "$0")" && pwd)
 player=$(cd "$here/.." && pwd)
 output=$player/dist
-ssh_key= wifi= wifi_country=
+ssh_key=
 while [ $# -gt 0 ]; do
   case "$1" in
     --api-base-url) api=$2; shift 2 ;;
     --dashboard-hint) hint=$2; shift 2 ;;
     --output) output=$2; shift 2 ;;
     --ssh-key) ssh_key=$2; shift 2 ;;
-    --wifi) wifi=$2; shift 2 ;;
-    --wifi-country) wifi_country=$2; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -53,7 +49,7 @@ fail() { echo "build-image: $*" >&2; exit 1; }
 case "$api$hint" in *'"'* | *'\'* | *$'\n'*) fail "--api-base-url and --dashboard-hint may not contain quotes, backslashes or newlines" ;; esac
 case "$flavor" in
   production)
-    [ -z "$ssh_key$wifi$wifi_country" ] || fail "--ssh-key and --wifi are for IMAGE_FLAVOR=dev only"
+    [ -z "$ssh_key" ] || fail "--ssh-key is for IMAGE_FLAVOR=dev only"
     [ -z "$(git -C "$player" status --porcelain -- image systemd)" ] ||
       fail "player/image or player/systemd has uncommitted changes"
     name=signora-player-$version-arm64
@@ -61,10 +57,6 @@ case "$flavor" in
   dev)
     [ -f "$ssh_key" ] || fail "IMAGE_FLAVOR=dev needs --ssh-key <public key file>"
     grep -q '^ssh-' "$ssh_key" || fail "$ssh_key is not an OpenSSH public key"
-    if [ -n "$wifi" ]; then
-      [ -f "$wifi" ] || fail "no Wi-Fi profile at $wifi"
-      [[ $wifi_country =~ ^[A-Z]{2}$ ]] || fail "--wifi needs --wifi-country (two capital letters)"
-    fi
     name=signora-player-$version-dev-arm64
     ;;
   *) fail "IMAGE_FLAVOR must be production or dev" ;;
@@ -102,7 +94,6 @@ cp -r "$player/systemd" "$stage/01-system/files/systemd"
   echo "dashboard_hint = \"$hint\""
   if [ "$flavor" = dev ]; then echo "allow_insecure_http = true"; fi
 } >"$stage/01-system/files/signora.toml"
-if [ -n "$wifi" ]; then cp "$wifi" "$stage/02-flavor/files/dev-wifi.nmconnection"; fi
 
 config=$work/config
 {
@@ -125,7 +116,6 @@ config=$work/config
     echo "PUBKEY_ONLY_SSH=1"
     echo "PUBKEY_SSH_FIRST_USER=\"$(head -n1 "$ssh_key")\""
     echo "PASSWORDLESS_SUDO=1"
-    if [ -n "$wifi_country" ]; then echo "WPA_COUNTRY=$wifi_country"; fi
   else
     echo "ENABLE_SSH=0"
   fi
