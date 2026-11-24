@@ -22,27 +22,30 @@ Codec reality: Pi 4 decodes H.264 in hardware and also has HEVC hardware decode.
 - Built with **pi-gen**, using a custom stage in `player/image/`, from the current Raspberry Pi OS Lite 64-bit release. `rpi-image-gen` is the alternative to evaluate once it fits.
 - Built locally with a script (pi-gen in Docker; user decision 2026-11-23, #147), because arm64 CI runners cost money for a private repository and a pi-gen build takes about 40 minutes on an x86 laptop (qemu). Whether CI builds it is decided with the M6 release pipeline. The output is one image `signora-player-<imageVersion>-arm64.img.xz` plus its SHA-256, **signed** with the release key once M6 brings signing (unsigned in M5).
 - The image contains **no per-device secrets and no identity**. Anyone may flash it.
-- Command: `player/image/build-image.sh <imageVersion> <bundle.tar.zst> [--api-base-url URL] [--dashboard-hint HOST]` (#147). It runs pi-gen's `arm64` branch, pinned by commit in the script, in Docker (privileged; on an x86 host it needs qemu-user binfmt for aarch64 with the `F` flag), with `player/image/stage-signora/` after stage2 (only that stage is exported). The stage installs the packages below, the units from `player/systemd/` plus `signora-update-guard.service` and the watchdog drop-in, the polkit rule (§3), the boot settings (§2.5) and `signora.toml` (§2.4), and unpacks the bundle into `/usr/lib/signora/bootstrap-release/`. pi-gen's first user (`signora-dev`) never has a password: production deletes it. `IMAGE_FLAVOR=dev` with `--ssh-key FILE` makes a development image (§2.5). No image carries Wi-Fi credentials: they come from the boot partition at first boot (§2.4, #148).
-- Until first boot exists (#148) the build also installs the bootstrap release as `/var/lib/signora/releases/<version>` with `current` on the root filesystem, and the root keeps pi-gen's resize to the whole card. #148 replaces both with the data partition (§2.2).
+- Command: `player/image/build-image.sh <imageVersion> <bundle.tar.zst> [--api-base-url URL] [--dashboard-hint HOST] [--wifi-country CC]` (#147, #148). It runs pi-gen's `arm64` branch, pinned by commit in the script, in Docker (privileged; on an x86 host it needs qemu-user binfmt for aarch64 with the `F` flag), with `player/image/stage-signora/` after stage2 (only that stage is exported). The stage installs the packages below, the units from `player/systemd/` plus `signora-firstboot.service` (§2.2), `signora-update-guard.service` and the watchdog drop-in, the polkit rule (§3), the boot settings and splash (§2.5), journald's settings (§2.3) and `signora.toml` (§2.4), and unpacks the bundle into `/usr/lib/signora/bootstrap-release/`. The root filesystem holds no player data: `/var/lib/signora` is only the data partition's mount point. pi-gen's first user (`signora-dev`) never has a password: production deletes it. `IMAGE_FLAVOR=dev` with `--ssh-key FILE` makes a development image (§2.5). No image carries Wi-Fi credentials: they come from the boot partition at first boot (§2.4, #148).
 
 **No console in production** (security.md PHYS-3): `getty@.service` and `serial-getty@.service` are masked, `logind.conf` sets `NAutoVTs=0` and `ReserveVT=0`, `cmdline.txt` has no `console=serial0`, and every account (root included) is locked. A keyboard or serial cable gets no login prompt. Development images keep the tty2 getty and SSH (§2.5).
 
-Packages added (without recommends): `mpv`, `ffmpeg` libs (pulled by mpv), `fonts-dejavu-core`, `zstd`, `polkitd`, `ca-certificates`; time comes from the base's `systemd-timesyncd`. Removed or disabled: `getty@tty1`, the first-boot user wizard (pi-gen's export stage installs `userconf-pi`, but `DISABLE_FIRST_BOOT_USER_RENAME=1` never enables it), `cloud-init` (and `rpi-cloud-init-mods`), `rpi-connect-lite`, Bluetooth (`bluez`), `avahi-daemon`, swap (`rpi-swap`), `apt-daily*` timers. Lite has no desktop. OS updates arrive by re-imaging in the MVP (§12).
+Packages added (without recommends): `mpv`, `ffmpeg` libs (pulled by mpv), `fonts-dejavu-core`, `zstd`, `polkitd`, `ca-certificates`, `plymouth` (boot splash, §2.5) and `overlayroot` (read-only root, §2.2; both in the initramfs); time comes from the base's `systemd-timesyncd`. Removed or disabled: `getty@tty1`, pi-gen's first-boot root resize (`resize` in `cmdline.txt`, `rpi-resize.service`), the first-boot user wizard (pi-gen's export stage installs `userconf-pi`, but `DISABLE_FIRST_BOOT_USER_RENAME=1` never enables it), `cloud-init` (and `rpi-cloud-init-mods`), `rpi-connect-lite`, Bluetooth (`bluez`), `avahi-daemon`, swap (`rpi-swap`), `apt-daily*` timers. Lite has no desktop. OS updates arrive by re-imaging in the MVP (§12).
 
 ### 2.2 Partitions
 
 | # | Label | FS | Size | Mount | Mode |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bootfs` | FAT32 | 512 MB | `/boot/firmware` | read-only after first boot (`ro` in fstab) |
-| 2 | `rootfs` | ext4 | 6 GB | `/` | read-only lower layer under overlayfs (RAM upper) |
+| 2 | `rootfs` | ext4 | as built (about 3 GB) | `/` | read-only lower layer under overlayfs (RAM upper) |
 | 3 | `SIGNORA_DATA` | ext4 | rest of the card | `/var/lib/signora` | read-write, `noatime,commit=30` |
 
-First boot (`signora-firstboot.service`, runs once, before overlay is enabled):
-1. Create partition 3 in the remaining space (instead of expanding root), then `mkfs.ext4 -L SIGNORA_DATA -m 1`.
-2. Create the directory skeleton (§4), copy the bootstrap release from `/usr/lib/signora/bootstrap-release/` to `releases/<version>/`, and create the `current` symlink.
+The root is never grown (user decision 2026-11-24, #148): it is read-only and OS updates arrive by re-imaging (§12), so it needs no free space, and every step left out of first boot is one a power cut cannot interrupt. The data partition gets the rest of the card.
+
+First boot (`signora-firstboot.service` running `/usr/lib/signora/firstboot.sh`, before the network, the clock and the player units; it reboots when it succeeds):
+1. Create partition 3 in the space after the root (`sfdisk --append`, made known with `partx`), then `mkfs.ext4 -L SIGNORA_DATA -m 1`, and add the data partition and the bind mounts of §2.3 to `/etc/fstab`.
+2. Create the directory skeleton (§4), copy the bootstrap release from `/usr/lib/signora/bootstrap-release/` to `releases/<version>/`, create the `current` symlink, and seed each bind-mount source in `system/` from what the image has at that path.
 3. Import network config from `/boot/firmware/signora/` (§2.4).
-4. Set hostname `signora-<last 6 hex of CPU serial>`.
-5. Enable overlay root (`raspi-config nonint do_overlayfs 0`, then the boot partition read-only) and reboot.
+4. Set hostname `signora-<last 6 hex digits of the CPU serial>`.
+5. Enable the overlay root (`overlayroot=tmpfs:recurse=0` in `cmdline.txt`; `recurse=0` leaves the data partition and the bind mounts alone) and mount the boot partition `ro` in `fstab`; commit the machine id and (development images) the SSH host keys, which would otherwise be made again in RAM at every boot; then write the marker `/var/lib/signora/.initialized` and reboot.
+
+The unit runs while the marker is missing (`ConditionPathExists=!`). Every step checks what is already done, so a power cut anywhere is followed by a full re-run: the file system counts as made only once it holds `.formatted` (until then it is formatted again), copies go to a temporary name and are renamed, and `cmdline.txt`, `fstab`, `hostname` and `hosts` are replaced by rename. A boot that finds the overlay root already active (a cut between step 5's configuration and the marker) only writes the marker. If first boot fails, the unit fails, nothing reboots, and the player units find no release and keep failing behind the retained splash; the log is in the (volatile) journal of that boot.
 
 ### 2.3 Persistent paths on a read-only root
 
@@ -68,9 +71,15 @@ dashboard_hint = "app.example.com"     # shown on the pairing screen
 # allow_insecure_http = false          # dev images only
 ```
 
+```toml
+wifi_country = "SE"                    # ISO 3166 alpha-2; needed for Wi-Fi (regulatory domain)
+```
+
 ```
 /boot/firmware/signora/wifi.nmconnection   optional NetworkManager keyfile; imported at first boot, then deleted
 ```
+
+`build-image.sh --wifi-country CC` writes `wifi_country` into the image's `signora.toml`; it can also be added on the boot partition before first boot. First boot (§2.2) moves `wifi.nmconnection` to `/var/lib/signora/system/nm-connections/` (root, 0600) and deletes it from the boot partition, so the Wi-Fi password does not stay on the FAT partition. Wi-Fi stays off until a regulatory country is set: Raspberry Pi OS blocks WLAN through rfkill until then, and pi-gen's NetworkManager state has `WirelessEnabled=false`. With `wifi_country`, first boot sets `cfg80211.ieee80211_regdom=CC` in `cmdline.txt` (as `raspi-config` does), unblocks WLAN in rfkill's saved state, and sets `WirelessEnabled=true` (user decision 2026-11-24, #148). Without it the profile is still imported, the journal says why Wi-Fi stays off, and a reflash is the way to add the country. The agent ignores `wifi_country`.
 
 ### 2.5 Boot and display settings
 
@@ -78,7 +87,7 @@ dashboard_hint = "app.example.com"     # shown on the pairing screen
 
 Nothing may write text to the screen from power-on to the first frame. `quiet` is not enough: the kernel console still owns tty1, the console the TV shows, and early boot units write to it. In the #123 demo the boot partition's `systemd-fsck` printed two lines (twice, as the console redrew at the KMS mode switch), and cloud-init printed its stages. So `cmdline.txt` sets `console=tty3` in place of `console=tty1`: the console moves to a VT that is never shown, and the journal still has everything. The image does not ship cloud-init (Raspberry Pi Imager installs it on a stock card). The acceptance check is a watched reboot: the boot splash (below), then content, with no text. The screen still goes black two or three times while the firmware, then the kernel and then mpv set the mode; that is expected.
 
-**Boot splash.** From power-on until the renderer's first screen, the TV shows the Signora wallpaper, not black: the image sets up a boot splash from the same master (`art/Signora-wallpaper.png`; issue #142 does the renderer side). The mechanism is decided with the image (M5), for example Plymouth with a static image; it must not reintroduce console text, and the firmware's own rainbow splash stays off. It is part of the watched-reboot acceptance check above.
+**Boot splash.** From power-on until the renderer's first screen, the TV shows the Signora wallpaper, not black: Plymouth with a `script` theme (`/usr/share/plymouth/themes/signora/`) that draws the wallpaper from the same master (`art/Signora-wallpaper.png`; #142 does the renderer side), scaled to the screen, and nothing else: no messages, no progress (#148). It is in the initramfs, so it shows from early boot, and `cmdline.txt` has `splash plymouth.ignore-serial-consoles`. A drop-in makes `plymouth-quit.service` run `plymouth quit --retain-splash`, and the renderer is ordered after it, so the wallpaper stays until mpv takes the screen and shows its first frame (the standby wallpaper, §7.4). The firmware's rainbow splash stays off (`disable_splash=1`). On the Pi 4 (watched, 2026-11-24): HDMI signal, a black mode switch, the wallpaper about 6–10 s, then the player; no text. It is part of the watched-reboot acceptance check above.
 
 `config.txt`: `disable_splash=1`, `dtoverlay=vc4-kms-v3d`, `hdmi_enable_4kp60=0`, and `max_framebuffers=1` (Pi 4).
 

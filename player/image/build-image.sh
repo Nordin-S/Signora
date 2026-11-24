@@ -8,6 +8,8 @@
 #   --api-base-url URL      signora.toml api_base_url (default https://device.example.com;
 #                           editable on the boot partition before first boot, §2.4)
 #   --dashboard-hint HOST   signora.toml dashboard_hint (default app.example.com)
+#   --wifi-country CC       signora.toml wifi_country, the regulatory country Wi-Fi needs
+#                           (ISO 3166 alpha-2, e.g. SE; also editable before first boot)
 #   --output DIR            where the image goes (default player/dist/)
 #   IMAGE_FLAVOR=dev        development image: SSH with --ssh-key only, passwordless sudo for
 #                           user signora-dev, a getty on tty2, allow_insecure_http = true.
@@ -22,7 +24,7 @@ set -euo pipefail
 PIGEN_REPO=https://github.com/RPi-Distro/pi-gen
 PIGEN_COMMIT=c0d2c9f2cffc08bc56850b0a3eb23178f4226e8a
 
-usage() { sed -n '2,18p' "$0" >&2; exit 2; }
+usage() { sed -n '2,20p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 version=$1 bundle=$2
 shift 2
@@ -32,13 +34,14 @@ api=https://device.example.com hint=app.example.com
 here=$(cd "$(dirname "$0")" && pwd)
 player=$(cd "$here/.." && pwd)
 output=$player/dist
-ssh_key=
+ssh_key= country=
 while [ $# -gt 0 ]; do
   case "$1" in --*) [ $# -ge 2 ] || usage ;; esac
   case "$1" in
     --api-base-url) api=$2; shift 2 ;;
     --dashboard-hint) hint=$2; shift 2 ;;
     --output) output=$2; shift 2 ;;
+    --wifi-country) country=$2; shift 2 ;;
     --ssh-key) ssh_key=$2; shift 2 ;;
     *) usage ;;
   esac
@@ -48,12 +51,13 @@ fail() { echo "build-image: $*" >&2; exit 1; }
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "imageVersion must be MAJOR.MINOR.PATCH"
 [ -f "$bundle" ] || fail "no bundle at $bundle"
 case "$api$hint" in *'"'* | *'\'* | *$'\n'*) fail "--api-base-url and --dashboard-hint may not contain quotes, backslashes or newlines" ;; esac
+[ -z "$country" ] || [[ $country =~ ^[A-Z]{2}$ ]] || fail "--wifi-country must be two capital letters (ISO 3166 alpha-2)"
 case "$flavor" in
   production)
     [ -z "$ssh_key" ] || fail "--ssh-key is for IMAGE_FLAVOR=dev only"
     [[ $api == https://* ]] || fail "a production image needs an https:// --api-base-url"
-    [ -z "$(git -C "$player" status --porcelain -- image systemd)" ] ||
-      fail "player/image or player/systemd has uncommitted changes"
+    [ -z "$(git -C "$player" status --porcelain -- image systemd ../art)" ] ||
+      fail "player/image, player/systemd or art/ has uncommitted changes"
     name=signora-player-$version-arm64
     ;;
   dev)
@@ -93,10 +97,16 @@ stage=$work/pi-gen/stage-signora
 cp -a "$here/stage-signora" "$stage"
 cp "$bundle" "$stage/01-system/files/signora-player.tar.zst"
 cp -r "$player/systemd" "$stage/01-system/files/systemd"
+cp "$player/../art/Signora-wallpaper.png" "$stage/01-system/files/wallpaper.png"
 {
   echo "# Signora player (player-spec.md §2.4). Edit before first boot."
   echo "api_base_url = \"$api\""
   echo "dashboard_hint = \"$hint\""
+  if [ -n "$country" ]; then
+    echo "wifi_country = \"$country\""
+  else
+    echo "# wifi_country = \"SE\"   # needed with wifi.nmconnection (regulatory country)"
+  fi
   if [ "$flavor" = dev ]; then echo "allow_insecure_http = true"; fi
 } >"$stage/01-system/files/signora.toml"
 
