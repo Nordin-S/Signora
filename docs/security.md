@@ -143,7 +143,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | --- | --- | --- | --- | --- |
 | PHYS-1 | S, I | A thief reads the private key from the SD card and impersonates the device | Revoke it: immediate (D4). The impersonator gets only that device's content and can only report as that device | Accepted (R1) |
 | PHYS-2 | I | The venue's Wi-Fi password leaks from a stolen device | Stored in NetworkManager keyfiles on the data partition. Recommend a separate, isolated network for screens | Accepted (R1) |
-| PHYS-3 | E | A keyboard on a production device reaches a login prompt (getty on another VT or the serial console) | Production images start no getty anywhere and lock every account (player-spec.md §2.1) | **Gap G12** |
+| PHYS-3 | E | A keyboard on a production device reaches a login prompt (getty on another VT or the serial console) | Production images start no getty anywhere (`getty@`, `serial-getty@` and `autovt@` masked, `NAutoVTs=0`, no `console=serial0`), have no SSH server and no login user, and lock every account (player-spec.md §2.1; built by #147, proven on the Pi in #149) | **Gap G12** |
 | PHYS-4 | T | The card is modified (boot config, `api_base_url`, root filesystem) and put back | No secure boot or disk encryption in the MVP | Accepted (R1) |
 | PHYS-5 | I | A revoked device keeps its cache | On `403 device_revoked` the device wipes identity, deployments and cache (D9) | Covered |
 
@@ -181,7 +181,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | G9 | MEDIA-1 | `ffprobe`/`ffmpeg` with `-protocol_whitelist file` and `-format_whitelist` (the allowed upload formats); only the JPEG, PNG and WebP libvips loaders, untrusted ones blocked; CPU and memory limits on the worker, a timeout on every run (`processing_timeout`, not retried) | infrastructure.md §4.1 | M2 |
 | G10 | MEDIA-5 | Device-side validation of every manifest value used in a path or an mpv option | sync-protocol.md §6.2; player-spec.md §7.3 | M1 (agent paths), M4 (renderer, #121: closed) |
 | G11 | REL-2, REL-3 | Safe tar extraction; signing key only in a protected `release` environment | player-spec.md §9; sync-protocol.md §12 | M6 |
-| G12 | PHYS-3 | Production images: no getty on any VT or serial console, `NAutoVTs=0`, every account locked | player-spec.md §2.1 | M5 |
+| G12 | PHYS-3 | Production images: no getty on any VT or serial console, `NAutoVTs=0`, every account locked | player-spec.md §2.1 | M5 (#147 builds it; closed when #149 proves it on the Pi) |
 | G13 | WEB-3 | Security headers on every response, CSP on the SPA | api-spec.md §2 | M1 (#34) |
 | G14 | OPS-1 | `cloudflared` reads the tunnel token from a Docker secret (`TUNNEL_TOKEN_FILE`) | infrastructure.md §3 | M7 |
 

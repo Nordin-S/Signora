@@ -22,10 +22,12 @@ Codec reality: Pi 4 decodes H.264 in hardware and also has HEVC hardware decode.
 - Built with **pi-gen**, using a custom stage in `player/image/`, from the current Raspberry Pi OS Lite 64-bit release. `rpi-image-gen` is the alternative to evaluate once it fits.
 - Built locally with a script (pi-gen in Docker; user decision 2026-11-23, #147), because arm64 CI runners cost money for a private repository and a pi-gen build takes about an hour. Whether CI builds it is decided with the M6 release pipeline. The output is one image `signora-player-<imageVersion>-arm64.img.xz` plus its SHA-256, **signed** with the release key once M6 brings signing (unsigned in M5).
 - The image contains **no per-device secrets and no identity**. Anyone may flash it.
+- Command: `player/image/build-image.sh <imageVersion> <bundle.tar.zst> [--api-base-url URL] [--dashboard-hint HOST]` (#147). It runs pi-gen's `arm64` branch, pinned by commit in the script, in Docker (privileged; on an x86 host it needs qemu-user binfmt for aarch64 with the `F` flag), with `player/image/stage-signora/` after stage2 (only that stage is exported). The stage installs the packages below, the units from `player/systemd/` plus `signora-update-guard.service` and the watchdog drop-in, the polkit rule (§3), the boot settings (§2.5) and `signora.toml` (§2.4), and unpacks the bundle into `/usr/lib/signora/bootstrap-release/`. pi-gen's first user (`signora-dev`) never has a password: production deletes it. `IMAGE_FLAVOR=dev` with `--ssh-key FILE` makes a development image (§2.5); `--wifi FILE --wifi-country CC` bakes a NetworkManager profile into a dev image only, because the boot-partition import is part of first boot.
+- Until first boot exists (#148) the build also installs the bootstrap release as `/var/lib/signora/releases/<version>` with `current` on the root filesystem, and the root keeps pi-gen's resize to the whole card. #148 replaces both with the data partition (§2.2).
 
 **No console in production** (security.md PHYS-3): `getty@.service` and `serial-getty@.service` are masked, `logind.conf` sets `NAutoVTs=0` and `ReserveVT=0`, `cmdline.txt` has no `console=serial0`, and every account (root included) is locked. A keyboard or serial cable gets no login prompt. Development images keep the tty2 getty and SSH (§2.5).
 
-Packages added: `mpv`, `ffmpeg` libs (pulled by mpv), `fonts-dejavu-core`, `zstd`, `chrony` or `systemd-timesyncd` (whichever the base ships), `policykit-1`/`polkitd`, `ca-certificates`. Removed or disabled: desktop, `getty@tty1`, `userconfig`/first-boot wizard, Bluetooth, `avahi-daemon`, swap file (`dphys-swapfile`), `apt-daily*` timers. OS updates arrive by re-imaging in the MVP (§12).
+Packages added (without recommends): `mpv`, `ffmpeg` libs (pulled by mpv), `fonts-dejavu-core`, `zstd`, `polkitd`, `ca-certificates`; time comes from the base's `systemd-timesyncd`. Removed or disabled: `getty@tty1`, the first-boot user wizard (pi-gen's export stage installs `userconf-pi`, but `DISABLE_FIRST_BOOT_USER_RENAME=1` never enables it), `cloud-init` (and `rpi-cloud-init-mods`), `rpi-connect-lite`, Bluetooth (`bluez`), `avahi-daemon`, swap (`rpi-swap`), `apt-daily*` timers. Lite has no desktop. OS updates arrive by re-imaging in the MVP (§12).
 
 ### 2.2 Partitions
 
@@ -82,13 +84,13 @@ Nothing may write text to the screen from power-on to the first frame. `quiet` i
 
 `/etc/systemd/system.conf.d/watchdog.conf`: `RuntimeWatchdogSec=15`, `RebootWatchdogSec=2min`. This enables the SoC hardware watchdog, so a kernel or system hang reboots the Pi.
 
-SSH is disabled in production images. Development images (`IMAGE_FLAVOR=dev`) enable SSH with key-only auth, set `allow_insecure_http = true`, and keep a getty on tty2.
+SSH is disabled in production images (`openssh-server` is removed). Development images (`IMAGE_FLAVOR=dev`) enable SSH with key-only auth for `signora-dev` (passwordless sudo), set `allow_insecure_http = true`, and keep a getty on tty2. `config.txt` also gets `dtoverlay=disable-bt` (Bluetooth is removed).
 
 ## 3. Users and permissions
 
 | User | Groups | Runs | Can |
 | --- | --- | --- | --- |
-| `signora` | `signora` | `signora-agent` | Read/write `/var/lib/signora`. Use polkit for `reboot`, and for restarting `signora-agent`, `signora-renderer`, and `signora-update-guard`. |
+| `signora` | `signora`, `video` | `signora-agent` | Read/write `/var/lib/signora`. Read throttling with `vcgencmd` (`/dev/vcio` is `root:video`, #63). Use polkit for `reboot`, and for restarting `signora-agent`, `signora-renderer`, and `signora-update-guard`. |
 | `signora-renderer` | `signora`, `video`, `render`, `audio` | `signora-renderer` + mpv | Read `/var/lib/signora/{active,previous,deployments,cache,releases}`; own the DRM device |
 | root | — | `signora-update-guard`, `signora-firstboot` | Image-provided scripts only |
 
