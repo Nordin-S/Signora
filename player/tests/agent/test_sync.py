@@ -220,6 +220,8 @@ def content(seed: int, size: int) -> bytes:
 
 async def staged(w: World, eventually: Any, count: int = 1) -> CachedManifest:
     await eventually(lambda: len(w.cached) >= count)
+    # The engine hands the manifest over before its staged report reaches the server (#153).
+    await eventually(lambda: sum(r["state"] == "staged" for r in w.reports()) >= count)
     return w.cached[count - 1]
 
 
