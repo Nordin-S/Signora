@@ -37,6 +37,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -64,7 +65,8 @@ _spec.loader.exec_module(fakes)
 RUNS = int(os.environ.get("SIGNORA_CRASH_RUNS", "8"))
 QUOTA = 700_000  # the fake partition: 595 kB are usable after the 15 % reserve
 SHARED_SIZE = 40_000  # one file every deployment has
-UNIQUE_SIZES = (40_000, 60_000)  # the other three, so a deployment is at most 580 kB
+UNIQUE_SIZES = (40_000, 60_000)  # the other three: a deployment is at most 220 kB, and the
+# partition must hold `active`, `previous` and the new one (580 kB, shared file counted once)
 CHUNK = 4096
 CHUNK_DELAY = 0.003  # a 60 kB file takes ~50 ms: slow enough to be hit in the middle
 PART = re.compile(r"^[0-9a-f]{64}\.part$")
@@ -136,6 +138,8 @@ class Rig:
         self.events = Events()
         self.lock = threading.Lock()
         self.stop = threading.Event()
+        self.errors: list[Exception] = []  # what went wrong in the server or renderer threads
+        self.assets: dict[str, list[tuple[str, int]]] = {}  # manifest hash → (hex, size) of files
         self.api = fakes.FakeServer(RealClock())
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self.httpd.daemon_threads = True
@@ -151,6 +155,10 @@ class Rig:
         ]
         for thread in self.threads:
             thread.start()
+
+    def check(self) -> None:
+        if self.errors:
+            raise AssertionError(f"the fake server or renderer failed: {self.errors[0]!r}")
 
     def close(self) -> None:
         self.stop.set()
@@ -180,16 +188,22 @@ class Rig:
                         rig._media(self)
                 except (BrokenPipeError, ConnectionError):
                     pass  # the agent was killed
+                except Exception as error:  # a bug in the fakes: the test fails with it
+                    rig.errors.append(error)
+                    raise
 
         return Handler
 
     def _api(self, handler: http.server.BaseHTTPRequestHandler) -> None:
         length = int(handler.headers.get("Content-Length") or 0)
+        body = handler.rfile.read(length)
+        if len(body) < length:
+            raise ConnectionError("the agent was killed while sending")
         request = httpx.Request(
             handler.command,
             f"http://127.0.0.1:{self.port}{handler.path}",
             headers=dict(handler.headers),
-            content=handler.rfile.read(length),
+            content=body,
         )
         with self.lock:
             response = self.api._handle(request)
@@ -263,6 +277,9 @@ class Rig:
                             self.events.report("activated", message.manifest_hash)
             except OSError:
                 pass
+            except Exception as error:  # e.g. an undecodable line: the test fails with it
+                self.errors.append(error)
+                return
             finally:
                 connection.close()
 
@@ -311,39 +328,49 @@ class Rig:
         ).encode()
         parse_manifest(raw)
         checksum = manifest_hash(raw)
+        self.assets[checksum] = [
+            (hashlib.sha256(content).hexdigest(), len(content)) for content in files
+        ]
         with self.lock:
             self.api.manifests[deployment_id] = raw
             self.api.desired = {"deploymentId": deployment_id, "manifestHash": checksum}
         return checksum
 
 
-def kill_point(rng: random.Random) -> tuple[str, Callable[[Counters, Counters], bool], float]:
-    """(description, the event to wait for, the delay after it) of one kill."""
-    kind = rng.choice(
-        ["check-in", "manifest", "urls", "bytes", "bytes", "files", "files", "activate"]
-    )
+def kill_point(
+    rng: random.Random, left_bytes: int, left_files: int
+) -> tuple[str, str, Callable[[Counters, Counters], bool], float]:
+    """(kind, description, the event to wait for, the delay after it) of one kill. `left_bytes`
+    and `left_files` are what this start still has to download, so that the byte and file kill
+    points fall inside the downloads."""
+    kinds = ["check-in", "manifest", "urls", "activate"]
+    if left_files:
+        kinds += ["bytes", "bytes", "files", "files"]
+    kind = rng.choice(kinds)
     delay = rng.choice([0.0, rng.uniform(0, 0.03), rng.uniform(0, 0.15)])
     if kind == "check-in":
-        return kind, lambda now, base: now.check_ins > base.check_ins, delay
+        return kind, kind, lambda now, base: now.check_ins > base.check_ins, delay
     if kind == "manifest":
-        return kind, lambda now, base: now.manifests > base.manifests, delay
+        return kind, kind, lambda now, base: now.manifests > base.manifests, delay
     if kind == "urls":
-        return kind, lambda now, base: now.url_requests > base.url_requests, delay
+        return kind, kind, lambda now, base: now.url_requests > base.url_requests, delay
     if kind == "bytes":
-        wanted = rng.randint(2_000, 250_000)  # of the ~170 kB a deployment adds, and then some
+        wanted = rng.randint(1, max(1, left_bytes))
         return (
+            kind,
             f"{wanted} bytes",
             lambda now, base: now.bytes_served - base.bytes_served >= wanted,
             delay,
         )
     if kind == "files":
-        count = rng.randint(1, 4)
+        count = rng.randint(1, left_files)
         return (
+            kind,
             f"{count} files served",
             lambda now, base: now.files_served - base.files_served >= count,
             delay,
         )
-    return kind, lambda now, base: now.activates > base.activates, rng.uniform(0, 0.03)
+    return kind, kind, lambda now, base: now.activates > base.activates, rng.uniform(0, 0.03)
 
 
 class Agent:
@@ -369,10 +396,24 @@ class Agent:
         return self.process.poll() is None
 
     def kill(self) -> None:
-        if self.alive():
-            os.killpg(self.process.pid, signal.SIGKILL)
-        self.process.wait(10)
-        self._log.close()
+        try:
+            if self.alive():
+                os.killpg(self.process.pid, signal.SIGKILL)
+            self.process.wait(10)
+        finally:
+            self._log.close()
+
+
+def left_to_download(data_dir: Path, assets: list[tuple[str, int]]) -> list[tuple[str, int]]:
+    """The files of a deployment that are not in the cache yet, with what is left of each."""
+    cache = data_dir / "cache"
+    left = []
+    for digest, size in assets:
+        if any(cache.glob(f"sha256/{digest}.*")):
+            continue
+        part = cache / "tmp" / f"{digest}.part"
+        left.append((digest, size - (part.stat().st_size if part.exists() else 0)))
+    return left
 
 
 def check_disk(data_dir: Path, sizes: dict[str, int], was_active: bool, work: Path) -> None:
@@ -445,6 +486,8 @@ def test_kill_during_sync_never_corrupts(tmp_path: Path, run_dir: Path) -> None:
     )
     agents: list[Agent] = []
     was_active = False
+    # kill point → [fell back to the activation, fired on its own event]
+    tally: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     started = time.monotonic()
 
     def start() -> Agent:
@@ -452,6 +495,12 @@ def test_kill_during_sync_never_corrupts(tmp_path: Path, run_dir: Path) -> None:
         return agents[-1]
 
     def verify(context: str) -> None:
+        nonlocal was_active
+        rig.check()
+        # Once the renderer has confirmed a deployment, `active` must always exist.
+        was_active = was_active or any(
+            state == "activated" for state, _ in rig.events.snapshot().reports
+        )
         sizes = {digest: len(content) for digest, content in rig.storage.objects.items()}
         try:
             check_disk(data_dir, sizes, was_active, tmp_path)
@@ -466,7 +515,10 @@ def test_kill_during_sync_never_corrupts(tmp_path: Path, run_dir: Path) -> None:
         for run in range(RUNS):
             wanted = rig.publish(run, rng)
             for kill in range(rng.choice([1, 1, 2])):
-                description, event, delay = kill_point(rng)
+                left = left_to_download(data_dir, rig.assets[wanted])
+                kind, description, event, delay = kill_point(
+                    rng, sum(size for _, size in left), len(left)
+                )
                 context = f"run {run}, kill {kill} at {description} + {delay * 1000:.0f} ms"
                 base = rig.events.snapshot()
                 agent = start()
@@ -477,10 +529,13 @@ def test_kill_during_sync_never_corrupts(tmp_path: Path, run_dir: Path) -> None:
                     ),
                     timeout=30,
                 )
+                own = event(rig.events.snapshot(), base)
+                tally[kind][own] += 1
                 if reached:
                     time.sleep(delay)
                 survived = agent.alive()
                 agent.kill()
+                rig.check()
                 assert reached and survived, failure(context, "the agent did not get that far")
                 verify(context)
             # The last start runs to the end: the sync completes and activates.
@@ -492,6 +547,7 @@ def test_kill_during_sync_never_corrupts(tmp_path: Path, run_dir: Path) -> None:
                 timeout=30,
             )
             agent.kill()
+            rig.check()
             assert done, failure(context, "the deployment was not activated")
             was_active = True
             active = os.readlink(data_dir / "active")
@@ -503,4 +559,8 @@ def test_kill_during_sync_never_corrupts(tmp_path: Path, run_dir: Path) -> None:
         for agent in agents:
             agent.kill()
         rig.close()
-    print(f"\n{RUNS} runs, seed {seed}, {time.monotonic() - started:.0f} s")
+    fired = ", ".join(f"{kind} {own}/{own + other}" for kind, (other, own) in sorted(tally.items()))
+    print(
+        f"\n{RUNS} runs, seed {seed}, {time.monotonic() - started:.0f} s; "
+        f"kills on their own event: {fired}"
+    )
