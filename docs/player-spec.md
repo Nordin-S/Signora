@@ -502,16 +502,20 @@ If the agent stops reading, the renderer drops the connection once 1 MiB is wait
 ```
 signora-player-<version>-linux-aarch64.tar.zst
 ├── VERSION
-├── bin/signora-agent            #!/bin/sh exec "$(dirname "$0")/../python/bin/python3" -I -m signora_agent "$@"
+├── bin/signora-agent            #!/bin/sh exec "$(dirname "$0")/../python/bin/python3" -B -I -m signora_agent "$@"
 ├── bin/signora-renderer
 ├── python/                      python-build-standalone CPython 3.13 (aarch64, install_only)
 └── site-packages/               locked deps + signora_agent, signora_renderer, signora_common
                                  (mpv profiles in signora_renderer/profiles/{pi4,pi5}.conf)
 ```
 
-- Build: CI on arm64. `uv` installs a python-build-standalone interpreter and `uv pip install --target site-packages` from `uv.lock`. The result is packed with `tar --zstd` and hashed.
+- Build: one script, `player/release/build-bundle.sh <version>` (#146), on any workstation (x86 or arm64; CI or local, decided with the M6 pipeline). It needs GNU tar (`--sort=name`), GNU sed, sha256sum, zstd, curl, git and uv, and refuses a dirty `player/` tree. The result is packed with `tar` + `zstd` and hashed.
 - Signing: CI holds the Ed25519 release key as a secret of a protected `release` environment (required reviewer, deployments only from `main` tags), so no other workflow or branch can read it. Every action in that workflow is pinned by commit SHA (security.md REL-3). CI signs `"signora-release-v1\n{version}\n{sha256}"` and emits `release.json` (api-spec.md §4.7). Public keys live in the image at `/etc/signora/release-keys/<keyId>.pub`. Rotating the key needs an image carrying both keys before the switch.
-- Size target: under 60 MB compressed.
+- Size target: under 60 MB compressed (the first unsigned bundle is 59.8 MB with bytecode, 53 MB without: little headroom, so check the size when adding dependencies).
+- Contents: the python-build-standalone release, file and SHA-256 are pinned in the script and checked before use. The locked third-party wheels (`uv export --locked`, so a stale `uv.lock` fails the build) are installed with `uv pip install --target --python-platform aarch64-manylinux_2_34 --only-binary :all: --require-hashes`, so a dependency without an aarch64 wheel fails the build instead of building for the host. The three workspace packages are built as wheels and installed non-editable (package data included). `python -I` ignores `PYTHONPATH`, so `python/lib/python3.13/site-packages/signora.pth` points at `../../../../site-packages`. Console-script wrappers and uv's install records (build paths) are dropped.
+- Version: `<version>` must equal the `version` of `signora-common`, `signora-agent` and `signora-renderer` in their `pyproject.toml`, because the agent and renderer report `importlib.metadata` versions. The pyproject files are the single source of truth: a release is bumping them, relocking and committing, then building. Plain `MAJOR.MINOR.PATCH` (no prerelease form until one is needed).
+- Bytecode: the build precompiles the standard library and `site-packages` with the build host's Python 3.13 and `--invalidation-mode unchecked-hash` (deterministic, no timestamps; paths relative to the bundle root), and the launchers pass `-B`. A release is therefore never written to at run time (releases are verified, and the bootstrap one is on the read-only root), and the renderer does not recompile on every start. Launcher form: `exec "$(dirname "$0")/../python/bin/python3" -B -I -m signora_agent "$@"`.
+- Reproducible: sorted entries, owner 0/0, mtime `SOURCE_DATE_EPOCH` (default: HEAD commit time), `zstd -19 -T1`. Files sit at the archive root (`./VERSION`, `./bin/…`), so it unpacks straight into `releases/<version>/`.
 
 ## 10. Time
 
