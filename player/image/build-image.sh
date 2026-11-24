@@ -17,7 +17,7 @@
 #
 # Writes signora-player-<imageVersion>[-dev]-arm64.img.xz, its .sha256 and the package list
 # (.info). Needs Docker (privileged containers), git, sha256sum and qemu-user binfmt for
-# aarch64 with the F flag on an x86 host. Takes about an hour.
+# aarch64 with the F flag on an x86 host. Takes about 40 minutes.
 set -euo pipefail
 
 # pi-gen, arm64 branch, pinned (trixie).
