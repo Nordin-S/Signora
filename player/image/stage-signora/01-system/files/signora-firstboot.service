@@ -9,12 +9,12 @@ Before=signora-agent.service signora-renderer.service signora-update-guard.servi
 Wants=local-fs.target
 Conflicts=shutdown.target
 ConditionPathExists=!/var/lib/signora/.initialized
+SuccessAction=reboot
 
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/signora/firstboot.sh
 RemainAfterExit=yes
-SuccessAction=reboot
 TimeoutStartSec=15min
 
 [Install]
