@@ -1,0 +1,4 @@
+# player-spec.md §2.5: the wallpaper, scaled to the screen; no messages, no progress.
+wallpaper = Image("wallpaper.png").Scale(Window.GetWidth(), Window.GetHeight());
+sprite = Sprite(wallpaper);
+sprite.SetPosition(Window.GetX(), Window.GetY(), 0);

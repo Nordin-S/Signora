@@ -1,6 +1,6 @@
 [Unit]
 Description=Signora renderer
-After=systemd-user-sessions.service signora-firstboot.service
+After=systemd-user-sessions.service signora-firstboot.service plymouth-quit.service
 RequiresMountsFor=/var/lib/signora
 Conflicts=getty@tty1.service
 StartLimitIntervalSec=0

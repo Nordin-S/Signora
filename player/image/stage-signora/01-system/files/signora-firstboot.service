@@ -1,0 +1,22 @@
+# player-spec.md §2.2. Image-provided, never updated by OTA. Reboots when it succeeds; the
+# player units are ordered after it and only run on the following boot. No RemainAfterExit:
+# SuccessAction= acts when the unit stops.
+[Unit]
+Description=Signora first boot
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service
+Before=sysinit.target NetworkManager.service systemd-timesyncd.service plymouth-quit.service
+Before=signora-agent.service signora-renderer.service signora-update-guard.service
+Wants=local-fs.target
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=!/var/lib/signora/.initialized
+SuccessAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/signora/firstboot.sh
+TimeoutStartSec=15min
+
+[Install]
+WantedBy=sysinit.target

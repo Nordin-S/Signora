@@ -1,5 +1,5 @@
 #!/bin/bash -e
-# Users and the data directory (player-spec.md §3, §4).
+# Users, the bootstrap release, first boot and the boot splash (player-spec.md §2, §3, §9).
 getent group signora >/dev/null || groupadd --system signora
 # The agent reads throttling with vcgencmd, which needs /dev/vcio (root:video).
 id signora >/dev/null 2>&1 || useradd --system --gid signora --groups video \
@@ -7,10 +7,8 @@ id signora >/dev/null 2>&1 || useradd --system --gid signora --groups video \
 id signora-renderer >/dev/null 2>&1 || useradd --system --gid signora --groups video,render,audio \
 	--home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin signora-renderer
 
-data=/var/lib/signora
-install -d -o signora -g signora -m 0750 "$data"
-for d in cache deployments releases; do install -d -o signora -g signora -m 2750 "$data/$d"; done
-install -d -o signora-renderer -g signora -m 0750 "$data/screens"
+# The data partition's mount point; first boot creates the partition and its contents (§2.2).
+install -d -m 0755 /var/lib/signora /var/log/journal
 
 # The bootstrap release (player-spec.md §9), read-only: root-owned, group-readable.
 boot=/usr/lib/signora/bootstrap-release
@@ -23,11 +21,14 @@ case "$version" in
 	*/* | "" | .*) echo "bad bundle VERSION: $version" >&2; exit 1 ;;
 esac
 
-# Until the first-boot service and the data partition (#148), the release is installed on the
-# root filesystem at build time.
-cp -a "$boot" "$data/releases/$version"
-ln -sfn "$version" "$data/releases/current"
+# The root keeps its built size (§2.2), so pi-gen's first-boot grow is not wanted.
+systemctl disable rpi-resize.service 2>/dev/null || true
+
+# Boot splash (§2.5): the wallpaper theme. pi-gen builds every initramfs once at export
+# (update-initramfs is off until then), with the theme and overlayroot in it.
+plymouth-set-default-theme signora
 
 # tty1 belongs to the renderer (player-spec.md §2.5).
 systemctl mask getty@tty1.service
-systemctl enable signora-agent.service signora-renderer.service signora-update-guard.service
+systemctl enable signora-firstboot.service signora-agent.service signora-renderer.service \
+	signora-update-guard.service
