@@ -9,6 +9,7 @@ Before=sysinit.target NetworkManager.service systemd-timesyncd.service plymouth-
 Before=signora-agent.service signora-renderer.service signora-update-guard.service
 Wants=local-fs.target
 Conflicts=shutdown.target
+Before=shutdown.target
 ConditionPathExists=!/var/lib/signora/.initialized
 SuccessAction=reboot
 

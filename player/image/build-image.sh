@@ -105,7 +105,7 @@ cp "$player/../art/Signora-wallpaper.png" "$stage/01-system/files/wallpaper.png"
   if [ -n "$country" ]; then
     echo "wifi_country = \"$country\""
   else
-    echo "# wifi_country = \"SE\"   # needed with wifi.nmconnection (regulatory country)"
+    echo "# wifi_country = \"SE\"   # needed with wifi.nmconnection: uncomment and edit this line"
   fi
   if [ "$flavor" = dev ]; then echo "allow_insecure_http = true"; fi
 } >"$stage/01-system/files/signora.toml"

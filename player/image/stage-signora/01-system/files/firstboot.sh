@@ -138,8 +138,8 @@ FSTAB
 fi
 
 # 3. Wi-Fi from the boot partition (§2.4). The profile goes to the data partition; Wi-Fi is
-#    enabled only with a regulatory country, which stays in cmdline.txt.
-country=$(sed -n -E 's/^[[:blank:]]*wifi_country[[:blank:]]*=[[:blank:]]*"([A-Za-z]{2})"[[:blank:]]*(#.*)?$/\1/p' \
+#    enabled only with a regulatory country, which step 5 puts in cmdline.txt.
+country=$(sed -n -E "s/^[[:blank:]]*wifi_country[[:blank:]]*=[[:blank:]]*[\"']([A-Za-z]{2})[\"'][[:blank:]]*(#.*)?\$/\\1/p" \
 	"$CONF/signora.toml" 2>/dev/null | tail -n 1 | tr 'a-z' 'A-Z')
 if [ -f "$CONF/wifi.nmconnection" ]; then
 	log "importing wifi.nmconnection"
@@ -153,10 +153,7 @@ if [ -f "$CONF/wifi.nmconnection" ]; then
 	[ -n "$country" ] || log "wifi_country is not set in signora.toml: Wi-Fi stays off"
 fi
 if [ -n "$country" ]; then
-	if ! grep -q "cfg80211.ieee80211_regdom=$country\( \|$\)" "$BOOT/cmdline.txt"; then
-		log "Wi-Fi country $country"
-		cmdline_set "s/ ?cfg80211\.ieee80211_regdom=[^ ]*//g; 1s/\$/ cfg80211.ieee80211_regdom=$country/"
-	fi
+	log "Wi-Fi country $country"
 	# Unblocked from now on: systemd-rfkill restores this state at every boot (raspberrypi-sys-mods
 	# blocks WLAN by default), and NetworkManager keeps its own radio switch.
 	rfkill unblock wifi || true
@@ -180,20 +177,25 @@ if [ "$(cat /etc/hostname)" != "$name" ]; then
 fi
 
 # 5. Read-only root (overlayroot, RAM upper layer) and boot partition, from the next boot on.
-#    recurse=0 leaves the data partition and the bind mounts as they are.
-if ! grep -q 'overlayroot=' "$BOOT/cmdline.txt"; then
-	log "enabling the overlay root"
-	cmdline_set '1s/^/overlayroot=tmpfs:recurse=0 /'
-fi
+#    recurse=0 leaves the data partition and the bind mounts as they are. Everything else is
+#    on disk first: a boot that finds the overlay active only writes the marker. cmdline.txt
+#    is rewritten once (the country and the overlay together): a rename on FAT is not atomic.
 if ! grep -Eq "^[^#].*[[:blank:]]$BOOT[[:blank:]]+vfat[[:blank:]]+([^[:blank:]]*,)?ro[,[:blank:]]" /etc/fstab; then
 	replace /etc/fstab "$(sed -E "s#^([^\#][^[:blank:]]*[[:blank:]]+$BOOT[[:blank:]]+vfat[[:blank:]]+)defaults#\1defaults,ro#" /etc/fstab)"
 fi
 # The machine id systemd made on this first boot must be on disk before the root turns read-only,
 # or every boot gets a new one (and the persistent journal a new directory).
 if mountpoint -q /etc/machine-id; then systemd-machine-id-setup --commit; fi
-# Development images: SSH host keys made now, or each boot would make new ones in RAM.
-if command -v ssh-keygen >/dev/null && [ -d /etc/ssh ]; then ssh-keygen -A; fi
+# Development images (the only ones with sshd): host keys now, or each boot makes new ones in RAM.
+if [ -x /usr/sbin/sshd ]; then ssh-keygen -A; fi
 sync
+
+if ! grep -q 'overlayroot=' "$BOOT/cmdline.txt"; then
+	log "enabling the overlay root"
+	regdom=
+	[ -z "$country" ] || regdom=" cfg80211.ieee80211_regdom=$country"
+	cmdline_set "s/ ?cfg80211\.ieee80211_regdom=[^ ]*//g; 1s/^/overlayroot=tmpfs:recurse=0 /; 1s/\$/$regdom/"
+fi
 
 touch "$DATA/.initialized"
 sync "$DATA"
