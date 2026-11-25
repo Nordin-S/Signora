@@ -1,5 +1,6 @@
 # player-spec.md §2.2. Image-provided, never updated by OTA. Reboots when it succeeds; the
-# player units are ordered after it and only run on the following boot.
+# player units are ordered after it and only run on the following boot. No RemainAfterExit:
+# SuccessAction= acts when the unit stops.
 [Unit]
 Description=Signora first boot
 DefaultDependencies=no
@@ -14,7 +15,6 @@ SuccessAction=reboot
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/signora/firstboot.sh
-RemainAfterExit=yes
 TimeoutStartSec=15min
 
 [Install]
