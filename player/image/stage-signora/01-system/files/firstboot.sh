@@ -38,8 +38,10 @@ if [ "$(findmnt -n -o FSTYPE /)" = overlay ]; then
 	exit 0
 fi
 
-# 1. Partition 3 in the space after the root partition, then ext4 on it (§2.2). Until the
-#    file system carries .formatted, any earlier attempt counts as unfinished and is redone.
+# 1. Partition 3 in the space after the root partition, then ext4 on it (§2.2). The file
+#    system counts as made by this flash only when its .formatted holds this root's token:
+#    an unfinished attempt is redone, and a data partition left on the card by an earlier
+#    flash (flashing writes only the image's partitions) is formatted, never reused.
 root=$(findmnt -n -o SOURCE /)
 disk=/dev/$(lsblk -n -d -o PKNAME "$root")
 [ "$(cat "/sys/class/block/${root#/dev/}/partition")" = 2 ] || { log "root is not partition 2 ($root)"; exit 1; }
@@ -62,31 +64,20 @@ if [ "$(cat "$partsys/start")" -ne "$start" ] || [ "$(cat "$partsys/size")" -lt 
 	log "$part is not a data partition of at least 4 GiB after the root: $(cat "$partsys/start") +$(cat "$partsys/size")"
 	exit 1
 fi
-if ! grep -q "^LABEL=$LABEL " /etc/fstab; then
-	cp /etc/fstab /etc/fstab.tmp
-	cat >>/etc/fstab.tmp <<FSTAB
-# Signora (player-spec.md §2.2, §2.3)
-LABEL=$LABEL $DATA ext4 defaults,noatime,commit=30 0 2
-$DATA/system/journal /var/log/journal none bind,x-systemd.requires-mounts-for=$DATA 0 0
-$DATA/system/timesync /var/lib/systemd/timesync none bind,x-systemd.requires-mounts-for=$DATA 0 0
-$DATA/system/nm-connections /etc/NetworkManager/system-connections none bind,x-systemd.requires-mounts-for=$DATA 0 0
-$DATA/system/nm-state /var/lib/NetworkManager none bind,x-systemd.requires-mounts-for=$DATA 0 0
-FSTAB
-	sync /etc/fstab.tmp
-	mv -f /etc/fstab.tmp /etc/fstab
-	sync /etc
-	systemctl daemon-reload
+token_file=/etc/signora/firstboot-token
+if [ ! -s "$token_file" ]; then
+	install -d -m 0755 /etc/signora
+	replace "$token_file" "$(cat /proc/sys/kernel/random/uuid)"
 fi
+token=$(cat "$token_file")
 mountpoint -q "$DATA" || mount -t ext4 -o noatime,commit=30 "$part" "$DATA" 2>/dev/null || true
-if [ ! -e "$DATA/.formatted" ]; then
+if [ "$(cat "$DATA/.formatted" 2>/dev/null)" != "$token" ]; then
 	! mountpoint -q "$DATA" || umount "$DATA"
 	log "formatting $part"
 	mkfs.ext4 -F -q -L "$LABEL" -m 1 "$part"
 	mount -t ext4 -o noatime,commit=30 "$part" "$DATA"
-	touch "$DATA/.formatted"
-	sync "$DATA"
+	replace "$DATA/.formatted" "$token"
 fi
-
 # 2. Directory skeleton (§4) and the bootstrap release (§9).
 chown signora:signora "$DATA"
 chmod 0750 "$DATA"
@@ -127,6 +118,24 @@ seed journal /var/log/journal
 seed timesync /var/lib/systemd/timesync
 seed nm-connections /etc/NetworkManager/system-connections
 seed nm-state /var/lib/NetworkManager
+
+# The data partition and the bind mounts (§2.3) in fstab only now that every bind source
+# exists, so no later boot meets a bind mount without its source.
+if ! grep -q "^LABEL=$LABEL " /etc/fstab; then
+	cp /etc/fstab /etc/fstab.tmp
+	cat >>/etc/fstab.tmp <<FSTAB
+# Signora (player-spec.md §2.2, §2.3)
+LABEL=$LABEL $DATA ext4 defaults,noatime,commit=30 0 2
+$DATA/system/journal /var/log/journal none bind,x-systemd.requires-mounts-for=$DATA 0 0
+$DATA/system/timesync /var/lib/systemd/timesync none bind,x-systemd.requires-mounts-for=$DATA 0 0
+$DATA/system/nm-connections /etc/NetworkManager/system-connections none bind,x-systemd.requires-mounts-for=$DATA 0 0
+$DATA/system/nm-state /var/lib/NetworkManager none bind,x-systemd.requires-mounts-for=$DATA 0 0
+FSTAB
+	sync /etc/fstab.tmp
+	mv -f /etc/fstab.tmp /etc/fstab
+	sync /etc
+	systemctl daemon-reload
+fi
 
 # 3. Wi-Fi from the boot partition (§2.4). The profile goes to the data partition; Wi-Fi is
 #    enabled only with a regulatory country, which stays in cmdline.txt.
