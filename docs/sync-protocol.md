@@ -212,7 +212,7 @@ stateDiagram-v2
 3. **URLs.** `POST /media-urls` in batches of 100. Request URLs lazily: one batch at a time, refreshing when a URL is within 2 min of `expiresAt` or a GET returns `400` or `403` (R2 refuses an expired URL with `403`, Garage with `400`).
 4. **Download.** Up to 2 files in parallel, smallest first, so that small manifests activate fast. Each downloads into `cache/tmp/<hex>.part`:
    - If a `.part` exists, re-hash it, then `GET` with `Range: bytes=<partSize>-`. On `206`, append. On `200` (range ignored), truncate and restart. On `416`, verify what is there.
-   - Hash while streaming. At the end, require `size == sizeBytes` and `sha256 == checksum`, then `fsync(file)`, `rename` to `cache/sha256/<hex>.<ext>`, `fsync(dir)`, and insert a `cache_entry` row.
+   - Hash while streaming, and `fsync` the `.part` every 16 MiB written: written bytes otherwise sit in the page cache for about 30 s, and a power cut would lose all of them (#167; the #149 demo lost an 89 MB part that way). At the end, require `size == sizeBytes` and `sha256 == checksum`, then `fsync(file)`, `rename` to `cache/sha256/<hex>.<ext>`, `fsync(dir)`, and insert a `cache_entry` row.
    - On a checksum mismatch, delete the part and retry once from zero. A second mismatch is `checksum_mismatch` (likely a storage or proxy problem).
 5. **Progress.** `POST /sync-status {downloading, bytesDone, ...}` at most every 10 s, and on every file completion.
 
@@ -347,7 +347,7 @@ There is one global current release (decision D14). A downgrade is just a differ
 | Cached file corrupt | renderer `item_error` `suspect_file` (a file that played before failed) | Agent re-hashes that file (§13.1). On a mismatch: flag it for repair and download a verified replacement over it. The bad file stays until then. | `lastPlaybackError` (`suspect_file`) and the check-in `sync` block; no `sync-status` for the deployment on screen |
 | Renderer hung | systemd watchdog (5 s) | Restart within 10 s, resume from item 0 | `interrupted` event |
 | Agent crash | systemd | Restart. Playback unaffected. | gap in check-ins |
-| Power loss mid-sync | boot check (§8.2) | Old or new complete deployment plays; `.part` downloads resume | — |
+| Power loss mid-sync | boot check (§8.2) | Old or new complete deployment plays; `.part` downloads resume from the last 16 MiB sync (§7 step 4), so at most 16 MiB of a file is fetched again | — |
 | Clock not synced | `timedatectl` | Normal operation. Events flagged. | `clockSynced=false` |
 | HDMI disconnected / TV off | DRM connector status | Keep the renderer running and re-probe every 10 s | `display.connected=false` → `degraded` |
 | Bad player release | guard timeout | Automatic rollback (§12) | `update.failedVersion` |
