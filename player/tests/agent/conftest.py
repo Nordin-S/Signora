@@ -102,6 +102,7 @@ class FakeServer:
         self.config_fallback: dict[str, str] | None = None
         self.manifests: dict[str, bytes] = {}  # deployment id → the exact bytes served
         self.etags: dict[str, str] = {}  # deployment id → an ETag to send instead of the hash
+        self.weak_etags = False  # send W/"…", as Cloudflare does after compressing (#165)
         self.storage = FakeStorage(clock)
         self.denied: set[str] = set()  # checksums /media-urls refuses
         self.url_lifetime = 900  # seconds, on the server's clock
@@ -259,6 +260,8 @@ class FakeServer:
         if body is None:
             return problem(404, "deployment_not_assigned")
         etag = '"' + self.etags.get(deployment_id, hashlib.sha256(body).hexdigest()) + '"'
+        if self.weak_etags:
+            etag = "W/" + etag
         if request.headers.get("If-None-Match") == etag:
             return httpx.Response(304, headers={"ETag": etag})
         return httpx.Response(

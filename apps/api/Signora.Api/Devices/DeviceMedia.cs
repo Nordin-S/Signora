@@ -94,7 +94,7 @@ internal static class DeviceMedia
         }
 
         // The URLs are credentials: nothing between here and the device may keep them.
-        http.Response.Headers.CacheControl = "no-store";
+        http.Response.Headers.CacheControl = "no-store, no-transform";
         return TypedResults.Ok(new MediaUrlsResponse(urls, denied));
     }
 

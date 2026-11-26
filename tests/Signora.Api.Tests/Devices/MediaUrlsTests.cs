@@ -39,7 +39,7 @@ public sealed class MediaUrlsTests(PostgresFixture postgres, GarageFixture garag
         using var response = await world.PostAsync(token, new { checksums = new[] { "sha256:" + file.Checksum } });
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.True(response.Headers.CacheControl is { NoStore: true, NoTransform: true });
         var body = await response.Content.ReadFromJsonAsync<JsonElement>(Ct);
         Assert.Empty(body.GetProperty("denied").EnumerateArray());
         var entry = Assert.Single(body.GetProperty("urls").EnumerateArray());
