@@ -406,6 +406,15 @@ docker compose ps                 # all healthy, migrate exited 0
 | Web | `npm run dev` in `apps/web` | Vite proxies `/api`, `/auth` and `/healthz` to the API (`SIGNORA_API_URL`, default `http://localhost:5080`) |
 | Player | `uv run signora-agent --config signora.dev.toml --data-dir ./.player-data --run-dir ./.player-data/run` and `uv run signora-renderer --windowed --data-dir ./.player-data --run-dir ./.player-data/run` in `player/` | Dev mode: `signora.dev.toml` points the agent at `http://localhost:5080` with `allow_insecure_http`, mpv in a desktop window, data and socket dirs outside `/var/lib` and `/run` (player-spec.md §7.1). Both take the same `--run-dir`: the agent listens on `agent.sock` there and the renderer connects to it. |
 
+### CI on a self-hosted runner
+
+When the Actions minutes are used up (2026-11-26, #173), CI runs on the owner's machine: a GitHub Actions runner registered to the repository, with the default labels (`self-hosted`, `Linux`, `X64`). The repository variable `CI_RUNNER=self-hosted` moves every job there (`runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}`); deleting the variable (`gh variable delete CI_RUNNER`) moves them back, with no code change. Jobs run one at a time, and only while the machine is on.
+
+- **Setup**: unpack the runner (github.com/actions/runner releases) into `~/actions-runner`, register it with `./config.sh --unattended --url https://github.com/<owner>/Signora --token <token> --name <host>` (the token from `gh api -X POST repos/<owner>/Signora/actions/runners/registration-token -q .token`, valid 1 h), and start it as a user unit: `systemd-run --user --unit=signora-ci-runner --working-directory=$HOME/actions-runner ./run.sh` (stop with `systemctl --user stop signora-ci-runner`).
+- **The runner's `~/actions-runner/.env`** sets what the jobs cannot assume on a workstation: `DOTNET_INSTALL_DIR` (a user directory: `setup-dotnet` installs to `/usr/share/dotnet` otherwise), `SIGNORA_DEV_STACK_ROOT` (the main checkout: e2e drives its dev stack, `.env` included, instead of starting a second `signora-dev` project from the runner's checkout) and `SIGNORA_E2E_LOCK` (the main checkout's `.git/signora-e2e.lock`, the lock that local runs and agents take).
+- **No sudo**: the apt and `playwright install --with-deps` steps run only on GitHub-hosted runners. The machine must have `ffmpeg` (zscale) and `vips` ≥ 8.15, as for local development, and the jobs check them.
+- **Trust**: jobs run as the owner, with Docker. That is acceptable only because the repository is private and every PR comes from its owner. Never point a public repository at this runner.
+
 ### Watched demo on a development Pi
 
 This is a development-only exception to "only Cloudflare Tunnel exposes the app": the demo binds the API to the LAN and publishes it to a tailnet.
