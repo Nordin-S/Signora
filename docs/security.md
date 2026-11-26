@@ -143,7 +143,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | --- | --- | --- | --- | --- |
 | PHYS-1 | S, I | A thief reads the private key from the SD card and impersonates the device | Revoke it: immediate (D4). The impersonator gets only that device's content and can only report as that device | Accepted (R1) |
 | PHYS-2 | I | The venue's Wi-Fi password leaks from a stolen device | Stored in NetworkManager keyfiles on the data partition. Recommend a separate, isolated network for screens | Accepted (R1) |
-| PHYS-3 | E | A keyboard on a production device reaches a login prompt (getty on another VT or the serial console) | Production images start no getty anywhere (`getty@`, `serial-getty@` and `autovt@` masked, `NAutoVTs=0`, no `console=serial0`), have no SSH server and no login user, and lock every account (player-spec.md §2.1; built by #147, proven on the Pi in #149) | **Gap G12** |
+| PHYS-3 | E | A keyboard on a production device reaches a login prompt (getty on another VT or the serial console), or reboots it | Production images start no getty anywhere (`getty@`, `serial-getty@` and `autovt@` masked, `NAutoVTs=0`, no `console=serial0`), have no SSH server and no login user, and lock every account; no key combination reboots (Ctrl+Alt+Del masked with its burst action off, Magic SysRq off) (player-spec.md §2.1; built by #147 and #166, proven on the Pi in #149) | **Gap G12** |
 | PHYS-4 | T | The card is modified (boot config, `api_base_url`, root filesystem) and put back | No secure boot or disk encryption in the MVP | Accepted (R1) |
 | PHYS-5 | I | A revoked device keeps its cache | On `403 device_revoked` the device wipes identity, deployments and cache (D9) | Covered |
 

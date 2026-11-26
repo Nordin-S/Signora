@@ -10,6 +10,8 @@ install -m 0644 files/systemd/signora-agent.service files/systemd/signora-render
 	files/signora-update-guard.service files/signora-firstboot.service "${ROOTFS_DIR}/etc/systemd/system/"
 install -m 0644 files/systemd/signora.tmpfiles "${ROOTFS_DIR}/etc/tmpfiles.d/signora.conf"
 install -D -m 0644 files/watchdog.conf "${ROOTFS_DIR}/etc/systemd/system.conf.d/watchdog.conf"
+install -D -m 0644 files/keyboard-reboot.conf "${ROOTFS_DIR}/etc/systemd/system.conf.d/keyboard-reboot.conf"
+install -D -m 0644 files/sysctl-signora.conf "${ROOTFS_DIR}/etc/sysctl.d/90-signora.conf"
 install -D -m 0644 files/50-signora.rules "${ROOTFS_DIR}/etc/polkit-1/rules.d/50-signora.rules"
 install -D -m 0644 files/journald-signora.conf "${ROOTFS_DIR}/etc/systemd/journald.conf.d/signora.conf"
 install -D -m 0644 files/plymouth-quit-signora.conf \
