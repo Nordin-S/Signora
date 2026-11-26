@@ -14,8 +14,10 @@ export const repositoryRoot = fileURLToPath(new URL('../../..', import.meta.url)
  * Where the shared dev stack lives: the main checkout, also when this runs in a git worktree
  * (CLAUDE.md → Parallel agents). Compose resolves its bind mounts and `.env` from here, so every
  * worktree drives the same containers instead of recreating them with its own paths.
+ * `SIGNORA_DEV_STACK_ROOT` names it where this checkout is not a worktree of it: the self-hosted
+ * CI runner's checkout (#173).
  */
-export const devStackRoot = mainCheckout() ?? repositoryRoot
+export const devStackRoot = process.env.SIGNORA_DEV_STACK_ROOT ?? mainCheckout() ?? repositoryRoot
 
 /**
  * `docker compose` on the main checkout's compose file, even from a worktree: the same paths, so

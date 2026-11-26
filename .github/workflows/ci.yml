@@ -18,13 +18,18 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# The runner: GitHub-hosted, or the repository variable CI_RUNNER (`self-hosted`: the owner's
+# machine while Actions minutes are used up, #173; infrastructure.md §11). On a self-hosted runner,
+# nothing may need sudo: the tools are installed, and the steps below only check them. Nor are
+# the action caches saved there: the machine keeps its own, and packing the user-wide uv cache for
+# upload outlasted the Player job's timeout.
 jobs:
   # Which jobs this PR needs, from the files it changes. A job left out shows as skipped, which
   # `gh pr checks` does not count as failing. Pushes (main) run everything, and so does any path
   # not listed below, so a new top-level file can never skip a check by accident.
   changes:
     name: Changes
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -65,7 +70,7 @@ jobs:
     name: .NET
     needs: changes
     if: needs.changes.outputs.dotnet == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       DOTNET_NOLOGO: "1"
@@ -76,7 +81,7 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: "**/packages.lock.json"
 
       - name: Restore
@@ -99,9 +104,13 @@ jobs:
 
       # The media pipeline tests run the real tools (infrastructure.md §4.1, §4: zscale, vips >= 8.15).
       - name: Install ffmpeg and libvips
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg libvips-tools
+
+      - name: Check ffmpeg and libvips
+        run: |
           ffmpeg -hide_banner -filters | grep -q zscale
           # vips --version prints e.g. "vips-8.15.1"; fail below 8.15.
           version=$(vips --version | sed -E 's/^vips-([0-9]+\.[0-9]+).*/\1/')
@@ -116,7 +125,7 @@ jobs:
     name: Web
     needs: changes
     if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -127,7 +136,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-          cache: npm
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
           cache-dependency-path: |
             apps/web/package-lock.json
             apps/web/tools/openapi/package-lock.json
@@ -160,7 +169,7 @@ jobs:
     name: Player
     needs: changes
     if: needs.changes.outputs.player == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     defaults:
       run:
@@ -177,7 +186,7 @@ jobs:
         with:
           version: "0.11.8"
           working-directory: player
-          enable-cache: true
+          enable-cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-glob: "**/uv.lock"
 
       - name: Install
@@ -196,7 +205,7 @@ jobs:
     name: End-to-end
     needs: changes
     if: needs.changes.outputs.e2e == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       DOTNET_NOLOGO: "1"
@@ -210,27 +219,32 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-          cache: true
+          cache: ${{ runner.environment == 'github-hosted' }}
           cache-dependency-path: "**/packages.lock.json"
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
-          cache: npm
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
           cache-dependency-path: apps/web/package-lock.json
 
       - name: Install
         run: npm ci
 
+      # Its system libraries need sudo: on a self-hosted runner they are already installed.
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} chromium
 
       # The worker processes the media tests' uploads (playwright.config.ts), and the tests make
       # their fixtures with ffmpeg. The same check as the .NET job: zscale and vips >= 8.15.
       - name: Install ffmpeg and libvips
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg libvips-tools
+
+      - name: Check ffmpeg and libvips
+        run: |
           ffmpeg -hide_banner -filters | grep -q zscale
           version=$(vips --version | sed -E 's/^vips-([0-9]+\.[0-9]+).*/\1/')
           echo "libvips $version"
@@ -238,8 +252,16 @@ jobs:
 
       # Dev dependencies (docker-compose.dev.yml), a fresh migrated database, then both projects
       # (phone, desktop) against the API and the SPA build (apps/web/e2e/environment.ts).
+      # On the owner's machine (#173): the main checkout's dev stack (SIGNORA_DEV_STACK_ROOT, else
+      # this checkout would start a second signora-dev project over it), under the lock that local
+      # runs and agents take (CLAUDE.md → Parallel agents). Both come from the runner's .env.
       - name: End-to-end tests
-        run: npm run e2e
+        run: |
+          if [ -n "${SIGNORA_E2E_LOCK:-}" ]; then
+            flock "$SIGNORA_E2E_LOCK" npm run e2e
+          else
+            npm run e2e
+          fi
 
       - name: Upload traces and screenshots
         if: failure()
