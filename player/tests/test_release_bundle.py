@@ -13,12 +13,15 @@ import os
 import shutil
 import subprocess
 import tarfile
+import tomllib
 from pathlib import Path
 
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "release" / "build-bundle.sh"
-VERSION = "0.1.0"  # what the three pyproject.toml files declare; the builder insists on it
+# What the three pyproject.toml files declare; the builder insists on it.
+AGENT_PYPROJECT = SCRIPT.parents[1] / "agent" / "pyproject.toml"
+VERSION = tomllib.loads(AGENT_PYPROJECT.read_text())["project"]["version"]
 NAME = f"signora-player-{VERSION}-linux-aarch64"
 EPOCH = 1700000000
 
