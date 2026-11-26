@@ -28,6 +28,9 @@ internal static class ApiSetup
     /// <summary>1 MB (api-spec.md §2).</summary>
     public const long MaxRequestBodyBytes = 1024 * 1024;
 
+    /// <summary>Every <c>/device/v1</c> response (api-spec.md §2): not cached, not reused unvalidated, never transformed.</summary>
+    public const string DeviceCacheControl = "private, no-cache, no-transform";
+
     public static WebApplicationBuilder AddSignoraApi(this WebApplicationBuilder builder)
     {
         builder.AddOpenApiContract();
@@ -102,11 +105,15 @@ internal static class ApiSetup
 
         app.MapGet("/healthz", () => "ok").RequireHost(hosts.App).ExcludeFromDescription();
 
-        // api-spec.md §2: API responses are never cached by shared caches, nor reused unvalidated.
+        // api-spec.md §2: API responses are never cached by shared caches, nor reused unvalidated. Device
+        // responses are also never transformed: a proxy that compresses the manifest weakens its ETag (#165).
         app.Use((context, next) =>
         {
-            if (context.Request.Path.StartsWithSegments(RouteGroups.AppPrefix)
-                || context.Request.Path.StartsWithSegments(RouteGroups.DevicePrefix))
+            if (context.Request.Path.StartsWithSegments(RouteGroups.DevicePrefix))
+            {
+                context.Response.Headers.CacheControl = DeviceCacheControl;
+            }
+            else if (context.Request.Path.StartsWithSegments(RouteGroups.AppPrefix))
             {
                 context.Response.Headers.CacheControl = "private, no-cache";
             }

@@ -654,7 +654,9 @@ class SyncEngine:
             return known[1]
         if blob.status != 200:
             raise SyncFailure("download_failed", f"manifest unavailable (HTTP {blob.status})")
-        etag = (blob.etag or "").strip().strip('"').removeprefix("sha256:")
+        # A weak ETag is fine: a proxy that compressed the body weakens it (#165), and the binding
+        # check is the body's own hash against the check-in's `desired`.
+        etag = (blob.etag or "").strip().removeprefix("W/").strip('"').removeprefix("sha256:")
         if etag != wanted or manifest_hash(blob.body) != desired.manifest_hash:
             raise SyncFailure("manifest_invalid", "hash mismatch")
         self._manifest_copy = (desired.manifest_hash, blob.body)

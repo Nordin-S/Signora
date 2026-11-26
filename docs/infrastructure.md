@@ -248,6 +248,7 @@ The DNS records are proxied CNAMEs to `<tunnel-id>.cfargotunnel.com`, created au
 | Browser Integrity Check | Off for `device.example.com` (Configuration Rule) | The agent is not a browser |
 | Security Level / challenges | Never challenge `device.example.com` | Devices cannot solve challenges |
 | Caching | Default. `/api/*` and `/device/*` are dynamic (no cache). SPA assets are cached by extension. | |
+| Compression | Default; no rule needed for `device.example.com` | Device responses carry `Cache-Control: no-transform`, which Cloudflare honours. Before #165, Cloudflare compressed the manifest and weakened its ETag, and devices refused it; the #149 demo needed a Compression Rule as a stopgap. |
 | Max upload | Proxied bodies are limited to 100 MB (Free/Pro) | That is why media uploads go straight to R2 (D3), and device logs are capped at 10 MiB |
 
 ### 5.3 Access (dashboard only, optional)

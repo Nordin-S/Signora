@@ -121,6 +121,8 @@ public sealed class DeviceSyncTests(PostgresFixture postgres)
         Assert.Equal(Encoding.UTF8.GetBytes(seed.Json), bytes);
         Assert.Equal($"\"{seed.ManifestHash["sha256:".Length..]}\"", response.Headers.ETag?.Tag);
         Assert.Equal(seed.ManifestHash, "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes)));
+        // A proxy that compresses the manifest weakens its ETag, which devices once refused (#165).
+        Assert.True(response.Headers.CacheControl is { Private: true, NoCache: true, NoTransform: true });
     }
 
     [Fact]

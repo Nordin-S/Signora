@@ -30,6 +30,7 @@ public sealed class ApiConventionsTests
 
         using var response = await client.GetAsync(TestApi.AppHost + "/api/v1/organization", TestContext.Current.CancellationToken);
 
-        Assert.True(response.Headers.CacheControl is { Private: true, NoCache: true });
+        // The dashboard API may be compressed; only device responses are no-transform (#165).
+        Assert.True(response.Headers.CacheControl is { Private: true, NoCache: true, NoTransform: false });
     }
 }
