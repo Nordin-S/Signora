@@ -1286,6 +1286,29 @@ async def test_a_part_is_hashed_in_bounded_calls(
         assert w.storage.requests == [(digest, "bytes=10500-")]
 
 
+async def test_a_long_download_is_synced_as_it_goes(
+    world: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#167: a power cut loses at most SYNC_EVERY bytes of a download, not the page cache."""
+    from signora_agent import download
+
+    monkeypatch.setattr(download, "CHUNK_SIZE", 10_000)
+    monkeypatch.setattr(download, "SYNC_EVERY", 100_000)
+    calls: list[str] = []
+    real = download.blocking
+
+    async def recording(what: str, function: Any, *args: Any) -> Any:
+        calls.append(what)
+        return await real(what, function, *args)
+
+    monkeypatch.setattr(download, "blocking", recording)
+    async with world() as w:
+        body = content(1, 350_000)
+        w.engine.request(w.publish([body]), None)
+        await staged(w, eventually)
+        assert calls.count("fsync part") == 4  # at 100k, 200k and 300k, and at the end
+
+
 async def test_a_refresh_that_omits_a_checksum_does_not_reuse_the_old_url(clock: Any) -> None:
     from signora_agent.api import Reply
     from signora_agent.download import DownloadFailed, UrlPool

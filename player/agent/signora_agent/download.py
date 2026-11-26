@@ -39,6 +39,9 @@ REFRESH_MARGIN = 120.0  # a URL within 2 min of its expiry is replaced before us
 MAX_URL_LIFETIME = 3600.0  # a server that claims more is not believed
 MAX_ATTEMPTS = 10  # per file, then `download_failed` (sync-protocol.md §13)
 CHUNK_SIZE = 256 * 1024
+# The part is synced every 16 MiB, so a power cut loses at most that much of a download: written
+# bytes otherwise sit in the page cache for ~30 s, and a cut loses them all (#167).
+SYNC_EVERY = 16 << 20
 # Retries of one file: short, because the sync as a whole backs off by manifest (§5).
 DOWNLOAD_BACKOFF = (2.0, 60.0)
 # sync-protocol.md §13: a download that gets no bytes for 60 s is aborted and resumed.
@@ -266,6 +269,7 @@ class Downloader:
         flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
         flags |= os.O_APPEND if have else os.O_TRUNC
         file = os.fdopen(os.open(part, flags, 0o640), "ab" if have else "wb")
+        unsynced = 0
         try:
             # Raw bytes: hashed as stored, whatever Content-Encoding says.
             async for chunk in response.aiter_raw(CHUNK_SIZE):
@@ -275,6 +279,11 @@ class Downloader:
                 file.write(chunk)
                 digest.update(chunk)
                 progress(have)
+                unsynced += len(chunk)
+                if unsynced >= SYNC_EVERY:
+                    file.flush()
+                    await blocking("fsync part", os.fsync, file.fileno())
+                    unsynced = 0
             file.flush()
             await blocking("fsync part", os.fsync, file.fileno())
         finally:
