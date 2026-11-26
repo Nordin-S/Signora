@@ -288,12 +288,14 @@ async def test_the_loop_uploads_every_interval_and_backs_off_after_a_failure(
         await asyncio.gather(task, return_exceptions=True)
 
 
-async def _until(check: Callable[[], object]) -> None:
-    for _ in range(2000):
-        if check():
-            return
+async def _until(check: Callable[[], object], timeout: float = 5.0) -> None:
+    """A wall-clock deadline, not a count of loop turns: the agent opens its database in a
+    thread first, which a slow CI runner can take seconds over (#138)."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not check():
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError("condition not met")
         await asyncio.sleep(0.001)
-    raise AssertionError("condition not met")
 
 
 def test_the_upload_interval_comes_from_the_server_within_bounds() -> None:
