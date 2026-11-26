@@ -576,11 +576,10 @@ async def test_an_etag_that_differs_from_the_hash_is_discarded(world: Any, event
 
 
 async def test_a_weak_etag_of_the_right_hash_is_accepted(world: Any, eventually: Any) -> None:
-    """#165: Cloudflare compresses the manifest and sends its ETag as W/"sha256:<hex>"."""
+    """#165: Cloudflare compresses the manifest and sends the API's ETag "<hex>" as W/"<hex>"."""
     async with world() as w:
         body = content(1, 100)
         desired = w.publish([body])
-        w.server.etags[desired.deployment_id] = desired.manifest_hash  # "sha256:<hex>", as the API
         w.server.weak_etags = True
         w.engine.request(desired, None)
         await staged(w, eventually)
@@ -589,7 +588,7 @@ async def test_a_weak_etag_of_the_right_hash_is_accepted(world: Any, eventually:
 async def test_a_weak_etag_of_another_hash_is_discarded(world: Any, eventually: Any) -> None:
     async with world() as w:
         desired = w.publish([content(1, 100)])
-        w.server.etags[desired.deployment_id] = "sha256:" + "0" * 64
+        w.server.etags[desired.deployment_id] = "0" * 64
         w.server.weak_etags = True
         w.engine.request(desired, None)
         await failed_with(w, eventually, "manifest_invalid")
