@@ -354,7 +354,7 @@ wheels = [
 
 [[package]]
 name = "signora-agent"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "agent" }
 dependencies = [
     { name = "cryptography" },
@@ -375,7 +375,7 @@ requires-dist = [
 
 [[package]]
 name = "signora-common"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "common" }
 dependencies = [
     { name = "pydantic" },
@@ -413,7 +413,7 @@ dev = [
 
 [[package]]
 name = "signora-renderer"
-version = "0.1.1"
+version = "0.1.2"
 source = { editable = "renderer" }
 dependencies = [
     { name = "pillow" },
