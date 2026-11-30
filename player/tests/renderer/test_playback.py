@@ -31,7 +31,7 @@ from signora_common.ipc import (
 from signora_renderer import agent_link, playback
 from signora_renderer.agent_link import AgentLink
 from signora_renderer.main import Controller
-from signora_renderer.mpv import Mpv
+from signora_renderer.mpv import Mpv, MpvError
 
 M = TypeVar("M")
 _NO_DISPLAY = Display(connected=False, width=None, height=None, refresh_hz=None)
@@ -291,7 +291,7 @@ def test_activate_switches_at_the_item_boundary_and_never_plays_the_old_list_aga
     old = build_deployment(data_dir, [media("video", b"4")])  # 4 s, 200 ms in the fake
 
     async def body(run: Run) -> None:
-        await eventually(lambda: run.of(PlayStarted))
+        await eventually(lambda: run.status().state == "playing")
         new = build_deployment(data_dir, [media("image", b"new one"), media("image", b"new two")])
         run.activate(new)
         await eventually(lambda: run.of(Activated))
@@ -335,7 +335,7 @@ def test_an_activate_that_is_replaced_before_it_starts_is_never_reported(
     build_deployment(data_dir, [media("video", b"20")])  # a second of fake time
 
     async def body(run: Run) -> None:
-        await eventually(lambda: run.of(PlayStarted))
+        await eventually(lambda: run.status().state == "playing")
         second = build_deployment(data_dir, [media("image", b"second")])
         run.activate(second)
         await eventually(lambda: ["playlist-clear"] in run.commands(mpv_commands))
@@ -561,7 +561,7 @@ def test_a_new_deployment_whose_items_all_fail_is_reported_and_the_old_one_plays
     old = build_deployment(data_dir, [media("video", b"4")])
 
     async def body(run: Run) -> None:
-        await eventually(lambda: run.of(PlayStarted))
+        await eventually(lambda: run.status().state == "playing")
         broken = build_deployment(data_dir, [media("image", b"GONE")])
         run.activate(broken)
         await eventually(lambda: run.of(ActivationFailed))
@@ -1019,3 +1019,202 @@ def test_activate_of_the_deployment_on_screen_is_answered_between_items(
     asyncio.run(pb.activate(built.hash))
     assert sent == [Activated(manifest_hash=built.hash)]
     assert stub.commands == []
+
+
+def test_items_that_load_and_then_fail_are_not_good_and_never_activate(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    """mpv sends `file-loaded` for a corrupt file and its error right behind it (issue #176)."""
+    old = build_deployment(data_dir, [media("video", b"2")])
+    bad = [media("image", b"SLOWBAD 0"), media("image", b"SLOWBAD 0 again")]
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        broken = build_deployment(data_dir, bad)
+        run.activate(broken)
+        await eventually(lambda: run.of(ActivationFailed))
+        assert run.of(ActivationFailed) == [
+            ActivationFailed(manifest_hash=broken.hash, reason="all_items_failed")
+        ]
+        assert not run.of(Activated)
+        assert {e.code for e in run.of(ItemError)} == {"decode_failed"}  # never suspect_file
+        await eventually(lambda: run.status().manifest_hash == old.hash)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_current_deployment_whose_items_load_and_then_fail_shows_the_fallback(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("image", b"SLOWBAD 0"), media("video", b"SLOWBAD 0 v")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "fallback")
+        assert {e.code for e in run.of(ItemError)} == {"decode_failed"}
+        assert not run.of(Activated)
+        assert "playing" not in {s.state for s in run.of(Status)}
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_the_watchdog_is_fed_while_a_corrupt_video_takes_seconds_to_fail(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("video", b"SLOWBAD 80")], fallback=None)  # 4 s of fake time
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(PlayStarted))
+        run.notes.clear()
+        await asyncio.sleep(2.5)
+        assert run.notes.count("WATCHDOG=1") >= 2  # mpv answers: it is loading, not hung
+        assert not run.of(ItemError)
+        await eventually(lambda: run.status().state == "fallback", timeout=4.0)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_an_item_that_never_comes_on_screen_fails_after_the_load_timeout(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(playback, "ITEM_LOAD_TIMEOUT", 2.5)
+    build_deployment(data_dir, [media("video", b"HANG")], fallback=None)
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(PlayStarted))
+        run.notes.clear()
+        await eventually(lambda: "WATCHDOG=1" in run.notes, timeout=1.5)  # within the timeout
+        await eventually(lambda: run.of(ItemError), timeout=3.0)
+        assert run.of(ItemError)[0].detail == "load timeout"
+        assert run.of(ItemError)[0].code == "decode_failed"
+        await eventually(lambda: run.status().state == "fallback")
+        assert not run.of(Activated)
+        # The standby screen is up and healthy again (no kill loop).
+        run.notes.clear()
+        await eventually(lambda: "WATCHDOG=1" in run.notes, timeout=3.0)
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_an_item_that_hangs_among_others_is_skipped(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(playback, "ITEM_LOAD_TIMEOUT", 1.0)
+    build_deployment(data_dir, [media("video", b"HANG"), media("image", b"fine")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: ["playlist-next"] in run.commands(mpv_commands), timeout=3.0)
+        await eventually(lambda: run.status().state == "playing")
+        assert run.status().state != "fallback"
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_failed_time_pos_poll_does_not_restart_the_deployment(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = build_deployment(data_dir, [media("video", LONG_VIDEO)])
+    failures = [TimeoutError(), MpvError("property unavailable")]
+    original = Mpv.get_property
+
+    async def flaky(self: Mpv, name: str) -> Any:
+        if name == "time-pos" and failures:
+            raise failures.pop(0)
+        return await original(self, name)
+
+    monkeypatch.setattr(Mpv, "get_property", flaky)
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        assert not failures
+        loads = [c for c in run.commands(mpv_commands) if c[0] == "loadfile"]
+        assert len(loads) == 1  # not started again from item 0
+        assert run.status().manifest_hash == built.hash
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_the_loop_does_not_spin_when_the_time_pos_poll_keeps_failing(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(playback, "ITEM_LOAD_TIMEOUT", 1.5)
+    build_deployment(data_dir, [media("video", LONG_VIDEO)], fallback=None)
+    original = Mpv.get_property
+    polls: list[float] = []
+
+    async def gone(self: Mpv, name: str) -> Any:
+        if name == "time-pos" and self.process.returncode is None and self.on_event is not None:
+            polls.append(asyncio.get_running_loop().time())
+            raise MpvError("mpv is gone")
+        return await original(self, name)
+
+    monkeypatch.setattr(Mpv, "get_property", gone)
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.of(ItemError), timeout=4.0)  # the loop went on to the timeout
+        assert run.of(ItemError)[0].detail == "load timeout"
+        assert len(polls) < 20  # polled every VIDEO_POLL, not in a busy loop
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def test_a_hung_entry_of_the_outgoing_deployment_does_not_block_the_queued_one(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(playback, "ITEM_LOAD_TIMEOUT", 1.0)
+    build_deployment(data_dir, [media("image", b"fine", seconds=1), media("video", b"HANG")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: len(run.of(PlayStarted)) >= 2)  # the hanging entry is next
+        new = build_deployment(data_dir, [media("image", b"new one")])
+        run.activate(new)
+        await eventually(lambda: run.of(Activated), timeout=4.0)
+        assert run.of(Activated)[0].manifest_hash == new.hash
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)

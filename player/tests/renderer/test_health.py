@@ -46,3 +46,10 @@ def test_display_unknown_counts_as_disconnected(width: object, height: object, f
     assert display(width, height, fps) == Display(
         connected=False, width=None, height=None, refresh_hz=None
     )
+
+
+def test_watchdog_while_an_item_loads_needs_only_mpv_to_answer() -> None:
+    assert watchdog_ok(answered=True, playing=None, vo_configured=False, loaded=None, loading=True)
+    assert not watchdog_ok(
+        answered=False, playing=None, vo_configured=False, loaded=None, loading=True
+    )

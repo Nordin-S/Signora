@@ -14,11 +14,20 @@ STALE_GRACE = 5.0
 
 
 def watchdog_ok(
-    *, answered: bool, playing: object, vo_configured: object, loaded: Path | None
+    *,
+    answered: bool,
+    playing: object,
+    vo_configured: object,
+    loaded: Path | None,
+    loading: bool = False,
 ) -> bool:
     """`WATCHDOG=1` only while mpv answers IPC in time and shows the screen the controller
     loaded: its `path` is that file and its video output is up. A screen is a still image, so
-    there is no playback time to watch."""
+    there is no playback time to watch. While an item is loading (`loading`, bounded by the
+    playback's own load timeout) mpv answering IPC is enough: a corrupt video takes it seconds to
+    give up, longer than the watchdog interval."""
+    if loading:
+        return answered
     return answered and loaded is not None and playing == str(loaded) and vo_configured is True
 
 

@@ -40,12 +40,14 @@ from signora_common.systemd import sd_notify
 from signora_renderer import health, screens
 from signora_renderer.agent_link import AgentLink
 from signora_renderer.mpv import (
+    SCRIPT_OPTIONS,
     Mpv,
     MpvError,
     arguments,
     board,
     profile_options,
     read_board_model,
+    supported,
 )
 from signora_renderer.playback import Event, Playback
 
@@ -189,8 +191,17 @@ class Controller:
                     await self._tick()
                     next_tick = loop.time() + health.INTERVAL
                     continue
+                due = self._playback.due()
+                if due is not None and self._monotonic() >= due:
+                    await self._guarded(self._playback.settle())
+                    await self._show()
+                    self._report(loop.time())
+                    continue
+                wait = next_tick - loop.time()
+                if due is not None:
+                    wait = min(wait, due - self._monotonic())
                 try:
-                    item = await asyncio.wait_for(self._inbox.get(), next_tick - loop.time())
+                    item = await asyncio.wait_for(self._inbox.get(), max(wait, 0.0))
                 except TimeoutError:
                     continue
                 match item:
@@ -410,7 +421,11 @@ class Controller:
         else:
             loaded = self._loaded
         if up_to_date and health.watchdog_ok(
-            answered=True, playing=playing, vo_configured=vo_configured, loaded=loaded
+            answered=True,
+            playing=playing,
+            vo_configured=vo_configured,
+            loaded=loaded,
+            loading=self._playback.owns_screen and self._playback.loading(),
         ):
             self._notify("WATCHDOG=1")
         self._report(now)
@@ -468,9 +483,10 @@ async def _run(windowed: bool, data_dir: Path, run_dir: Path) -> None:
     profile = None if windowed else profile_options(board(read_board_model()))
     run_dir.mkdir(parents=True, exist_ok=True)
     mpv_socket = run_dir / "mpv.sock"
+    scripts = await asyncio.to_thread(supported, SCRIPT_OPTIONS)
     controller = Controller(
         data_dir=data_dir,
-        start_mpv=lambda: Mpv.start(arguments(mpv_socket, profile), mpv_socket),
+        start_mpv=lambda: Mpv.start(arguments(mpv_socket, profile, scripts), mpv_socket),
         link=AgentLink(run_dir / "agent.sock"),
         notify=sd_notify,
         hostname=socket.gethostname(),

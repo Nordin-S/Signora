@@ -12,7 +12,10 @@ What a file does is read from the file itself, so tests choose it with the media
   (`file_error` "loading failed");
 * contents starting with `BAD` fail to decode ("unrecognized file format");
 * a video (`.mp4`) plays for the seconds written in it (default 0.2), `time-pos` advancing;
-  contents `STALL` play forever with `time-pos` stuck;
+  contents `STALL` play forever with `time-pos` stuck at 0.5;
+* contents `SLOWBAD <seconds>` send `file-loaded` and, that long after, `end-file` with an error
+  ("no audio or video data played"), like a corrupt video mpv needs seconds to give up on;
+  contents `HANG` send `file-loaded` and then nothing, `time-pos` stuck at 0;
 * an image plays for its `image-display-duration` option (forever when unset, as for the screens).
 
 `FAKE_MPV_SPEED` divides every duration, so a test need not wait whole seconds. Like mpv, it goes
@@ -40,6 +43,7 @@ player: asyncio.Task | None = None
 failures = 0
 playing_since = 0.0
 stalled = False
+hung = False
 is_video = False
 
 
@@ -54,7 +58,7 @@ def options_of(text: str) -> dict[str, str]:
 
 
 async def play(entry: dict) -> None:
-    global failures, playing_since, stalled, is_video
+    global failures, playing_since, stalled, hung, is_video
     emit("start-file", playlist_entry_id=entry["id"])
     path = Path(entry["path"])
     data = path.read_bytes() if path.is_file() else b""
@@ -68,12 +72,25 @@ async def play(entry: dict) -> None:
         emit("end-file", reason="error", playlist_entry_id=entry["id"], file_error=error)
         await advance(entry)
         return
+    if data.startswith(b"SLOWBAD"):
+        emit("file-loaded")
+        await asyncio.sleep(float(data.split()[1]) / SPEED)
+        failures += 1
+        emit(
+            "end-file",
+            reason="error",
+            playlist_entry_id=entry["id"],
+            file_error="no audio or video data played",
+        )
+        await advance(entry)
+        return
     failures = 0
     playing_since, stalled = time.monotonic(), data == b"STALL"
+    hung = data == b"HANG"
     is_video = path.suffix == ".mp4"
     emit("file-loaded")
     if is_video:
-        seconds = None if stalled else float(data) if data.strip().isdigit() else 0.2
+        seconds = None if stalled or hung else float(data) if data.strip().isdigit() else 0.2
     else:
         seconds = options_of(entry["options"]).get("image-display-duration")
         seconds = float(seconds) if seconds else None
@@ -142,6 +159,13 @@ def answer(command: list[object]) -> tuple[str, object]:
             if flag == "append-play" and current is None:
                 start(entry)
             return "success", {"playlist_entry_id": entry["id"]}
+        case ["playlist-next"] if current is not None:
+            entry = current
+            stop_current("stop")
+            index = playlist.index(entry) + 1
+            if index < len(playlist) or LOOP:
+                start(playlist[index % len(playlist)])
+            return "success", None
         case ["playlist-clear"]:
             playlist = [e for e in playlist if current is not None and e["id"] == current["id"]]
             return "success", None
@@ -166,6 +190,8 @@ def answer(command: list[object]) -> tuple[str, object]:
         case ["get_property", "playlist-pos"]:
             index = next((i for i, e in enumerate(playlist) if e is current), None)
             return ("success", index) if index is not None else ("success", -1)
+        case ["get_property", "idle-active"]:
+            return "success", current is None
         case ["get_property", "mpv-version"]:
             return "success", "mpv v0.40.0"
         case ["get_property", "path"]:
@@ -175,7 +201,9 @@ def answer(command: list[object]) -> tuple[str, object]:
         case ["get_property", "time-pos"]:
             if current is None or not is_video:
                 return "property unavailable", None
-            return "success", 0.0 if stalled else (time.monotonic() - playing_since) * SPEED
+            return "success", 0.0 if hung else 0.5 if stalled else (
+                time.monotonic() - playing_since
+            ) * SPEED
         case ["get_property", "display-width"]:
             return "success", 1920
         case ["get_property", "display-height"]:

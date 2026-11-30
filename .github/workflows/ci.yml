@@ -198,6 +198,21 @@ jobs:
       - name: Format
         run: uv run ruff format --check
 
+      # The renderer tests run the real mpv (tests/renderer/test_real_mpv.py; ffmpeg makes their
+      # videos) and lay out the screens with the DejaVu fonts the image ships. Without them those
+      # tests skip, so the check below fails the job instead of skipping silently.
+      - name: Install mpv, ffmpeg and DejaVu fonts
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg fonts-dejavu-core
+
+      - name: Check mpv, ffmpeg and fonts
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then test -d /usr/share/fonts/truetype/dejavu; fi
+          mpv --version | head -n1
+          ffmpeg -hide_banner -version | head -n1
+
       - name: Test
         run: uv run pytest
 
