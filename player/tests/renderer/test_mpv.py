@@ -183,10 +183,48 @@ def test_supported_keeps_everything_when_mpv_cannot_say(monkeypatch: pytest.Monk
     assert supported(["--osc=no"]) == ["--osc=no"]
 
 
-@pytest.mark.parametrize("error", [MpvError("error running command"), TimeoutError()])
-def test_a_failed_redraw_is_ignored(error: Exception) -> None:
-    class Gone:
-        async def command(self, *args: object) -> None:
-            raise error
+class _Stub:
+    """Stands in for an Mpv: `path` is what it plays, `failure` what a seek raises."""
 
-    asyncio.run(Mpv.redraw(Gone()))  # type: ignore[arg-type]
+    def __init__(self, path: str, failure: Exception | None = None) -> None:
+        self.path, self.failure, self.sent = path, failure, []
+
+    async def get_property(self, name: str) -> object:
+        assert name == "path"
+        return self.path
+
+    async def command(self, *args: object) -> None:
+        self.sent.append(list(args))
+        if self.failure is not None:
+            raise self.failure
+
+
+def _redraw(stub: _Stub, path: str) -> None:
+    asyncio.run(Mpv.redraw(stub, path))  # type: ignore[arg-type]
+
+
+def test_redraw_seeks_the_entry_mpv_is_on() -> None:
+    stub = _Stub("/cache/a.png")
+    _redraw(stub, "/cache/a.png")
+    assert stub.sent == [["seek", 0, "absolute"]]
+
+
+def test_a_late_redraw_sends_no_seek_when_mpv_has_moved_on() -> None:
+    """The image's `playback-restart` was handled after mpv went on to the next entry."""
+    stub = _Stub("/cache/next.mp4")
+    _redraw(stub, "/cache/a.png")
+    assert stub.sent == []
+
+
+@pytest.mark.parametrize("error", [MpvError("error running command"), TimeoutError()])
+def test_a_failed_redraw_is_ignored_and_warned_once(
+    error: Exception, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mpv_module, "_redraw_warned", False)
+    with caplog.at_level("DEBUG", logger="signora_renderer.mpv"):
+        _redraw(_Stub("/a.png", error), "/a.png")
+        _redraw(_Stub("/a.png", error), "/a.png")
+    assert [r.levelname for r in caplog.records if "redraw failed" in r.message] == [
+        "WARNING",
+        "DEBUG",
+    ]

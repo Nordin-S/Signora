@@ -509,7 +509,7 @@ class Playback:
             return
         play.redrawn = True
         assert self._mpv is not None
-        await self._mpv.redraw()
+        await self._mpv.redraw(play.entry.path)
 
     def _confirm(self, play: _Play) -> None:
         """The item is on screen: it counts as good, ends the failure streak and, as the first

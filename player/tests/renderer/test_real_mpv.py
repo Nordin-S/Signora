@@ -251,6 +251,36 @@ def test_mpv_starts_with_the_builtin_scripts_switched_off(
     run_controller(data_dir, fake_agent, body)
 
 
+def test_mpv_answers_the_redraw_seek_for_a_png_screen_and_a_jpeg_item(tmp_path: Path) -> None:
+    """#177: the redraw is `seek 0 absolute` on a still image; a future mpv that rejects it
+    would leave the TV on the previous frame."""
+    png = tmp_path / "screen.png"
+    Image.new("RGB", (160, 90), "red").save(png)
+    jpg = tmp_path / "item.jpg"
+    jpg.write_bytes(jpeg())
+
+    async def scenario() -> None:
+        socket = tmp_path / "m.sock"
+        args = [*arguments(socket, None, supported(SCRIPT_OPTIONS)), "--vo=null", "--ao=null"]
+        mpv = await Mpv.start(args, socket)
+        try:
+            for image, options in [
+                (png, "prefetch-playlist=no"),
+                (jpg, "image-display-duration=60"),
+            ]:
+                await mpv.command("loadfile", str(image), "replace", -1, options)
+                for _ in range(100):
+                    if await mpv.get_property("path") == str(image):
+                        break
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.3)  # loaded
+                assert await mpv.command("seek", 0, "absolute") is None  # `success`, else MpvError
+        finally:
+            await mpv.stop()
+
+    asyncio.run(scenario())
+
+
 async def shown_matches(run: Run, png: Path, shot: Path) -> bool:
     """Whether the frame mpv shows (a screenshot of the video) is the PNG's picture."""
     mpv = run.controller._mpv

@@ -28,6 +28,9 @@ PLAYBACK_EVENTS = frozenset({"start-file", "file-loaded", "playback-restart", "e
 _BOARDS = {"Raspberry Pi 4": "pi4", "Raspberry Pi 5": "pi5"}
 
 
+_redraw_warned = False
+
+
 class MpvError(Exception):
     """mpv refused a command, or the IPC connection is gone."""
 
@@ -173,14 +176,22 @@ class Mpv:
                 return None
             raise
 
-    async def redraw(self) -> None:
-        """Makes mpv draw once more: `seek 0 absolute`. On KMS/DRM mpv 0.40 keeps the previous
-        frame until it draws again (#177). A failure is worth no more than a debug line: the
-        file may be gone, or mpv busy with the next one."""
+    async def redraw(self, path: str) -> None:
+        """Makes mpv draw `path` once more: `seek 0 absolute`. On KMS/DRM mpv 0.40 keeps the
+        previous frame until it draws again (#177). The seek acts on whatever mpv plays when it
+        arrives, so it is skipped when mpv has moved on from `path` (a late event). A failure is
+        logged at warning once per process (a future mpv that rejects image seeks must show in the
+        journal) and at debug after that."""
+        global _redraw_warned
         try:
+            if await self.get_property("path") != path:
+                log.debug("redraw skipped: mpv is no longer on %s", path)
+                return
             await self.command("seek", 0, "absolute")
         except (MpvError, OSError) as error:  # TimeoutError is an OSError
-            log.debug("redraw failed: %s", error)
+            level = logging.DEBUG if _redraw_warned else logging.WARNING
+            _redraw_warned = True
+            log.log(level, "redraw failed: %s", error)
 
     async def stop(self) -> None:
         self._reading.cancel()

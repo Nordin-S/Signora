@@ -372,8 +372,8 @@ class Controller:
             self._redraw_ready = event.data.get("playlist_entry_id") == self._redraw_entry
         elif event.name == "playback-restart" and self._redraw_ready:
             self._redraw_entry, self._redraw_ready = None, False
-            if self._mpv is not None:
-                await self._mpv.redraw()
+            if self._mpv is not None and self._loaded is not None:
+                await self._mpv.redraw(str(self._loaded))
 
     async def _show(self) -> None:
         """Renders the requested screen if its content changed, and loads it if it was
