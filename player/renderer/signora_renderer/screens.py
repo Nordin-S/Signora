@@ -295,11 +295,31 @@ def _wordmark(canvas: "_Canvas", margin: int) -> None:
 
 
 def _footer(canvas: "_Canvas", margin: int, parts: list[str]) -> int:
-    """One muted line at the bottom; returns its top."""
+    """Muted text at the bottom (network line, hostname, player version); returns its top.
+
+    One line when it fits. Otherwise (a long Wi-Fi name, or the narrow portrait layout) two:
+    the network line, then hostname and version. Only the network line and the hostname are cut
+    short with an ellipsis, never the version, which is what support asks for.
+    """
     font = _font(SANS, round(0.026 * min(canvas.width, canvas.height)))
-    text = _ellipsize(" · ".join(parts), font, canvas.width - 2 * margin)
-    top = canvas.height - margin - _block_height([text], font)
-    canvas.lines("footer", (margin, top), [text], font, MUTED)
+    width = canvas.width - 2 * margin
+    separator = " · "
+    version = parts[-1]
+    one_line = separator.join(parts)
+    if font.getlength(one_line) <= width:
+        lines, prefix = [one_line], one_line.removesuffix(version)
+    else:
+        tail = separator + version
+        hostname = _ellipsize(
+            separator.join(parts[1:-1]), font, width - round(font.getlength(tail))
+        )
+        prefix = hostname + separator if parts[1:-1] else ""
+        lines = [_ellipsize(parts[0], font, width), prefix + version]
+    top = canvas.height - margin - _block_height(lines, font)
+    canvas.lines("footer", (margin, top), lines, font, MUTED)
+    last_top = top + (len(lines) - 1) * _line_height(font)
+    x = margin + round(font.getlength(prefix))
+    canvas.boxes["footer_version"] = canvas.draw.textbbox((x, last_top), version, font=font)
     return top
 
 

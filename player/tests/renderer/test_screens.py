@@ -39,7 +39,9 @@ def assert_laid_out(rendered: screens.Rendered) -> None:
     width, height = rendered.logical_size
     for name, (left, top, right, bottom) in rendered.boxes.items():
         assert 0 <= left < right <= width and 0 <= top < bottom <= height, name
-    for (a, box_a), (b, box_b) in combinations(rendered.boxes.items(), 2):
+    # The version box sits inside the footer's by design.
+    separate = {n: b for n, b in rendered.boxes.items() if n != "footer_version"}
+    for (a, box_a), (b, box_b) in combinations(separate.items(), 2):
         overlap = box_a[0] < box_b[2] and box_b[0] < box_a[2] and box_a[1] < box_b[3]
         assert not (overlap and box_b[1] < box_a[3]), f"{a} overlaps {b}"
 
@@ -63,6 +65,7 @@ def test_pairing_screen_lays_out_every_element_without_overlap() -> None:
         "countdown",
         "qr",
         "footer",
+        "footer_version",
     }
     assert_laid_out(rendered)
 
@@ -128,7 +131,7 @@ def test_idle_screen_is_laid_out_for_each_rotation(rotation: int) -> None:
     assert rendered.image.size == (1920, 1080)
     portrait = rotation in (90, 270)
     assert rendered.logical_size == ((1080, 1920) if portrait else (1920, 1080))
-    assert set(rendered.boxes) == {"wordmark", "name", "waiting", "footer"}
+    assert set(rendered.boxes) == {"wordmark", "name", "waiting", "footer", "footer_version"}
     assert_laid_out(rendered)
 
 
@@ -174,6 +177,46 @@ def test_idle_footer_carries_the_network_line() -> None:
     assert no_network.boxes["name"] == with_wifi.boxes["name"]
 
 
+LONG_SSID_NET = Network(kind="wifi", address="192.168.100.200", ssid="S" * 32)
+
+
+@pytest.mark.usefixtures("fonts")
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_idle_footer_keeps_the_whole_version_with_a_long_ssid(rotation: int) -> None:
+    rendered = screens.render_idle(
+        "Lobby TV", LONG_SSID_NET, "signora-890b89", "10.20.30", rotation
+    )
+
+    assert_laid_out(rendered)
+    size = rendered.logical_size
+    margin = round(0.08 * min(size))
+    left, _, right, _ = rendered.boxes["footer_version"]
+    assert margin <= left and right <= size[0] - margin
+    font = screens._font(screens.SANS, round(0.026 * min(size)))
+    # The box is as wide as the full text: nothing was cut or replaced by an ellipsis.
+    assert right - left >= font.getlength("Signora Player 10.20.30") - 2
+    assert rendered.boxes["footer"][2] <= size[0] - margin
+
+
+@pytest.mark.usefixtures("fonts")
+def test_footer_is_two_lines_only_when_it_does_not_fit() -> None:
+    short = screens.render_idle("Lobby TV", NET, "signora-3fa9c1", "1.0.0", 0)
+    portrait = screens.render_idle("Lobby TV", LONG_SSID_NET, "signora-890b89", "1.0.0", 90)
+
+    one, two = short.boxes["footer"], portrait.boxes["footer"]
+    assert (two[3] - two[1]) > 1.5 * (one[3] - one[1])
+
+
+@pytest.mark.usefixtures("fonts")
+@pytest.mark.parametrize("rotation", [0, 90])
+def test_footer_with_a_long_hostname_still_ends_in_the_version(rotation: int) -> None:
+    rendered = screens.render_idle("Lobby TV", LONG_SSID_NET, LONG_HOST, "1.0.0", rotation)
+
+    assert_laid_out(rendered)
+    size = rendered.logical_size
+    assert rendered.boxes["footer_version"][2] <= size[0] - round(0.08 * min(size))
+
+
 @pytest.mark.usefixtures("fonts")
 def test_pairing_unavailable_screen_is_laid_out() -> None:
     unavailable = ShowPairingUnavailable(retry_at=T0 + timedelta(minutes=4), network=NET)
@@ -181,7 +224,7 @@ def test_pairing_unavailable_screen_is_laid_out() -> None:
     rendered = screens.render_pairing_unavailable(unavailable, 4, LONG_HOST, "1.0.0")
 
     assert rendered.image.size == (1920, 1080)
-    assert set(rendered.boxes) == {"wordmark", "title", "retry", "footer"}
+    assert set(rendered.boxes) == {"wordmark", "title", "retry", "footer", "footer_version"}
     assert_laid_out(rendered)
 
 
