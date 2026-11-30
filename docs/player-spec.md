@@ -413,7 +413,7 @@ mpv --idle=yes --no-terminal --really-quiet --input-ipc-server=/run/signora/mpv.
     --audio-device=auto --volume=100
     --config=no --load-scripts=no --ytdl=no
     --load-console=no --load-stats-overlay=no --load-select=no --load-auto-profiles=no
-    --load-positioning=no --load-commands=no
+    --load-positioning=no --load-commands=no --load-context-menu=no --load-osd-console=no
 ```
 
 `--load-scripts=no` skips only the user's script directories; the `--load-*=no` options switch off mpv's built-in scripts (a `lua/console` process showed up in the journal, #176), so no unused script runs on the player. mpv refuses to start on an option it does not know, so the renderer checks them against `mpv --list-options` once at startup and leaves out any this mpv version lacks.

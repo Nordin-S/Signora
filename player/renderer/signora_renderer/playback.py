@@ -222,13 +222,15 @@ class Playback:
             self._confirm(play)
             return
         assert self._mpv is not None
-        position = await self._mpv.get_property("time-pos")
+        play.next_check = now + VIDEO_POLL  # also when the poll below fails or mpv is gone
+        try:
+            position = await self._mpv.get_property("time-pos")
+        except (MpvError, TimeoutError):
+            return  # inconclusive: ask again; a dead mpv is handled by the controller
         if self._playing is not play:
             return  # the item ended while mpv answered
         if isinstance(position, int | float) and position >= VIDEO_MIN_POSITION:
             self._confirm(play)
-        else:
-            play.next_check = now + VIDEO_POLL
 
     def stalled(self, position: object) -> bool:
         """Whether the video on screen stopped advancing (`position` is mpv's `time-pos`)."""
@@ -340,7 +342,11 @@ class Playback:
         """Whether mpv has been idle for IDLE_CONFIRMATIONS ticks in a row although items are
         expected: it stops looping once every entry of its playlist failed."""
         assert self._mpv is not None
-        if self._playing is None and await self._mpv.get_property("idle-active") is True:
+        try:
+            idle = self._playing is None and await self._mpv.get_property("idle-active") is True
+        except (MpvError, TimeoutError):
+            return False  # inconclusive: neither counts nor resets
+        if idle:
             self._idle_ticks += 1
         else:
             self._idle_ticks = 0
@@ -396,6 +402,10 @@ class Playback:
             self._awaiting = None
         self._send(ActivationFailed(manifest_hash=manifest_hash, reason=reason))
 
+    def _reset_watch(self) -> None:
+        self._gap_since = None
+        self._idle_ticks = 0
+
     async def _begin(self, deployment: Deployment) -> None:
         """Plays `deployment` from its first item now, replacing whatever mpv shows."""
         self._interrupt()
@@ -403,6 +413,7 @@ class Playback:
         self._stale = None
         self._pending, self._current = deployment, None
         self.mode = "items"
+        self._reset_watch()
         self._streak = 0
         self._good = set()
         await self._load(deployment, first="replace")
@@ -422,6 +433,7 @@ class Playback:
         self._entries = {i: e for i, e in self._entries.items() if i == shown}
         self._stale = shown if isinstance(shown, int) else None
         self._pending = deployment
+        self._reset_watch()
         self._streak = 0
         self._good = set()
         await self._load(deployment, first="append-play")
@@ -550,6 +562,8 @@ class Playback:
         self._finish(play, "failed", code, mono)
         deployment = play.entry.deployment
         if deployment is not (self._pending or self._current):
+            if skip:  # an entry of the outgoing deployment: mpv still has to move on
+                await self._mpv_command("playlist-next")
             return
         self._streak += 1
         if self._streak >= len(deployment.manifest.items):
@@ -572,6 +586,7 @@ class Playback:
         self._current, self._pending = deployment, None
         self._entries.clear()
         self._stale = None
+        self._reset_watch()
         self._fallback_since = self._monotonic()
         if deployment.fallback is None:
             self.mode = "fallback_black"  # the controller shows standby.png

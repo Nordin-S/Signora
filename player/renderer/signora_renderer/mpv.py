@@ -63,6 +63,8 @@ SCRIPT_OPTIONS = [
     "--load-auto-profiles=no",
     "--load-positioning=no",
     "--load-commands=no",
+    "--load-context-menu=no",
+    "--load-osd-console=no",
 ]
 
 
