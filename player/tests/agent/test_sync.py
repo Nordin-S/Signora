@@ -1591,7 +1591,7 @@ async def test_a_file_that_verifies_is_not_hashed_again_within_the_debounce_wind
             assert calls == [digest]
             w.clock.t += RECHECK_OK_AFTER
             suspects.report(f"sha256:{digest}", unplayed=True)
-            await eventually(lambda: len(calls) == 2)
+            await eventually(lambda: len(calls) == 2 and suspects._current is None)
             w.clock.t += RECHECK_AFTER + 1  # suspect_file: only the 10 minutes
             suspects.report(f"sha256:{digest}")
             await eventually(lambda: len(calls) == 3)
@@ -1828,6 +1828,37 @@ async def test_a_file_flagged_by_the_reverify_is_repaired_when_desired_is_active
         await eventually(lambda: w.cache.flagged(digest))  # the re-verify found it
         w.engine.request(m1, None)  # the operator redeploys the active manifest
         await eventually(lambda: w.cache.path(w.cached[0].assets[digest]).read_bytes() == shared)
+        assert w.cache.repairs() == set()
+
+
+async def test_a_flag_is_not_lost_when_a_run_for_another_manifest_is_aborted(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        shared, other = content(1, 3000), content(2, 900)
+        digest = w.digest(shared)
+        m1, m2 = w.publish([shared]), w.publish([shared, other])
+        w.engine.request(m1, None)
+        cached = await staged(w, eventually)
+        w.engine._active_hash = lambda: m1.manifest_hash  # type: ignore[method-assign]
+        path = w.cache.path(cached.assets[digest])
+        path.write_bytes(b"y" * len(shared))
+        assert await w.cache.verify(digest) == "bad"
+        started = asyncio.Event()
+        original = w.engine._sync
+
+        async def sync(run: Any) -> Any:
+            if run.desired.manifest_hash == m2.manifest_hash:
+                started.set()
+                await asyncio.Event().wait()  # until the operator changes desired
+            return await original(run)
+
+        w.engine._sync = sync  # type: ignore[method-assign]
+        w.engine.invalidate(digest)  # what the suspect worker does after the flag
+        w.engine.request(m2, None)
+        await asyncio.wait_for(started.wait(), 5)
+        w.engine.request(m1, None)  # aborts the run for M2
+        await eventually(lambda: path.read_bytes() == shared)
         assert w.cache.repairs() == set()
 
 

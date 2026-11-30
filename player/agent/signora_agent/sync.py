@@ -450,7 +450,8 @@ class SyncEngine:
 
     async def _sync_manifest(self, desired: Desired) -> None:
         run = _Run(desired)
-        refetch = self._stale and self._at(desired)
+        was_stale = self._stale
+        refetch = was_stale and self._at(desired)
         self._stale = False  # a flag set during this run sets it again
         before = self.report
         self._promoted = None
@@ -460,7 +461,7 @@ class SyncEngine:
         finally:
             self._quiet = False
         if cached is None or self._desired != desired:  # failed, aborted or changed meanwhile
-            self._stale = self._stale or refetch  # not known to be repaired: look again
+            self._stale = self._stale or was_stale  # not known to be repaired: look again
             return
         if refetch:
             # The repaired files are where the deployment on disk and on screen expects them.
