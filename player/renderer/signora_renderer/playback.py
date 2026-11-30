@@ -102,6 +102,7 @@ class _Play:
     clock_synced: bool
     loaded: bool = False  # mpv sent `file-loaded` (not yet proof that it is on screen)
     next_check: float = 0.0  # when to look whether it is on screen (monotonic)
+    redrawn: bool = False  # a still image: the redraw after its `playback-restart` was sent
     confirmed: bool = False  # it is on screen: it played without an error long enough
     last_position: object = None
     last_progress: float = 0.0
@@ -459,6 +460,8 @@ class Playback:
                 self._started(event)
             case "file-loaded":
                 self._file_loaded(event)
+            case "playback-restart":
+                await self._restarted()
             case "end-file":
                 await self._ended(event)
 
@@ -493,6 +496,20 @@ class Playback:
         play.loaded = True
         play.next_check = event.mono + IMAGE_SETTLE
         play.last_progress = event.mono
+
+    async def _restarted(self) -> None:
+        """A still image (an image item or the fallback) is decoded: make mpv draw once more,
+        or the TV shows it stale (#177). The `seek` brings its own `playback-restart`,
+        which `redrawn` ignores. Videos keep drawing frames and need nothing."""
+        play = self._playing
+        if play is None or play.redrawn or not play.loaded:
+            return
+        item = play.entry.item
+        if item is not None and item.type != "image":
+            return
+        play.redrawn = True
+        assert self._mpv is not None
+        await self._mpv.redraw(play.entry.path)
 
     def _confirm(self, play: _Play) -> None:
         """The item is on screen: it counts as good, ends the failure streak and, as the first

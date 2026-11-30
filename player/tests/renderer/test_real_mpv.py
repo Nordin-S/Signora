@@ -8,7 +8,8 @@ file whose first 64 KiB are random bytes.
 The screen tests (#177) check what mpv really shows: `screenshot-to-file <png> video` writes the
 frame on the video output, and the test compares it pixel for pixel with the PNG the controller
 wrote, polling until it matches (or giving up after a few seconds). A screen rewritten under the
-same name must reach the frame, which it did not while mpv had the old file prefetched.
+same name must reach the frame. The desktop window draws by itself, so these tests cannot see the
+KMS/DRM bug of #177 (a still image not presented) that the controller's redraw works around.
 
 They skip when `mpv` (or, for videos, `ffmpeg`) is not on the PATH."""
 
@@ -250,6 +251,36 @@ def test_mpv_starts_with_the_builtin_scripts_switched_off(
     run_controller(data_dir, fake_agent, body)
 
 
+def test_mpv_answers_the_redraw_seek_for_a_png_screen_and_a_jpeg_item(tmp_path: Path) -> None:
+    """#177: the redraw is `seek 0 absolute` on a still image; a future mpv that rejects it
+    would leave the TV on the previous frame."""
+    png = tmp_path / "screen.png"
+    Image.new("RGB", (160, 90), "red").save(png)
+    jpg = tmp_path / "item.jpg"
+    jpg.write_bytes(jpeg())
+
+    async def scenario() -> None:
+        socket = tmp_path / "m.sock"
+        args = [*arguments(socket, None, supported(SCRIPT_OPTIONS)), "--vo=null", "--ao=null"]
+        mpv = await Mpv.start(args, socket)
+        try:
+            for image, options in [
+                (png, "prefetch-playlist=no"),
+                (jpg, "image-display-duration=60"),
+            ]:
+                await mpv.command("loadfile", str(image), "replace", -1, options)
+                for _ in range(100):
+                    if await mpv.get_property("path") == str(image):
+                        break
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.3)  # loaded
+                assert await mpv.command("seek", 0, "absolute") is None  # `success`, else MpvError
+        finally:
+            await mpv.stop()
+
+    asyncio.run(scenario())
+
+
 async def shown_matches(run: Run, png: Path, shot: Path) -> bool:
     """Whether the frame mpv shows (a screenshot of the video) is the PNG's picture."""
     mpv = run.controller._mpv
@@ -306,7 +337,7 @@ async def show(run: Run, message: Any, name: str, eventually: Any) -> None:
 def test_a_screen_rewritten_under_the_same_name_reaches_the_screen(
     data_dir: Path, fake_agent: Any, eventually: Any, tmp_path: Path
 ) -> None:
-    """#177: mpv had opened the old file again for the next pass; the reload showed it."""
+    """A reload under the same name shows the new file, not the one mpv opened before."""
 
     async def body(run: Run) -> None:
         shot = tmp_path / "shot.png"

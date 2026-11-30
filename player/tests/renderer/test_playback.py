@@ -1222,3 +1222,59 @@ def test_a_hung_entry_of_the_outgoing_deployment_does_not_block_the_queued_one(
         assert run.of(Activated)[0].manifest_hash == new.hash
 
     run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+
+def _seeks(run: Run, mpv_commands: Any) -> int:
+    return sum(1 for c in run.commands(mpv_commands) if c == ["seek", 0, "absolute"])
+
+
+def test_an_image_item_is_redrawn_once_and_a_video_is_not(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    """#177: a still image is not presented on KMS/DRM until mpv draws again."""
+    build_deployment(data_dir, [media("image", b"one", seconds=600)])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: _seeks(run, mpv_commands) == 1)
+        await asyncio.sleep(0.3)  # the seek's own playback-restart sends no second one
+        assert _seeks(run, mpv_commands) == 1
+        assert run.status().state == "playing"
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)
+
+    video_dir = data_dir.parent / (data_dir.name + "-video")
+    video_dir.mkdir()
+    build_deployment(video_dir, [media("video", LONG_VIDEO)])
+
+    async def video_body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "playing")
+        await asyncio.sleep(0.3)
+        assert _seeks(run, mpv_commands) == 0
+
+    run_controller(video_dir, fake_mpv_args, fake_agent, video_body)
+
+
+def test_the_fallback_image_is_redrawn_once(
+    data_dir: Path,
+    fake_mpv_args: Any,
+    fake_agent: Any,
+    eventually: Any,
+    mpv_commands: Any,
+    build_deployment: Any,
+    media: Any,
+) -> None:
+    build_deployment(data_dir, [media("image", b"GONE")])
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: run.status().state == "fallback")
+        await eventually(lambda: _seeks(run, mpv_commands) == 1)
+        await asyncio.sleep(0.3)
+        assert _seeks(run, mpv_commands) == 1
+
+    run_controller(data_dir, fake_mpv_args, fake_agent, body)

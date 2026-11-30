@@ -22,10 +22,13 @@ COMMAND_TIMEOUT = 1.0
 _READ_LIMIT = 1024 * 1024
 
 # The events playback follows (player-spec.md §7.3).
-PLAYBACK_EVENTS = frozenset({"start-file", "file-loaded", "end-file"})
+PLAYBACK_EVENTS = frozenset({"start-file", "file-loaded", "playback-restart", "end-file"})
 
 # Board → profile file in signora_renderer/profiles/. The Pi 5 profile follows from #29.
 _BOARDS = {"Raspberry Pi 4": "pi4", "Raspberry Pi 5": "pi5"}
+
+
+_redraw_warned = False
 
 
 class MpvError(Exception):
@@ -172,6 +175,23 @@ class Mpv:
             if str(error) == "property unavailable":
                 return None
             raise
+
+    async def redraw(self, path: str) -> None:
+        """Makes mpv draw `path` once more: `seek 0 absolute`. On KMS/DRM mpv 0.40 keeps the
+        previous frame until it draws again (#177). The seek acts on whatever mpv plays when it
+        arrives, so it is skipped when mpv has moved on from `path` (a late event). A failure is
+        logged at warning once per process (a future mpv that rejects image seeks must show in the
+        journal) and at debug after that."""
+        global _redraw_warned
+        try:
+            if await self.get_property("path") != path:
+                log.debug("redraw skipped: mpv is no longer on %s", path)
+                return
+            await self.command("seek", 0, "absolute")
+        except (MpvError, OSError) as error:  # TimeoutError is an OSError
+            level = logging.DEBUG if _redraw_warned else logging.WARNING
+            _redraw_warned = True
+            log.log(level, "redraw failed: %s", error)
 
     async def stop(self) -> None:
         self._reading.cancel()

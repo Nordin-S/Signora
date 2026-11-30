@@ -58,10 +58,11 @@ _UNKNOWN_DISPLAY = Display(connected=False, width=None, height=None, refresh_hz=
 # Respawn attempts back off up to this delay; the watchdog is withheld meanwhile, so systemd
 # restarts the whole renderer if mpv does not come back within WatchdogSec.
 RESPAWN_MAX_DELAY = 2.0
-# A screen is rewritten under the same name (atomic_write: a new inode). With the global
-# `--prefetch-playlist=yes` and `--loop-playlist=inf` mpv has already opened the same path again
-# for the next pass, and `loadfile <path> replace` would show that old file (#177). Screens turn
-# the prefetch off for themselves; content keeps it for gapless video.
+# A screen is rewritten under the same name (atomic_write: a new inode), and reloaded with
+# `loadfile <path> replace`. It plays no video frames, so it needs the redraw after
+# `playback-restart` (#177). `prefetch-playlist=no` is kept for it: with the global
+# `--prefetch-playlist=yes` and `--loop-playlist=inf` mpv would open the single entry's path
+# again for the next pass, which for a replaced file is never wanted.
 SCREEN_OPTIONS = "prefetch-playlist=no"
 RESEND_BATCH = 100  # unacknowledged events written per round when the agent connects
 
@@ -137,6 +138,8 @@ class Controller:
         self._request: ShowPairing | ShowPairingUnavailable | ShowIdle | ShowBlack = ShowBlack()
         self._standby_rotation = 0  # the standby screen follows the last show_idle
         self._rendered: dict[str, object] = {}  # screen name → key of the PNG on disk
+        self._redraw_entry: int | None = None  # the screen's playlist entry, until it is redrawn
+        self._redraw_ready = False  # that entry has started: its `playback-restart` is next
         self._shown: tuple[str, object] | None = None  # (name, key) mpv was last told to load
         self._loaded: Path | None = None  # that PNG's path
         self._stale_since: float | None = None  # when the screen on show stopped matching
@@ -217,6 +220,7 @@ class Controller:
                     case _MpvEvent(mpv, event):
                         if mpv is self._mpv:
                             await self._guarded(self._playback.on_event(event))
+                            await self._redraw_screen(event)
                             await self._show()
                             self._report(loop.time())
                     case _LinkEnded(error):
@@ -288,6 +292,7 @@ class Controller:
             raise
         self._mpv = mpv
         self._shown = self._loaded = None
+        self._redraw_entry, self._redraw_ready = None, False
         self._mpv_version = str(version or "unknown").removeprefix("mpv ").removeprefix("v")[:100]
         self._watcher = asyncio.create_task(self._watch(mpv))
 
@@ -358,12 +363,25 @@ class Controller:
             case ShowBlack():
                 return standby
 
+    async def _redraw_screen(self, event: Event) -> None:
+        """Once per screen load: the `seek` that makes mpv draw the still image (#177). Only the
+        screen's own entry counts, not the events of a file loaded before it."""
+        if self._redraw_entry is None:
+            return
+        if event.name == "start-file":
+            self._redraw_ready = event.data.get("playlist_entry_id") == self._redraw_entry
+        elif event.name == "playback-restart" and self._redraw_ready:
+            self._redraw_entry, self._redraw_ready = None, False
+            if self._mpv is not None and self._loaded is not None:
+                await self._mpv.redraw(str(self._loaded))
+
     async def _show(self) -> None:
         """Renders the requested screen if its content changed, and loads it if it was
         re-rendered or another screen is shown. A failure is retried on the next tick."""
         assert self._mpv is not None
         if self._playback.owns_screen:
             self._shown = self._loaded = None  # mpv shows content, not one of the screens
+            self._redraw_entry = None
             return
         screen = self._screen()
         path = self._screens / f"{screen.name}.png"
@@ -373,7 +391,12 @@ class Controller:
                 await asyncio.to_thread(_write_png, path, screen.render)
                 self._rendered[screen.name] = screen.key
             if self._shown != (screen.name, screen.key):
-                await self._mpv.command("loadfile", str(path), "replace", -1, SCREEN_OPTIONS)
+                reply = await self._mpv.command(
+                    "loadfile", str(path), "replace", -1, SCREEN_OPTIONS
+                )
+                entry = reply.get("playlist_entry_id") if isinstance(reply, dict) else None
+                self._redraw_entry = entry if type(entry) is int else None
+                self._redraw_ready = False
                 self._shown, self._loaded = (screen.name, screen.key), path
         except (OSError, MpvError) as error:  # TimeoutError is an OSError
             log.warning("could not show the %s screen: %s", screen.name, error)
