@@ -174,9 +174,9 @@ class Mpv:
             raise
 
     async def redraw(self) -> None:
-        """Makes mpv draw once more: `seek 0 absolute`. On KMS/DRM mpv 0.40 shows a still image
-        one image late, until it draws again (#177). A failure is not worth more than a debug
-        line: the file may be gone, or mpv busy with the next one."""
+        """Makes mpv draw once more: `seek 0 absolute`. On KMS/DRM mpv 0.40 keeps the previous
+        frame until it draws again (#177). A failure is worth no more than a debug line: the
+        file may be gone, or mpv busy with the next one."""
         try:
             await self.command("seek", 0, "absolute")
         except (MpvError, OSError) as error:  # TimeoutError is an OSError

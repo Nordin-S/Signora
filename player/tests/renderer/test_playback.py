@@ -1237,7 +1237,7 @@ def test_an_image_item_is_redrawn_once_and_a_video_is_not(
     build_deployment: Any,
     media: Any,
 ) -> None:
-    """#177: a still image is shown one image late on KMS/DRM until mpv draws again."""
+    """#177: a still image is not presented on KMS/DRM until mpv draws again."""
     build_deployment(data_dir, [media("image", b"one", seconds=600)])
 
     async def body(run: Run) -> None:

@@ -9,7 +9,7 @@ The screen tests (#177) check what mpv really shows: `screenshot-to-file <png> v
 frame on the video output, and the test compares it pixel for pixel with the PNG the controller
 wrote, polling until it matches (or giving up after a few seconds). A screen rewritten under the
 same name must reach the frame. The desktop window draws by itself, so these tests cannot see the
-KMS/DRM bug of #177 (a still image shown one image late) that the controller's redraw works around.
+KMS/DRM bug of #177 (a still image not presented) that the controller's redraw works around.
 
 They skip when `mpv` (or, for videos, `ffmpeg`) is not on the PATH."""
 

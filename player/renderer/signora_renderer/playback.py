@@ -499,7 +499,7 @@ class Playback:
 
     async def _restarted(self) -> None:
         """A still image (an image item or the fallback) is decoded: make mpv draw once more,
-        or the TV shows it one image late (#177). The `seek` brings its own `playback-restart`,
+        or the TV shows it stale (#177). The `seek` brings its own `playback-restart`,
         which `redrawn` ignores. Videos keep drawing frames and need nothing."""
         play = self._playing
         if play is None or play.redrawn or not play.loaded:

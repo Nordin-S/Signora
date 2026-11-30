@@ -132,7 +132,7 @@ def seeks(mpv_commands: Any, run: Run) -> int:
 def test_each_screen_load_is_redrawn_once_after_its_playback_restart(
     run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
 ) -> None:
-    """#177: on KMS/DRM mpv shows a still image one image late until it draws again."""
+    """#177: on KMS/DRM a still image is not presented until it draws again."""
 
     async def body(run: Run) -> None:
         await eventually(lambda: seeks(mpv_commands, run) == 1)  # standby
