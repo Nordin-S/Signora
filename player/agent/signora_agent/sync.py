@@ -387,19 +387,18 @@ class SyncEngine:
 
     async def _reverify(self, cached: CachedManifest) -> None:
         """After `activation_failed` (sync-protocol.md §8.2): re-hashes the files of the manifest
-        that never played (not named by `active` or `previous`, which are known to play) and
-        flags a bad one for repair, so the retry downloads it again. A file damaged in the cache
-        before it ever played is not caught by `suspect_file`. Runs once, in threads, a file at a
-        time, only for `all_items_failed` (a renderer problem is not about the files); the caller
-        cancels it when `desired` changes or the engine stops, between chunks."""
+        (smallest first, also those `active` or `previous` name: a file may never have played)
+        and flags a bad one for repair, so the retry downloads it again. Runs once, in
+        threads, a file at a time, only for `all_items_failed` (a renderer problem is not about the
+        files); the caller cancels it when `desired` changes or the engine stops, between chunks."""
         try:
-            known = await blocking("plan", self._protected) or set()
-            known |= await blocking("cache", self._cache.repairs)  # already flagged
+            known = await blocking("cache", self._cache.repairs)  # already flagged
             for ref in sorted(cached.assets.values(), key=lambda ref: ref.size_bytes):
                 if ref.hex in known:
                     continue
                 known.add(ref.hex)  # one file may be several items
-                await self._cache.verify(ref.hex)  # `bad` flags it; the retry downloads it
+                if await self._cache.verify(ref.hex) in ("bad", "missing"):
+                    self.invalidate(ref.hex)  # fetch it also when `desired` is `active` again
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -451,7 +450,8 @@ class SyncEngine:
 
     async def _sync_manifest(self, desired: Desired) -> None:
         run = _Run(desired)
-        refetch = self._stale and self._at(desired)
+        was_stale = self._stale
+        refetch = was_stale and self._at(desired)
         self._stale = False  # a flag set during this run sets it again
         before = self.report
         self._promoted = None
@@ -461,7 +461,7 @@ class SyncEngine:
         finally:
             self._quiet = False
         if cached is None or self._desired != desired:  # failed, aborted or changed meanwhile
-            self._stale = self._stale or refetch  # not known to be repaired: look again
+            self._stale = self._stale or was_stale  # not known to be repaired: look again
             return
         if refetch:
             # The repaired files are where the deployment on disk and on screen expects them.
