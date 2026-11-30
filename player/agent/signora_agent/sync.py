@@ -390,11 +390,13 @@ class SyncEngine:
         that never played (not named by `active` or `previous`, which are known to play) and
         flags a bad one for repair, so the retry downloads it again. A file damaged in the cache
         before it ever played is not caught by `suspect_file`. Runs once, in threads, a file at a
-        time; a cancel (shutdown or a new `desired`) stops it between chunks."""
+        time, only for `all_items_failed` (a renderer problem is not about the files); the caller
+        cancels it when `desired` changes or the engine stops, between chunks."""
         try:
             known = await blocking("plan", self._protected) or set()
+            known |= await blocking("cache", self._cache.repairs)  # already flagged
             for ref in sorted(cached.assets.values(), key=lambda ref: ref.size_bytes):
-                if ref.hex in known or self._cache.flagged(ref.hex):
+                if ref.hex in known:
                     continue
                 known.add(ref.hex)  # one file may be several items
                 await self._cache.verify(ref.hex)  # `bad` flags it; the retry downloads it
@@ -480,8 +482,11 @@ class SyncEngine:
             handed_on = True
         except SyncFailure as failure:
             await self._failed(run, failure)  # an activation that failed was reverted
-            if failure.code == "activation_failed":
-                await self._reverify(cached)
+            if failure.code == "activation_failed" and failure.message == "all_items_failed":
+                if cut:  # the boot resume goes first: it must not wait for the hashing
+                    cut = False
+                    self._resumed = asyncio.create_task(self._resume_boot())
+                await self._abortable(self._reverify(cached), self._changed)
             return
         except BaseException:
             self._done = None  # not handed on: the next step tries again

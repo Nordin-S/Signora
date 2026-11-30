@@ -1664,14 +1664,14 @@ async def test_shutdown_during_a_verification_is_clean(
 # Re-verifying after activation_failed (#180)
 
 
-def failing_activation(w: World) -> list[CachedManifest]:
-    """Activation that fails like the renderer's `all_items_failed`; returns the attempts."""
+def failing_activation(w: World, reason: str = "all_items_failed") -> list[CachedManifest]:
+    """Activation that fails like the renderer (the first time); returns the attempts."""
     attempts: list[CachedManifest] = []
 
     async def on_cached(manifest: CachedManifest) -> None:
         attempts.append(manifest)
         if len(attempts) == 1:
-            raise SyncFailure("activation_failed", "all_items_failed")
+            raise SyncFailure("activation_failed", reason)
 
     w.engine._on_cached = on_cached
     return attempts
@@ -1713,12 +1713,25 @@ async def test_intact_files_are_not_downloaded_again_after_activation_failed(
         assert downloads_of(w, w.digest(data)) == 1
 
 
+def spy_on_verify(w: World, gate: asyncio.Event | None = None) -> list[str]:
+    seen: list[str] = []
+    original = w.cache.verify
+
+    async def verify(hex_digest: str) -> Any:
+        seen.append(hex_digest)
+        if gate is not None:
+            await gate.wait()
+        return await original(hex_digest)
+
+    w.cache.verify = verify  # type: ignore[method-assign]
+    return seen
+
+
 async def test_reverifying_does_not_block_the_event_loop(world: Any, eventually: Any) -> None:
     async with world() as w:
-        attempts = failing_activation(w)
+        attempts = failing_activation(w, "timeout")  # the engine does not re-verify itself
         w.engine.request(w.publish([content(1, 8_000_000)]), None)
-        await eventually(lambda: len(attempts) >= 1)
-        cached = attempts[0]
+        await eventually(lambda: len(attempts) == 2)
         ticks = 0
 
         async def ticker() -> None:
@@ -1727,7 +1740,51 @@ async def test_reverifying_does_not_block_the_event_loop(world: Any, eventually:
                 ticks += 1
                 await asyncio.sleep(0)
 
+        original = w.cache.verify
+        during: list[int] = []
+
+        async def verify(hex_digest: str) -> Any:
+            before = ticks
+            result = await original(hex_digest)
+            during.append(ticks - before)
+            return result
+
+        w.cache.verify = verify  # type: ignore[method-assign]
         task = asyncio.create_task(ticker())
-        await w.engine._reverify(cached)
+        await w.engine._reverify(attempts[0])
         task.cancel()
-        assert ticks > 1  # the loop kept turning while the hash ran in a thread
+        assert during and during[0] > 1  # the loop kept turning while the hash ran
+
+
+async def test_files_of_active_or_previous_are_not_re_hashed(world: Any, eventually: Any) -> None:
+    async with world() as w:
+        known, fresh = content(1, 3000), content(2, 900)
+        known_digest, fresh_digest = w.digest(known), w.digest(fresh)
+        w.engine._protected = lambda: {known_digest}
+        seen = spy_on_verify(w)
+        attempts = failing_activation(w)
+        w.engine.request(w.publish([known, fresh]), None)
+        await eventually(lambda: len(attempts) == 2)
+        assert seen == [fresh_digest]
+
+
+async def test_a_new_desired_stops_the_reverify(world: Any, eventually: Any) -> None:
+    async with world() as w:
+        gate = asyncio.Event()  # never set: the re-hash of the first manifest hangs
+        seen = spy_on_verify(w, gate)
+        attempts = failing_activation(w)
+        w.engine.request(w.publish([content(1, 3000)]), None)
+        await eventually(lambda: seen)
+        second = w.publish([content(2, 900)])
+        w.engine.request(second, None)
+        await eventually(lambda: any(c.manifest_hash == second.manifest_hash for c in w.cached))
+        assert len(attempts) >= 1
+
+
+async def test_a_timeout_does_not_re_verify(world: Any, eventually: Any) -> None:
+    async with world() as w:
+        seen = spy_on_verify(w)
+        attempts = failing_activation(w, "timeout")
+        w.engine.request(w.publish([content(1, 3000)]), None)
+        await eventually(lambda: len(attempts) == 2)
+        assert seen == []
