@@ -23,7 +23,7 @@ from signora_common.ipc import (
 )
 from signora_renderer import health, screens
 from signora_renderer.agent_link import AgentLink
-from signora_renderer.main import Controller, Fatal, main
+from signora_renderer.main import SCREEN_OPTIONS, Controller, Fatal, main
 from signora_renderer.mpv import Mpv
 
 T0 = datetime(2026, 11, 20, 10, 0, 0, tzinfo=UTC)
@@ -102,7 +102,11 @@ def run_controller(
 
 def loads(mpv_commands: Callable[[Path], list[list[object]]], run: Run, name: str) -> int:
     path = str(run.screens / f"{name}.png")
-    return sum(1 for c in mpv_commands(run.mpv_socket) if c == ["loadfile", path, "replace"])
+    return sum(
+        1
+        for c in mpv_commands(run.mpv_socket)
+        if c == ["loadfile", path, "replace", -1, SCREEN_OPTIONS]
+    )
 
 
 def test_starts_on_black_and_reports_to_systemd_and_the_agent(
