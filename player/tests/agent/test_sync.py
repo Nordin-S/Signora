@@ -1580,7 +1580,7 @@ async def test_a_file_that_verifies_is_not_hashed_again_within_the_debounce_wind
         monkeypatch.setattr(w.cache, "verify", counting)
         async with suspects_for(w, cached) as suspects:
             suspects.report(f"sha256:{digest}")
-            await eventually(lambda: calls == [digest])
+            await eventually(lambda: calls == [digest] and suspects._current is None)
             for _ in range(3):
                 suspects.report(f"sha256:{digest}")
                 await asyncio.sleep(0.01)
