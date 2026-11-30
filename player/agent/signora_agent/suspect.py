@@ -7,9 +7,10 @@ never on screen. The link hands each checksum to `report`; `run` (one task, one 
 time) re-hashes the file. A file that hashes right stays. A file that does not is flagged for
 repair (it stays in place until a verified download replaces it) and the sync engine is told to
 fetch it. While the flag is set, repeats are skipped without a hash however long the repair takes
-(the flag is in SQLite, so it survives a restart). A file that verified OK is not hashed again for
-`RECHECK_OK_AFTER` (a rendition that is intact but undecodable would otherwise be read on every
-pass); one that was missing or could not be read is not looked at again for `RECHECK_AFTER`.
+(the flag is in SQLite, so it survives a restart). A handled checksum is not looked at again for
+`RECHECK_AFTER`; a file that verified OK after a `decode_failed` or `open_failed` waits
+`RECHECK_OK_AFTER` for those (an intact but undecodable rendition would otherwise be read on every
+pass).
 
 The renderer's input is untrusted: a checksum is acted on only when it has the right format and
 `active` or `previous` names that file, and at most `MAX_PENDING` wait their turn.
@@ -26,8 +27,8 @@ from signora_agent.watchdog import blocking
 
 log = logging.getLogger(__name__)
 
-RECHECK_AFTER = 600.0  # seconds a checksum is ignored after it was missing or unreadable
-RECHECK_OK_AFTER = 3600.0  # ... after it verified OK
+RECHECK_AFTER = 600.0  # seconds a handled checksum is ignored (verified OK, missing, unreadable)
+RECHECK_OK_AFTER = 3600.0  # ... after verifying OK, when the trigger was decode/open_failed
 MAX_PENDING = 16
 
 _CHECKSUM = re.compile(r"^sha256:([0-9a-f]{64})$")
@@ -45,12 +46,14 @@ class SuspectFiles:
         self._referenced, self._on_repair = referenced, on_repair
         self._pending: dict[str, None] = {}  # in arrival order
         self._current: str | None = None
-        self._handled: dict[str, tuple[float, float]] = {}  # hex -> (monotonic time, ignore for)
+        self._handled: dict[str, tuple[float, bool]] = {}  # hex -> (monotonic time, verified OK)
         self._wake = asyncio.Event()
 
-    def report(self, checksum: str) -> None:
+    def report(self, checksum: str, unplayed: bool = False) -> None:
         """Queues `checksum` (`sha256:<hex>`) unless it is malformed, already waiting or being
-        verified, handled recently, or the queue is full."""
+        verified, handled recently, or the queue is full. `unplayed` is for `decode_failed` and
+        `open_failed` (the file may never have played): a file that verified OK then waits
+        `RECHECK_OK_AFTER` instead of `RECHECK_AFTER`."""
         match = _CHECKSUM.match(checksum)
         if match is None:
             log.warning("ignored a suspect file with a malformed checksum")
@@ -59,8 +62,11 @@ class SuspectFiles:
         if hex_digest in self._pending or hex_digest == self._current:
             return
         handled = self._handled.get(hex_digest)
-        if handled is not None and self._clock.monotonic() - handled[0] < handled[1]:
-            return
+        if handled is not None:
+            at, was_ok = handled
+            window = RECHECK_OK_AFTER if was_ok and unplayed else RECHECK_AFTER
+            if self._clock.monotonic() - at < window:
+                return
         if len(self._pending) >= MAX_PENDING:
             log.warning("too many suspect files waiting; ignored one")
             return
@@ -90,9 +96,12 @@ class SuspectFiles:
         verdict = await self._cache.verify(hex_digest)
         if verdict != "bad":  # a flagged file is skipped by the check above
             now = self._clock.monotonic()
-            self._handled = {k: v for k, v in self._handled.items() if now - v[0] < v[1]}
-            ignore_for = RECHECK_OK_AFTER if verdict == "ok" else RECHECK_AFTER
-            self._handled[hex_digest] = (now, ignore_for)
+            self._handled = {
+                k: (at, ok)
+                for k, (at, ok) in self._handled.items()
+                if now - at < (RECHECK_OK_AFTER if ok else RECHECK_AFTER)
+            }
+            self._handled[hex_digest] = (now, verdict == "ok")
         match verdict:
             case "ok":
                 log.info(

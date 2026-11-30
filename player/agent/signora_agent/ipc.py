@@ -85,8 +85,9 @@ class RendererLink:
         # Where proof of play goes; set while a session has its database. Without it the events
         # are not acked, so the renderer keeps them for the next connection.
         self.playback: ProofOfPlay | None = None
-        # Told the `sha256:<hex>` of a file that played before and failed (`suspect_file`).
-        self.on_suspect: Callable[[str], None] | None = None
+        # Told the `sha256:<hex>` of any `item_error` and whether the file may never have played
+        # (`decode_failed`, `open_failed`).
+        self.on_suspect: Callable[[str, bool], None] | None = None
         self._waiting: tuple[str, asyncio.Future[Activated | ActivationFailed]] | None = None
 
     @property
@@ -230,7 +231,7 @@ class RendererLink:
         # sync-protocol.md §13.1: any item error may be a cache fault, also for a file that was
         # never on screen, so the agent re-hashes that file (suspect.py).
         if self.on_suspect is not None:
-            self.on_suspect(message.checksum)
+            self.on_suspect(message.checksum, message.code != "suspect_file")
 
     async def _ack(self, events: list[PlayEnded]) -> None:
         """Persists what one read brought, then acks it: the ack never goes out before the

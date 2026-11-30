@@ -1585,13 +1585,16 @@ async def test_a_file_that_verifies_is_not_hashed_again_within_the_debounce_wind
                 suspects.report(f"sha256:{digest}")
                 await asyncio.sleep(0.01)
             assert calls == [digest]
-            w.clock.t += RECHECK_AFTER + 1  # an OK verdict holds for longer than that
-            suspects.report(f"sha256:{digest}")
+            w.clock.t += RECHECK_AFTER + 1
+            suspects.report(f"sha256:{digest}", unplayed=True)  # an OK verdict holds for 1 h
             await asyncio.sleep(0.01)
             assert calls == [digest]
             w.clock.t += RECHECK_OK_AFTER
-            suspects.report(f"sha256:{digest}")
+            suspects.report(f"sha256:{digest}", unplayed=True)
             await eventually(lambda: len(calls) == 2)
+            w.clock.t += RECHECK_AFTER + 1  # suspect_file: only the 10 minutes
+            suspects.report(f"sha256:{digest}")
+            await eventually(lambda: len(calls) == 3)
         assert w.cache.path(cached.assets[digest]).read_bytes() == data
         assert downloads_of(w, digest) == 1  # intact: nothing fetched
 
@@ -1785,6 +1788,47 @@ async def test_a_corrupt_file_that_active_names_is_flagged_after_activation_fail
         assert seen[0] == fresh_digest  # smallest first
         assert w.cache.path(attempts[1].assets[known_digest]).read_bytes() == known
         assert downloads_of(w, known_digest) == 2
+
+
+async def test_a_file_flagged_by_the_reverify_is_repaired_when_desired_is_active_again(
+    world: Any, eventually: Any
+) -> None:
+    async with world() as w:
+        shared, only_m1, only_m2 = content(1, 3000), content(2, 900), content(3, 700)
+        digest = w.digest(shared)
+        m1, m2 = w.publish([shared, only_m1]), w.publish([shared, only_m2])
+        failed: list[str] = []
+
+        async def on_cached(manifest: CachedManifest) -> None:
+            if manifest.manifest_hash == m2.manifest_hash:
+                failed.append(manifest.manifest_hash)
+                raise SyncFailure("activation_failed", "all_items_failed")
+
+        w.engine._on_cached = on_cached
+        w.engine.request(m1, None)
+        await staged(w, eventually)
+        w.engine._active_hash = lambda: m1.manifest_hash  # type: ignore[method-assign]
+        original = w.engine._stage
+
+        async def stage(manifest: CachedManifest) -> None:
+            await original(manifest)
+            if manifest.manifest_hash == m2.manifest_hash and not failed:
+                # Damaged after M1 was cached; the file never played.
+                w.cache.path(manifest.assets[digest]).write_bytes(b"y" * len(shared))
+
+        w.engine._stage = stage
+        backoff = w.engine._backoff_remaining
+
+        def remaining(desired: Any) -> float:  # no retry of M2: the operator acts first
+            return 1e9 if failed and desired.manifest_hash == m2.manifest_hash else backoff(desired)
+
+        w.engine._backoff_remaining = remaining  # type: ignore[method-assign]
+        w.engine.request(m2, None)
+        await eventually(lambda: failed)
+        await eventually(lambda: w.cache.flagged(digest))  # the re-verify found it
+        w.engine.request(m1, None)  # the operator redeploys the active manifest
+        await eventually(lambda: w.cache.path(w.cached[0].assets[digest]).read_bytes() == shared)
+        assert w.cache.repairs() == set()
 
 
 async def test_a_new_desired_stops_the_reverify(world: Any, eventually: Any) -> None:

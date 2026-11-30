@@ -397,7 +397,8 @@ class SyncEngine:
                 if ref.hex in known:
                     continue
                 known.add(ref.hex)  # one file may be several items
-                await self._cache.verify(ref.hex)  # `bad` flags it; the retry downloads it
+                if await self._cache.verify(ref.hex) in ("bad", "missing"):
+                    self.invalidate(ref.hex)  # fetch it also when `desired` is `active` again
         except asyncio.CancelledError:
             raise
         except Exception:
