@@ -1,10 +1,16 @@
-"""Corrupt files against the real mpv (player-spec.md §7.3; issue #176).
+"""Corrupt files and screens against the real mpv (player-spec.md §7.3, §7.4; issues #176, #177).
 
 The fake mpv cannot tell what a real one does with a corrupt file: mpv sends `file-loaded` for a
 corrupt image and its `end-file` error right behind it, and goes idle once every entry failed.
 These tests run the controller on the installed `mpv` (headless: `--vo=null --ao=null`) and a
-file whose first 64 KiB are random bytes. They skip when `mpv` (or, for videos, `ffmpeg`) is not
-on the PATH."""
+file whose first 64 KiB are random bytes.
+
+The screen tests (#177) check what mpv really shows: `screenshot-to-file <png> video` writes the
+frame on the video output, and the test compares it pixel for pixel with the PNG the controller
+wrote, polling until it matches (or giving up after a few seconds). A screen rewritten under the
+same name must reach the frame, which it did not while mpv had the old file prefetched.
+
+They skip when `mpv` (or, for videos, `ffmpeg`) is not on the PATH."""
 
 import asyncio
 import io
@@ -27,6 +33,7 @@ from signora_common.ipc import (
     ItemError,
     Network,
     PlayStarted,
+    ShowBlack,
     ShowIdle,
     ShowPairing,
     Status,
@@ -35,7 +42,7 @@ from signora_common.ipc import (
 from signora_renderer import playback
 from signora_renderer.agent_link import AgentLink
 from signora_renderer.main import Controller
-from signora_renderer.mpv import SCRIPT_OPTIONS, Mpv, arguments, supported
+from signora_renderer.mpv import SCRIPT_OPTIONS, Mpv, MpvError, arguments, supported
 
 pytestmark = pytest.mark.skipif(shutil.which("mpv") is None, reason="mpv is not installed")
 
@@ -248,9 +255,23 @@ async def shown_matches(run: Run, png: Path, shot: Path) -> bool:
     mpv = run.controller._mpv
     assert mpv is not None
     shot.unlink(missing_ok=True)
-    await mpv.command("screenshot-to-file", str(shot), "video", timeout=5.0)
+    try:
+        await mpv.command("screenshot-to-file", str(shot), "video", timeout=5.0)
+    except MpvError:
+        return False  # no frame at this moment (a screen is being loaded)
     with Image.open(png) as expected, Image.open(shot) as actual:
         return expected.convert("RGB").tobytes() == actual.convert("RGB").tobytes()
+
+
+async def settles_on(run: Run, png: Path, shot: Path, timeout: float = 3.0) -> bool:
+    """Whether mpv's frame becomes the PNG's picture within `timeout` seconds."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        if await shown_matches(run, png, shot):
+            return True
+        if asyncio.get_running_loop().time() > deadline:
+            return False
+        await asyncio.sleep(0.05)
 
 
 def idle(rotation: int, name: str = "Lobby TV") -> Any:
@@ -268,20 +289,18 @@ def pairing(code: str) -> Any:
     )
 
 
-async def show(run: Run, message: Any, name: str, previous: bytes | None, eventually: Any) -> None:
-    """Sends a screen message and waits until its PNG was written anew and loaded."""
+async def show(run: Run, message: Any, name: str, eventually: Any) -> None:
+    """Sends a screen message and waits until the controller told mpv to load the new render."""
     await eventually(lambda: run.agent.received)  # the renderer connected
-    png = run.controller._screens / f"{name}.png"
+    before = run.controller._shown
     run.agent.send(encode(message))
     await eventually(
         lambda: (
-            png.exists()
-            and png.read_bytes() != previous
-            and run.controller._loaded == png
+            run.controller._shown != before
             and run.controller._shown is not None
+            and run.controller._shown[0] == name
         )
     )
-    await asyncio.sleep(0.4)  # mpv shows the frame
 
 
 def test_a_screen_rewritten_under_the_same_name_reaches_the_screen(
@@ -292,12 +311,11 @@ def test_a_screen_rewritten_under_the_same_name_reaches_the_screen(
     async def body(run: Run) -> None:
         shot = tmp_path / "shot.png"
         png = run.controller._screens / "idle.png"
-        await show(run, idle(0), "idle", None, eventually)
-        assert await shown_matches(run, png, shot)
+        await show(run, idle(0), "idle", eventually)
+        assert await settles_on(run, png, shot)
         for rotation, name in [(270, "Lobby TV"), (270, "Lobby TV 2"), (0, "Lobby TV 2")]:
-            before = png.read_bytes()
-            await show(run, idle(rotation, name), "idle", before, eventually)
-            assert await shown_matches(run, png, shot), (rotation, name)
+            await show(run, idle(rotation, name), "idle", eventually)
+            assert await settles_on(run, png, shot), (rotation, name)
 
     run_controller(data_dir, fake_agent, body)
 
@@ -308,12 +326,11 @@ def test_a_new_pairing_code_reaches_the_screen(
     async def body(run: Run) -> None:
         shot = tmp_path / "shot.png"
         png = run.controller._screens / "pairing.png"
-        await show(run, pairing("7KQ3-M9XD"), "pairing", None, eventually)
-        assert await shown_matches(run, png, shot)
+        await show(run, pairing("7KQ3-M9XD"), "pairing", eventually)
+        assert await settles_on(run, png, shot)
         for code in ("4HW8-RT2N", "9CDE-5FGH"):
-            before = png.read_bytes()
-            await show(run, pairing(code), "pairing", before, eventually)
-            assert await shown_matches(run, png, shot), code
+            await show(run, pairing(code), "pairing", eventually)
+            assert await settles_on(run, png, shot), code
 
     run_controller(data_dir, fake_agent, body)
 
@@ -329,28 +346,42 @@ def test_screen_content_screen_shows_each_in_turn(
     async def body(run: Run) -> None:
         shot = tmp_path / "shot.png"
         png = run.controller._screens / "pairing.png"
-        await show(run, pairing("7KQ3-M9XD"), "pairing", None, eventually)
-        assert await shown_matches(run, png, shot)
+        await show(run, pairing("7KQ3-M9XD"), "pairing", eventually)
+        assert await settles_on(run, png, shot)
         built = build_deployment(data_dir, [media("image", jpeg(), seconds=30)], fallback=None)
         run.agent.send(encode(Activate(manifest_hash=built.hash)))
-        await eventually(lambda: run.status().state == "playing", timeout=5.0)
-        assert not await shown_matches(run, png, shot)  # not the pairing screen any more
-        with Image.open(shot) as frame:
-            assert frame.size == (160, 90)  # the JPEG item
+        await eventually(lambda: run.of(Activated), timeout=5.0)
+        deadline = asyncio.get_running_loop().time() + 3.0
+        while True:  # the frame becomes the JPEG item (160x90), no longer the pairing screen
+            await shown_matches(run, png, shot)
+            with Image.open(shot) as frame:
+                if frame.size == (160, 90):
+                    break
+            assert asyncio.get_running_loop().time() < deadline, "the item never came on screen"
+            await asyncio.sleep(0.05)
         # The device is wiped: a new pairing code on the same screen name.
-        before = png.read_bytes()
-        await show(run, pairing("4HW8-RT2N"), "pairing", before, eventually)
-        assert await shown_matches(run, png, shot)
+        await show(run, pairing("4HW8-RT2N"), "pairing", eventually)
+        assert await settles_on(run, png, shot)
 
     run_controller(data_dir, fake_agent, body)
 
 
-def test_a_quick_standby_to_idle_switch_shows_idle(
+def test_standby_and_idle_switch_back_to_back_shows_the_last(
     data_dir: Path, fake_agent: Any, eventually: Any, tmp_path: Path
 ) -> None:
     async def body(run: Run) -> None:
         shot = tmp_path / "shot.png"
-        await show(run, idle(0), "idle", None, eventually)
-        assert await shown_matches(run, run.controller._screens / "idle.png", shot)
+        screens = run.controller._screens
+        await show(run, idle(0), "idle", eventually)
+        assert await settles_on(run, screens / "idle.png", shot)
+        # Standby and idle in one go, then standby (rotated) and idle again.
+        run.agent.send(encode(ShowBlack()))
+        await show(run, idle(270), "idle", eventually)
+        assert await settles_on(run, screens / "idle.png", shot)
+        run.agent.send(encode(ShowBlack()))
+        await eventually(lambda: (run.controller._shown or ("",))[0] == "standby")
+        assert await settles_on(run, screens / "standby.png", shot)
+        await show(run, idle(90, "Lobby TV 3"), "idle", eventually)
+        assert await settles_on(run, screens / "idle.png", shot)
 
     run_controller(data_dir, fake_agent, body)
