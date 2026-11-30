@@ -125,6 +125,32 @@ def test_starts_on_black_and_reports_to_systemd_and_the_agent(
     run_controller(run_dir, fake_mpv_args, fake_agent, body)
 
 
+def seeks(mpv_commands: Any, run: Run) -> int:
+    return sum(1 for c in mpv_commands(run.mpv_socket) if c == ["seek", 0, "absolute"])
+
+
+def test_each_screen_load_is_redrawn_once_after_its_playback_restart(
+    run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
+) -> None:
+    """#177: on KMS/DRM mpv shows a still image one image late until it draws again."""
+
+    async def body(run: Run) -> None:
+        await eventually(lambda: seeks(mpv_commands, run) == 1)  # standby
+        await asyncio.sleep(0.3)  # the seek's own playback-restart must not send another
+        assert seeks(mpv_commands, run) == 1
+        run.agent.send(encode(PAIRING))
+        await eventually(lambda: loads(mpv_commands, run, "pairing") == 1)
+        await eventually(lambda: seeks(mpv_commands, run) == 2)
+        await asyncio.sleep(0.3)
+        assert seeks(mpv_commands, run) == 2
+        commands = mpv_commands(run.mpv_socket)
+        assert commands.index(["seek", 0, "absolute"]) < commands.index(
+            ["loadfile", str(run.screens / "pairing.png"), "replace", -1, SCREEN_OPTIONS]
+        )  # the first seek belongs to standby
+
+    run_controller(run_dir, fake_mpv_args, fake_agent, body)
+
+
 def test_pairing_screen_is_rendered_once_and_updated_each_minute(
     run_dir: Path, fake_mpv_args: Any, fake_agent: Any, eventually: Any, mpv_commands: Any
 ) -> None:

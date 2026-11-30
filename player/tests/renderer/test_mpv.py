@@ -181,3 +181,12 @@ def test_supported_keeps_everything_when_mpv_cannot_say(monkeypatch: pytest.Monk
     monkeypatch.setattr(mpv_module.subprocess, "run", run)
 
     assert supported(["--osc=no"]) == ["--osc=no"]
+
+
+@pytest.mark.parametrize("error", [MpvError("error running command"), TimeoutError()])
+def test_a_failed_redraw_is_ignored(error: Exception) -> None:
+    class Gone:
+        async def command(self, *args: object) -> None:
+            raise error
+
+    asyncio.run(Mpv.redraw(Gone()))  # type: ignore[arg-type]

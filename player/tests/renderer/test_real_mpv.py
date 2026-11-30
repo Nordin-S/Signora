@@ -8,7 +8,8 @@ file whose first 64 KiB are random bytes.
 The screen tests (#177) check what mpv really shows: `screenshot-to-file <png> video` writes the
 frame on the video output, and the test compares it pixel for pixel with the PNG the controller
 wrote, polling until it matches (or giving up after a few seconds). A screen rewritten under the
-same name must reach the frame, which it did not while mpv had the old file prefetched.
+same name must reach the frame. The desktop window draws by itself, so these tests cannot see the
+KMS/DRM bug of #177 (a still image shown one image late) that the controller's redraw works around.
 
 They skip when `mpv` (or, for videos, `ffmpeg`) is not on the PATH."""
 
@@ -306,7 +307,7 @@ async def show(run: Run, message: Any, name: str, eventually: Any) -> None:
 def test_a_screen_rewritten_under_the_same_name_reaches_the_screen(
     data_dir: Path, fake_agent: Any, eventually: Any, tmp_path: Path
 ) -> None:
-    """#177: mpv had opened the old file again for the next pass; the reload showed it."""
+    """A reload under the same name shows the new file, not the one mpv opened before."""
 
     async def body(run: Run) -> None:
         shot = tmp_path / "shot.png"

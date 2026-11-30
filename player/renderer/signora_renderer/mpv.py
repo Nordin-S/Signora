@@ -22,7 +22,7 @@ COMMAND_TIMEOUT = 1.0
 _READ_LIMIT = 1024 * 1024
 
 # The events playback follows (player-spec.md §7.3).
-PLAYBACK_EVENTS = frozenset({"start-file", "file-loaded", "end-file"})
+PLAYBACK_EVENTS = frozenset({"start-file", "file-loaded", "playback-restart", "end-file"})
 
 # Board → profile file in signora_renderer/profiles/. The Pi 5 profile follows from #29.
 _BOARDS = {"Raspberry Pi 4": "pi4", "Raspberry Pi 5": "pi5"}
@@ -172,6 +172,15 @@ class Mpv:
             if str(error) == "property unavailable":
                 return None
             raise
+
+    async def redraw(self) -> None:
+        """Makes mpv draw once more: `seek 0 absolute`. On KMS/DRM mpv 0.40 shows a still image
+        one image late, until it draws again (#177). A failure is not worth more than a debug
+        line: the file may be gone, or mpv busy with the next one."""
+        try:
+            await self.command("seek", 0, "absolute")
+        except (MpvError, OSError) as error:  # TimeoutError is an OSError
+            log.debug("redraw failed: %s", error)
 
     async def stop(self) -> None:
         self._reading.cancel()

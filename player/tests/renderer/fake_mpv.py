@@ -4,7 +4,8 @@ It takes mpv's command line, serves `--input-ipc-server`, sends an event line be
 and writes each command it receives to `<socket>.log` so tests can read them back. It keeps a
 playlist like mpv does (`loadfile` with `replace`, `append` and `append-play`, `playlist-clear`,
 `playlist-remove`, the `playlist` property) and plays it, looping, with the events a renderer
-follows: `start-file`, `file-loaded`, `end-file` (reasons `eof`, `stop`, `error`).
+follows: `start-file`, `file-loaded`, `playback-restart`, `end-file` (reasons `eof`, `stop`,
+`error`). A `seek` sends another `playback-restart`.
 
 What a file does is read from the file itself, so tests choose it with the media they write:
 
@@ -89,6 +90,7 @@ async def play(entry: dict) -> None:
     hung = data == b"HANG"
     is_video = path.suffix == ".mp4"
     emit("file-loaded")
+    emit("playback-restart")
     if is_video:
         seconds = None if stalled or hung else float(data) if data.strip().isdigit() else 0.2
     else:
@@ -159,6 +161,9 @@ def answer(command: list[object]) -> tuple[str, object]:
             if flag == "append-play" and current is None:
                 start(entry)
             return "success", {"playlist_entry_id": entry["id"]}
+        case ["seek", _, "absolute"] if current is not None:
+            emit("playback-restart")  # like mpv: a seek restarts playback
+            return "success", None
         case ["playlist-next"] if current is not None:
             entry = current
             stop_current("stop")
