@@ -1301,7 +1301,14 @@ async def test_staged_is_reported_only_after_the_directory_is_staged(
 
 
 async def _boot_with_restored_report(
-    r: Any, server: Any, clock: Any, state: str, *, switched: bool
+    r: Any,
+    server: Any,
+    clock: Any,
+    state: str,
+    *,
+    switched: bool,
+    refuse: bool = False,
+    resumed: asyncio.Event | None = None,
 ) -> tuple[SyncEngine, Any, Any, Desired]:
     a, b = r.build(1), r.build(2)
     await r.deploy(a)
@@ -1310,7 +1317,7 @@ async def _boot_with_restored_report(
     target = b if switched else a
     # Not switched: the report is about a manifest that is still pending.
     reported = target.manifest_hash if switched else "sha256:" + "cd" * 32
-    saved = Report(state, str(uuid4()), reported)
+    saved = Report(state, str(uuid4()), reported, 5, 10, 1, 2)
     r.db.run(
         "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)",
         ("last_sync_report", json.dumps(asdict(saved)), "2026-11-27T10:00:00+00:00"),
@@ -1323,7 +1330,9 @@ async def _boot_with_restored_report(
     media = httpx.AsyncClient(transport=server.storage.transport())
 
     async def resume() -> list[tuple[str, str, str]]:
-        return []
+        if resumed is not None:
+            resumed.set()
+        return [(str(uuid4()), target.manifest_hash, "some_reason")] if refuse else []
 
     engine = SyncEngine(
         api,
@@ -1356,9 +1365,17 @@ async def test_a_restored_report_for_the_confirmed_active_deployment_becomes_idl
             assert block["errorCode"] is None
             await eventually(lambda: server.sync_reports())
             assert server.sync_reports()[-1]["state"] == "active"
-            await asyncio.sleep(0.1)  # persisted in a thread: the next boot restores nothing
-            rows = r.db.run("SELECT value FROM kv WHERE key = 'last_sync_report'")
-            assert json.loads(rows[0][0])["state"] == "active"
+            assert (block["state"], engine.report.files_done, engine.report.bytes_total) == (
+                "idle",
+                1,
+                10,
+            )
+
+            def persisted() -> bool:  # written in a thread: the next boot restores nothing
+                rows = r.db.run("SELECT value FROM kv WHERE key = 'last_sync_report'")
+                return json.loads(rows[0][0])["state"] == "active"
+
+            await eventually(persisted)
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -1370,15 +1387,56 @@ async def test_a_restored_staged_report_for_a_pending_manifest_stays_staged(
     rig: Any, server: Any, clock: Any
 ) -> None:
     async with rig() as r:
+        resumed = asyncio.Event()
         engine, api, media, _target = await _boot_with_restored_report(
-            r, server, clock, "staged", switched=False
+            r, server, clock, "staged", switched=False, resumed=resumed
         )
         task = asyncio.create_task(engine.run())
         try:
-            await asyncio.sleep(0.1)  # the boot resume has run
+            await asyncio.wait_for(resumed.wait(), 5)
+            await asyncio.sleep(0)  # let the resume finish its follow-up
             assert engine.check_in_block()["state"] == "staged"
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+            await media.aclose()
+            await api.aclose()
+
+
+async def test_a_restored_report_stays_when_the_resume_refused_that_deployment(
+    rig: Any, server: Any, clock: Any
+) -> None:
+    async with rig() as r:
+        resumed = asyncio.Event()
+        engine, api, media, _target = await _boot_with_restored_report(
+            r, server, clock, "staged", switched=True, refuse=True, resumed=resumed
+        )
+        task = asyncio.create_task(engine.run())
+        try:
+            await asyncio.wait_for(resumed.wait(), 5)
+            await asyncio.sleep(0)
+            assert engine.check_in_block()["state"] != "idle"
+            assert all(report["state"] != "active" for report in server.sync_reports())
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await media.aclose()
+            await api.aclose()
+
+
+async def test_the_promotion_survives_a_cache_repair_that_is_running(
+    rig: Any, server: Any, clock: Any
+) -> None:
+    async with rig() as r:
+        engine, api, media, _target = await _boot_with_restored_report(
+            r, server, clock, "staged", switched=True
+        )
+        try:
+            engine._quiet = True  # a quiet refetch is running when the resume confirms
+            await engine._confirm_restored([])
+            engine._quiet = False
+            assert engine._promoted is not None and engine._promoted.state == "active"
+            assert engine._to_persist is not None and engine._to_persist[1].state == "active"
+        finally:
             await media.aclose()
             await api.aclose()
