@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,10 @@ from signora_common.ipc import (
     ActivationFailed,
     Display,
     ItemError,
+    Network,
     PlayStarted,
+    ShowIdle,
+    ShowPairing,
     Status,
     encode,
 )
@@ -235,5 +239,118 @@ def test_mpv_starts_with_the_builtin_scripts_switched_off(
         mpv = run.controller._mpv
         assert mpv is not None
         assert await mpv.get_property("mpv-version")
+
+    run_controller(data_dir, fake_agent, body)
+
+
+async def shown_matches(run: Run, png: Path, shot: Path) -> bool:
+    """Whether the frame mpv shows (a screenshot of the video) is the PNG's picture."""
+    mpv = run.controller._mpv
+    assert mpv is not None
+    shot.unlink(missing_ok=True)
+    await mpv.command("screenshot-to-file", str(shot), "video", timeout=5.0)
+    with Image.open(png) as expected, Image.open(shot) as actual:
+        return expected.convert("RGB").tobytes() == actual.convert("RGB").tobytes()
+
+
+def idle(rotation: int, name: str = "Lobby TV") -> Any:
+    network = Network(kind="ethernet", address=None, ssid=None)
+    return ShowIdle(device_name=name, rotation=rotation, network=network)
+
+
+def pairing(code: str) -> Any:
+    return ShowPairing(
+        display_code=code,
+        claim_url="https://app.example.com/devices/claim#code=" + code.replace("-", ""),
+        expires_at=datetime.now(UTC) + timedelta(minutes=15),
+        network=Network(kind="ethernet", address="10.0.0.12", ssid=None),
+        dashboard_hint="app.example.com",
+    )
+
+
+async def show(run: Run, message: Any, name: str, previous: bytes | None, eventually: Any) -> None:
+    """Sends a screen message and waits until its PNG was written anew and loaded."""
+    await eventually(lambda: run.agent.received)  # the renderer connected
+    png = run.controller._screens / f"{name}.png"
+    run.agent.send(encode(message))
+    await eventually(
+        lambda: (
+            png.exists()
+            and png.read_bytes() != previous
+            and run.controller._loaded == png
+            and run.controller._shown is not None
+        )
+    )
+    await asyncio.sleep(0.4)  # mpv shows the frame
+
+
+def test_a_screen_rewritten_under_the_same_name_reaches_the_screen(
+    data_dir: Path, fake_agent: Any, eventually: Any, tmp_path: Path
+) -> None:
+    """#177: mpv had opened the old file again for the next pass; the reload showed it."""
+
+    async def body(run: Run) -> None:
+        shot = tmp_path / "shot.png"
+        png = run.controller._screens / "idle.png"
+        await show(run, idle(0), "idle", None, eventually)
+        assert await shown_matches(run, png, shot)
+        for rotation, name in [(270, "Lobby TV"), (270, "Lobby TV 2"), (0, "Lobby TV 2")]:
+            before = png.read_bytes()
+            await show(run, idle(rotation, name), "idle", before, eventually)
+            assert await shown_matches(run, png, shot), (rotation, name)
+
+    run_controller(data_dir, fake_agent, body)
+
+
+def test_a_new_pairing_code_reaches_the_screen(
+    data_dir: Path, fake_agent: Any, eventually: Any, tmp_path: Path
+) -> None:
+    async def body(run: Run) -> None:
+        shot = tmp_path / "shot.png"
+        png = run.controller._screens / "pairing.png"
+        await show(run, pairing("7KQ3-M9XD"), "pairing", None, eventually)
+        assert await shown_matches(run, png, shot)
+        for code in ("4HW8-RT2N", "9CDE-5FGH"):
+            before = png.read_bytes()
+            await show(run, pairing(code), "pairing", before, eventually)
+            assert await shown_matches(run, png, shot), code
+
+    run_controller(data_dir, fake_agent, body)
+
+
+def test_screen_content_screen_shows_each_in_turn(
+    data_dir: Path,
+    fake_agent: Any,
+    eventually: Any,
+    build_deployment: Any,
+    media: Any,
+    tmp_path: Path,
+) -> None:
+    async def body(run: Run) -> None:
+        shot = tmp_path / "shot.png"
+        png = run.controller._screens / "pairing.png"
+        await show(run, pairing("7KQ3-M9XD"), "pairing", None, eventually)
+        assert await shown_matches(run, png, shot)
+        built = build_deployment(data_dir, [media("image", jpeg(), seconds=30)], fallback=None)
+        run.agent.send(encode(Activate(manifest_hash=built.hash)))
+        await eventually(lambda: run.status().state == "playing", timeout=5.0)
+        assert not await shown_matches(run, png, shot)  # not the pairing screen any more
+        with Image.open(shot) as frame:
+            assert frame.size == (160, 90)  # the JPEG item
+        # The device is wiped: a new pairing code on the same screen name.
+        before = png.read_bytes()
+        await show(run, pairing("4HW8-RT2N"), "pairing", before, eventually)
+        assert await shown_matches(run, png, shot)
+
+    run_controller(data_dir, fake_agent, body)
+
+
+def test_a_quick_standby_to_idle_switch_shows_idle(
+    data_dir: Path, fake_agent: Any, eventually: Any, tmp_path: Path
+) -> None:
+    async def body(run: Run) -> None:
+        shot = tmp_path / "shot.png"
+        await show(run, idle(0), "idle", None, eventually)
+        assert await shown_matches(run, run.controller._screens / "idle.png", shot)
 
     run_controller(data_dir, fake_agent, body)

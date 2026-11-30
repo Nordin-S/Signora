@@ -58,6 +58,11 @@ _UNKNOWN_DISPLAY = Display(connected=False, width=None, height=None, refresh_hz=
 # Respawn attempts back off up to this delay; the watchdog is withheld meanwhile, so systemd
 # restarts the whole renderer if mpv does not come back within WatchdogSec.
 RESPAWN_MAX_DELAY = 2.0
+# A screen is rewritten under the same name (atomic_write: a new inode). With the global
+# `--prefetch-playlist=yes` and `--loop-playlist=inf` mpv has already opened the same path again
+# for the next pass, and `loadfile <path> replace` would show that old file (#177). Screens turn
+# the prefetch off for themselves; content keeps it for gapless video.
+SCREEN_OPTIONS = "prefetch-playlist=no"
 RESEND_BATCH = 100  # unacknowledged events written per round when the agent connects
 
 
@@ -368,7 +373,7 @@ class Controller:
                 await asyncio.to_thread(_write_png, path, screen.render)
                 self._rendered[screen.name] = screen.key
             if self._shown != (screen.name, screen.key):
-                await self._mpv.command("loadfile", str(path), "replace")
+                await self._mpv.command("loadfile", str(path), "replace", -1, SCREEN_OPTIONS)
                 self._shown, self._loaded = (screen.name, screen.key), path
         except (OSError, MpvError) as error:  # TimeoutError is an OSError
             log.warning("could not show the %s screen: %s", screen.name, error)
