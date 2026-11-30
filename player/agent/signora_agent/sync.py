@@ -385,6 +385,24 @@ class SyncEngine:
         if quiet:
             self._promoted = promoted  # the repair restores its `before`: this one instead
 
+    async def _reverify(self, cached: CachedManifest) -> None:
+        """After `activation_failed` (sync-protocol.md §8.2): re-hashes the files of the manifest
+        that never played (not named by `active` or `previous`, which are known to play) and
+        flags a bad one for repair, so the retry downloads it again. A file damaged in the cache
+        before it ever played is not caught by `suspect_file`. Runs once, in threads, a file at a
+        time; a cancel (shutdown or a new `desired`) stops it between chunks."""
+        try:
+            known = await blocking("plan", self._protected) or set()
+            for ref in sorted(cached.assets.values(), key=lambda ref: ref.size_bytes):
+                if ref.hex in known or self._cache.flagged(ref.hex):
+                    continue
+                known.add(ref.hex)  # one file may be several items
+                await self._cache.verify(ref.hex)  # `bad` flags it; the retry downloads it
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("re-verifying the files of a failed activation hit an error")
+
     async def _replace_resume(self) -> bool:
         """An activation replaces a boot resume that is still waiting for the renderer: it asks
         the renderer itself, and rolls back to the deployment on disk if that fails. Returns
@@ -462,6 +480,8 @@ class SyncEngine:
             handed_on = True
         except SyncFailure as failure:
             await self._failed(run, failure)  # an activation that failed was reverted
+            if failure.code == "activation_failed":
+                await self._reverify(cached)
             return
         except BaseException:
             self._done = None  # not handed on: the next step tries again
