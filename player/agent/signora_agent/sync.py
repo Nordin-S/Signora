@@ -375,6 +375,8 @@ class SyncEngine:
         await blocking(
             "sync backoff", self._forget_attempts, Desired(report.deployment_id or "", active)
         )
+        if self.report is not report or self._active_hash() != active:
+            return  # a sync published or switched meanwhile: its report is newer
         quiet, self._quiet = self._quiet, False  # a cache repair must not swallow this
         try:
             self.publish(promoted, urgent=True, persist=True)
