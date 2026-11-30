@@ -13,6 +13,7 @@ import os
 import shutil
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -30,7 +31,7 @@ from signora_agent.db import Database
 from signora_agent.deployments import Deployed, Deployments
 from signora_agent.ipc import RendererLink
 from signora_agent.main import Agent
-from signora_agent.sync import CachedManifest, Desired, SyncEngine, SyncFailure
+from signora_agent.sync import CachedManifest, Desired, Report, SyncEngine, SyncFailure
 from signora_common.ipc import (
     Activate,
     Activated,
@@ -1294,3 +1295,90 @@ async def test_staged_is_reported_only_after_the_directory_is_staged(
             lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "failed"
         )
         assert "staged" not in [report["state"] for report in server.sync_reports()]
+
+
+# A restored staged/failed report after a power cut (#175)
+
+
+async def _boot_with_restored_report(
+    r: Any, server: Any, clock: Any, state: str, *, switched: bool
+) -> tuple[SyncEngine, Any, Any, Desired]:
+    a, b = r.build(1), r.build(2)
+    await r.deploy(a)
+    if switched:
+        await r.deploy(b)  # `active` switched to b, then the power went
+    target = b if switched else a
+    # Not switched: the report is about a manifest that is still pending.
+    reported = target.manifest_hash if switched else "sha256:" + "cd" * 32
+    saved = Report(state, str(uuid4()), reported)
+    r.db.run(
+        "INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)",
+        ("last_sync_report", json.dumps(asdict(saved)), "2026-11-27T10:00:00+00:00"),
+    )
+    api = DeviceApi(
+        "https://device.example.com",
+        "Signora-Player/1.0.0 (test)",
+        transport=server.transport(),
+    )
+    media = httpx.AsyncClient(transport=server.storage.transport())
+
+    async def resume() -> list[tuple[str, str, str]]:
+        return []
+
+    engine = SyncEngine(
+        api,
+        StubTokens(),  # type: ignore[arg-type]
+        clock,
+        r.cache,
+        r.db,
+        media,
+        resume=resume,
+        active_hash=lambda: r.deployments.active.manifest_hash if r.deployments.active else None,
+    )
+    engine.load()
+    assert engine.check_in_block()["state"] == state
+    return engine, api, media, target
+
+
+@pytest.mark.parametrize("state", ["staged", "failed"])
+async def test_a_restored_report_for_the_confirmed_active_deployment_becomes_idle(
+    rig: Any, server: Any, clock: Any, state: str
+) -> None:
+    async with rig() as r:
+        engine, api, media, target = await _boot_with_restored_report(
+            r, server, clock, state, switched=True
+        )
+        task = asyncio.create_task(engine.run())
+        try:
+            await eventually(lambda: engine.check_in_block()["state"] == "idle")
+            block = engine.check_in_block()
+            assert block["manifestHash"] == target.manifest_hash
+            assert block["errorCode"] is None
+            await eventually(lambda: server.sync_reports())
+            assert server.sync_reports()[-1]["state"] == "active"
+            await asyncio.sleep(0.1)  # persisted in a thread: the next boot restores nothing
+            rows = r.db.run("SELECT value FROM kv WHERE key = 'last_sync_report'")
+            assert json.loads(rows[0][0])["state"] == "active"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await media.aclose()
+            await api.aclose()
+
+
+async def test_a_restored_staged_report_for_a_pending_manifest_stays_staged(
+    rig: Any, server: Any, clock: Any
+) -> None:
+    async with rig() as r:
+        engine, api, media, _target = await _boot_with_restored_report(
+            r, server, clock, "staged", switched=False
+        )
+        task = asyncio.create_task(engine.run())
+        try:
+            await asyncio.sleep(0.1)  # the boot resume has run
+            assert engine.check_in_block()["state"] == "staged"
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            await media.aclose()
+            await api.aclose()

@@ -339,6 +339,7 @@ class SyncEngine:
             return
         try:
             failed = await self._resume()
+            self._confirm_restored(failed)
             for deployment_id, checksum, reason in failed:
                 desired = self._desired
                 unknown = not self._requested  # no check-in answer yet
@@ -355,6 +356,24 @@ class SyncEngine:
             raise
         except Exception:
             log.exception("the boot resume hit an unexpected error")
+
+    def _confirm_restored(self, failed: list[tuple[str, str, str]]) -> None:
+        """A restored `staged` or `failed` report for the deployment that is `active` on disk and
+        that the renderer just confirmed is stale: a power cut hit the activation wait (or the
+        report after it). It becomes the `active` report (sent once, persisted), so the check-in
+        shows `idle` (sync-protocol.md §8.2)."""
+        report, active = self.report, self._active_hash()
+        if (
+            report.state in ("staged", "failed")
+            and report.manifest_hash is not None
+            and report.manifest_hash == active
+            and all(checksum != active for _, checksum, _ in failed)
+        ):
+            self.publish(
+                Report("active", report.deployment_id, report.manifest_hash),
+                urgent=True,
+                persist=True,
+            )
 
     async def _replace_resume(self) -> bool:
         """An activation replaces a boot resume that is still waiting for the renderer: it asks
