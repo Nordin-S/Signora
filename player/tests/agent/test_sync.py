@@ -25,8 +25,9 @@ import pytest
 from signora_agent.api import DeviceApi
 from signora_agent.cache import Cache
 from signora_agent.db import Database
+from signora_agent.ipc import RendererLink
 from signora_agent.pairing import Revoked
-from signora_agent.suspect import MAX_PENDING, RECHECK_AFTER, SuspectFiles
+from signora_agent.suspect import MAX_PENDING, RECHECK_AFTER, RECHECK_OK_AFTER, SuspectFiles
 from signora_agent.sync import (
     CachedManifest,
     Desired,
@@ -34,6 +35,7 @@ from signora_agent.sync import (
     SyncEngine,
     SyncFailure,
 )
+from signora_common.ipc import ItemError
 from signora_common.manifest import AssetRef, manifest_hash
 
 SYNC_STATUS = "/device/v1/sync-status"
@@ -1583,7 +1585,11 @@ async def test_a_file_that_verifies_is_not_hashed_again_within_the_debounce_wind
                 suspects.report(f"sha256:{digest}")
                 await asyncio.sleep(0.01)
             assert calls == [digest]
-            w.clock.t += RECHECK_AFTER + 1
+            w.clock.t += RECHECK_AFTER + 1  # an OK verdict holds for longer than that
+            suspects.report(f"sha256:{digest}")
+            await asyncio.sleep(0.01)
+            assert calls == [digest]
+            w.clock.t += RECHECK_OK_AFTER
             suspects.report(f"sha256:{digest}")
             await eventually(lambda: len(calls) == 2)
         assert w.cache.path(cached.assets[digest]).read_bytes() == data
@@ -1756,16 +1762,29 @@ async def test_reverifying_does_not_block_the_event_loop(world: Any, eventually:
         assert during and during[0] > 1  # the loop kept turning while the hash ran
 
 
-async def test_files_of_active_or_previous_are_not_re_hashed(world: Any, eventually: Any) -> None:
+async def test_a_corrupt_file_that_active_names_is_flagged_after_activation_failed(
+    world: Any, eventually: Any
+) -> None:
     async with world() as w:
         known, fresh = content(1, 3000), content(2, 900)
         known_digest, fresh_digest = w.digest(known), w.digest(fresh)
-        w.engine._protected = lambda: {known_digest}
+        w.engine._protected = lambda: {known_digest}  # active names it, it never played
         seen = spy_on_verify(w)
         attempts = failing_activation(w)
+        original = w.engine._stage
+
+        async def stage(manifest: CachedManifest) -> None:
+            await original(manifest)
+            if len(w.cached) == 1:
+                w.cache.path(manifest.assets[known_digest]).write_bytes(b"y" * len(known))
+
+        w.engine._stage = stage
         w.engine.request(w.publish([known, fresh]), None)
         await eventually(lambda: len(attempts) == 2)
-        assert seen == [fresh_digest]
+        assert sorted(seen) == sorted([known_digest, fresh_digest])
+        assert seen[0] == fresh_digest  # smallest first
+        assert w.cache.path(attempts[1].assets[known_digest]).read_bytes() == known
+        assert downloads_of(w, known_digest) == 2
 
 
 async def test_a_new_desired_stops_the_reverify(world: Any, eventually: Any) -> None:
@@ -1788,3 +1807,25 @@ async def test_a_timeout_does_not_re_verify(world: Any, eventually: Any) -> None
         w.engine.request(w.publish([content(1, 3000)]), None)
         await eventually(lambda: len(attempts) == 2)
         assert seen == []
+
+
+async def test_a_corrupt_file_that_never_played_is_repaired_on_decode_or_open_failed(
+    world: Any, eventually: Any, run_dir: Path
+) -> None:
+    async with world() as w:
+        first, second = content(1, 4000), content(2, 2500)
+        w.engine.request(w.publish([first, second]), None)
+        cached = await staged(w, eventually)
+        link = RendererLink(run_dir / "agent.sock", w.clock)
+        async with suspects_for(w, cached) as suspects:
+            link.on_suspect = suspects.report
+            for data, code in ((first, "decode_failed"), (second, "open_failed")):
+                digest = w.digest(data)
+                w.cache.path(cached.assets[digest]).write_bytes(b"x" * len(data))
+                link._item_error(
+                    ItemError(item_id=uuid4(), checksum=f"sha256:{digest}", code=code, detail=None)
+                )
+                await eventually(lambda d=digest: downloads_of(w, d) == 2)  # type: ignore[misc]
+                await eventually(
+                    lambda d=data: w.cache.path(cached.assets[w.digest(d)]).read_bytes() == d
+                )  # type: ignore[misc]

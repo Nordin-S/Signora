@@ -387,14 +387,12 @@ class SyncEngine:
 
     async def _reverify(self, cached: CachedManifest) -> None:
         """After `activation_failed` (sync-protocol.md §8.2): re-hashes the files of the manifest
-        that never played (not named by `active` or `previous`, which are known to play) and
-        flags a bad one for repair, so the retry downloads it again. A file damaged in the cache
-        before it ever played is not caught by `suspect_file`. Runs once, in threads, a file at a
-        time, only for `all_items_failed` (a renderer problem is not about the files); the caller
-        cancels it when `desired` changes or the engine stops, between chunks."""
+        (smallest first, also those `active` or `previous` name: a file may never have played)
+        and flags a bad one for repair, so the retry downloads it again. Runs once, in
+        threads, a file at a time, only for `all_items_failed` (a renderer problem is not about the
+        files); the caller cancels it when `desired` changes or the engine stops, between chunks."""
         try:
-            known = await blocking("plan", self._protected) or set()
-            known |= await blocking("cache", self._cache.repairs)  # already flagged
+            known = await blocking("cache", self._cache.repairs)  # already flagged
             for ref in sorted(cached.assets.values(), key=lambda ref: ref.size_bytes):
                 if ref.hex in known:
                     continue

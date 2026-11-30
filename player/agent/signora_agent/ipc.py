@@ -227,11 +227,10 @@ class RendererLink:
     def _item_error(self, message: ItemError) -> None:
         self.state.error = ItemErrorReport(message.code, self._clock.now(), message.item_id)
         log.warning("item %s failed to play: %s", message.item_id, message.code)
-        if message.code == "suspect_file":
-            # sync-protocol.md §13: the agent re-hashes that file (suspect.py).
-            log.warning("a file that played before failed; verifying it")
-            if self.on_suspect is not None:
-                self.on_suspect(message.checksum)
+        # sync-protocol.md §13.1: any item error may be a cache fault, also for a file that was
+        # never on screen, so the agent re-hashes that file (suspect.py).
+        if self.on_suspect is not None:
+            self.on_suspect(message.checksum)
 
     async def _ack(self, events: list[PlayEnded]) -> None:
         """Persists what one read brought, then acks it: the ack never goes out before the
