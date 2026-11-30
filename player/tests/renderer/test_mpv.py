@@ -1,4 +1,5 @@
 import asyncio
+import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -6,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from signora_renderer import mpv as mpv_module
-from signora_renderer.mpv import Mpv, MpvError, arguments, board, profile_options
+from signora_renderer.mpv import Mpv, MpvError, arguments, board, profile_options, supported
 
 Args = Callable[[Path], list[str]]
 
@@ -141,3 +142,42 @@ def test_start_removes_a_stale_socket(run_dir: Path, fake_mpv_args: Args) -> Non
         await mpv.stop()
 
     asyncio.run(scenario())
+
+
+def test_arguments_switch_the_builtin_scripts_off() -> None:
+    args = arguments(Path("/tmp/mpv.sock"), None)
+
+    for option in [
+        "--osc=no",
+        "--load-console=no",
+        "--load-stats-overlay=no",
+        "--load-select=no",
+        "--load-auto-profiles=no",
+        "--load-positioning=no",
+        "--load-commands=no",
+    ]:
+        assert option in args
+    assert "--load-console=no" not in arguments(Path("/tmp/mpv.sock"), None, ["--osc=no"])
+
+
+def test_supported_keeps_only_the_options_this_mpv_knows(monkeypatch: pytest.MonkeyPatch) -> None:
+    listing = "Options:\n\n --osc    Flag (default: yes)\n --load-console   Flag\n"
+
+    def run(*_: object, **__: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess([], 0, stdout=listing)
+
+    monkeypatch.setattr(mpv_module.subprocess, "run", run)
+
+    assert supported(["--osc=no", "--load-console=no", "--load-future=no"]) == [
+        "--osc=no",
+        "--load-console=no",
+    ]
+
+
+def test_supported_keeps_everything_when_mpv_cannot_say(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(*_: object, **__: object) -> None:
+        raise FileNotFoundError("mpv")
+
+    monkeypatch.setattr(mpv_module.subprocess, "run", run)
+
+    assert supported(["--osc=no"]) == ["--osc=no"]

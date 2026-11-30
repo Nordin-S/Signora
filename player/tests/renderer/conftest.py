@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from signora_common.ipc import RendererMessage, decode_renderer_message
+from signora_renderer import playback
 from signora_renderer.mpv import arguments
 from signora_renderer.playback import uuid7
 
@@ -227,3 +228,4 @@ def media() -> type[Media]:
 def fast_fake_mpv(monkeypatch: pytest.MonkeyPatch) -> None:
     """The fake mpv plays a second of a test deployment in 50 ms."""
     monkeypatch.setenv("FAKE_MPV_SPEED", "20")
+    monkeypatch.setattr(playback, "IMAGE_SETTLE", 0.03)  # real mpv: 0.5 s
