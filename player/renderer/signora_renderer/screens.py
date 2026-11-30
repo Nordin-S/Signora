@@ -304,16 +304,20 @@ def _footer(canvas: "_Canvas", margin: int, parts: list[str]) -> int:
     font = _font(SANS, round(0.026 * min(canvas.width, canvas.height)))
     width = canvas.width - 2 * margin
     separator = " · "
+    parts = [part for part in parts if part]
     version = parts[-1]
     one_line = separator.join(parts)
     if font.getlength(one_line) <= width:
         lines, prefix = [one_line], one_line.removesuffix(version)
     else:
-        tail = separator + version
-        hostname = _ellipsize(
-            separator.join(parts[1:-1]), font, width - round(font.getlength(tail))
-        )
-        prefix = hostname + separator if parts[1:-1] else ""
+        hostname = separator.join(parts[1:-1])
+        room = width - font.getlength(version + separator)
+        if hostname and room >= font.getlength("…"):
+            prefix = _ellipsize(hostname, font, round(room)) + separator
+        else:
+            prefix = ""
+        # Last resort for an absurdly long version: nothing may cross the right margin.
+        version = _ellipsize(version, font, width)
         lines = [_ellipsize(parts[0], font, width), prefix + version]
     top = canvas.height - margin - _block_height(lines, font)
     canvas.lines("footer", (margin, top), lines, font, MUTED)

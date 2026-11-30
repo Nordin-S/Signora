@@ -203,8 +203,12 @@ def test_footer_is_two_lines_only_when_it_does_not_fit() -> None:
     short = screens.render_idle("Lobby TV", NET, "signora-3fa9c1", "1.0.0", 0)
     portrait = screens.render_idle("Lobby TV", LONG_SSID_NET, "signora-890b89", "1.0.0", 90)
 
+    short_portrait = screens.render_idle("Lobby TV", NET, "signora-3fa9c1", "1.0.0", 90)
+
     one, two = short.boxes["footer"], portrait.boxes["footer"]
     assert (two[3] - two[1]) > 1.5 * (one[3] - one[1])
+    narrow = short_portrait.boxes["footer"]
+    assert narrow[3] - narrow[1] == one[3] - one[1]
 
 
 @pytest.mark.usefixtures("fonts")
@@ -215,6 +219,25 @@ def test_footer_with_a_long_hostname_still_ends_in_the_version(rotation: int) ->
     assert_laid_out(rendered)
     size = rendered.logical_size
     assert rendered.boxes["footer_version"][2] <= size[0] - round(0.08 * min(size))
+
+
+@pytest.mark.usefixtures("fonts")
+def test_footer_with_an_absurdly_long_version_stays_inside_the_margin() -> None:
+    rendered = screens.render_idle("Lobby TV", LONG_SSID_NET, "signora-890b89", "9" * 80, 90)
+
+    assert_laid_out(rendered)
+    size = rendered.logical_size
+    assert rendered.boxes["footer_version"][2] <= size[0] - round(0.08 * min(size))
+
+
+@pytest.mark.usefixtures("fonts")
+def test_footer_without_a_hostname_has_no_dangling_separator() -> None:
+    rendered = screens.render_idle("Lobby TV", LONG_SSID_NET, "", "1.0.0", 90)
+
+    with_host = screens.render_idle("Lobby TV", LONG_SSID_NET, "h", "1.0.0", 90)
+    # No hostname, no separator before the version: it starts earlier than with a 1-char host.
+    left, with_left = rendered.boxes["footer_version"][0], with_host.boxes["footer_version"][0]
+    assert left < with_left - 5
 
 
 @pytest.mark.usefixtures("fonts")
