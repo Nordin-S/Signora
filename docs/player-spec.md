@@ -464,6 +464,8 @@ Pillow renders PNGs at 1920×1080, the mode the image forces (§2.5; mpv scales 
 | Standby | The Signora wallpaper, full screen. In portrait (rotation 90 or 270) the logo centred on the navy background, since the landscape wallpaper does not fit. It takes the rotation of the last `show_idle` (landscape before any `show_idle` since the last pairing screen). A full-screen PNG, so mpv's video output stays up and never uncovers the console. Shown for `show_black` (the IPC message and the `black` status keep their names): a wipe, between pairing and the first check-in, a first deployment that failed, the first start with nothing valid |
 | Fallback | The organization fallback image (from cache), else the standby screen |
 
+The footer (network line, hostname, player version) is one line when it fits. When it does not (a long Wi-Fi name or hostname, more likely at the 1080 px portrait width, #179), it is two: the network line, then hostname and version. Only the network line and the hostname are cut short with an ellipsis, never the version.
+
 The screens never show a terminal, a stack trace or a dialog.
 
 ### 7.5 Startup and watchdog
