@@ -235,6 +235,7 @@ class SyncEngine:
         self._wake = asyncio.Event()  # desired or the config fallback changed
         self._done: str | None = None  # the manifest hash that is cached and handed on
         self._stale = False  # a cached file awaits repair: plan the idle manifest again
+        self._promoted: Report | None = None  # see _confirm_restored
         self._quiet = False  # a cache repair runs: no reports (sync-protocol.md §13.1)
         self._fb_key: str | None = None  # the config fallback being tried, and its backoff
         self._fb_backoff: Backoff | None = None
@@ -339,6 +340,7 @@ class SyncEngine:
             return
         try:
             failed = await self._resume()
+            await self._confirm_restored(failed)
             for deployment_id, checksum, reason in failed:
                 desired = self._desired
                 unknown = not self._requested  # no check-in answer yet
@@ -355,6 +357,33 @@ class SyncEngine:
             raise
         except Exception:
             log.exception("the boot resume hit an unexpected error")
+
+    async def _confirm_restored(self, failed: list[tuple[str, str, str]]) -> None:
+        """A restored `staged` or `failed` report for the deployment that is `active` on disk and
+        that the renderer just confirmed is stale: a power cut hit the activation wait (or the
+        report after it). It becomes the `active` report (sent once, persisted, attempts
+        forgotten), so the check-in shows `idle` (sync-protocol.md §8.2). The counters stay."""
+        report, active = self.report, self._active_hash()
+        if not (
+            report.state in ("staged", "failed")
+            and report.manifest_hash is not None
+            and report.manifest_hash == active
+            and all(checksum != active for _, checksum, _ in failed)
+        ):
+            return
+        promoted = replace(report, state="active", error_code=None, error_message=None)
+        await blocking(
+            "sync backoff", self._forget_attempts, Desired(report.deployment_id or "", active)
+        )
+        if self.report is not report or self._active_hash() != active:
+            return  # a sync published or switched meanwhile: its report is newer
+        quiet, self._quiet = self._quiet, False  # a cache repair must not swallow this
+        try:
+            self.publish(promoted, urgent=True, persist=True)
+        finally:
+            self._quiet = quiet
+        if quiet:
+            self._promoted = promoted  # the repair restores its `before`: this one instead
 
     async def _replace_resume(self) -> bool:
         """An activation replaces a boot resume that is still waiting for the renderer: it asks
@@ -405,6 +434,7 @@ class SyncEngine:
         refetch = self._stale and self._at(desired)
         self._stale = False  # a flag set during this run sets it again
         before = self.report
+        self._promoted = None
         self._quiet = refetch
         try:
             cached = await self._run_one(run)
@@ -416,7 +446,7 @@ class SyncEngine:
         if refetch:
             # The repaired files are where the deployment on disk and on screen expects them.
             await blocking("sync backoff", self._forget_attempts, desired)
-            self.report = before
+            self.report = self._promoted or before
             return
         cut = await self._replace_resume()
         handed_on = False
