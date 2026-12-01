@@ -266,29 +266,7 @@ class Downloader:
         ref: AssetRef,
         progress: Callable[[int], None],
     ) -> int:
-        flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
-        flags |= os.O_APPEND if have else os.O_TRUNC
-        file = os.fdopen(os.open(part, flags, 0o640), "ab" if have else "wb")
-        unsynced = 0
-        try:
-            # Raw bytes: hashed as stored, whatever Content-Encoding says.
-            async for chunk in response.aiter_raw(CHUNK_SIZE):
-                have += len(chunk)
-                if have > ref.size_bytes:
-                    raise _Mismatch  # more than the manifest says
-                file.write(chunk)
-                digest.update(chunk)
-                progress(have)
-                unsynced += len(chunk)
-                if unsynced >= SYNC_EVERY:
-                    file.flush()
-                    await blocking("fsync part", os.fsync, file.fileno())
-                    unsynced = 0
-            file.flush()
-            await blocking("fsync part", os.fsync, file.fileno())
-        finally:
-            file.close()
-        return have
+        return await stream_to_part(response, part, have, digest, ref.size_bytes, progress)
 
     def _commit(self, ref: AssetRef, part: Path) -> None:
         """Verified: rename into place, persist the entries, then index (sync-protocol.md §7)."""
@@ -296,6 +274,42 @@ class Downloader:
         fsync_dir(self._cache.media_dir)
         fsync_dir(self._cache.tmp_dir)
         self._cache.add(ref)
+
+
+async def stream_to_part(
+    response: httpx.Response,
+    part: Path,
+    have: int,
+    digest: Digest,
+    size: int,
+    progress: Callable[[int], None],
+) -> int:
+    """Appends the response body to `part` (which holds `have` bytes, hashed in `digest`; a
+    fresh part when `have` is 0), fsyncing every 16 MiB and at the end. Raises `_Mismatch` when
+    more than `size` bytes arrive. Returns the bytes now in the part."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    flags |= os.O_APPEND if have else os.O_TRUNC
+    file = os.fdopen(os.open(part, flags, 0o640), "ab" if have else "wb")
+    unsynced = 0
+    try:
+        # Raw bytes: hashed as stored, whatever Content-Encoding says.
+        async for chunk in response.aiter_raw(CHUNK_SIZE):
+            have += len(chunk)
+            if have > size:
+                raise _Mismatch  # more than expected
+            file.write(chunk)
+            digest.update(chunk)
+            progress(have)
+            unsynced += len(chunk)
+            if unsynced >= SYNC_EVERY:
+                file.flush()
+                await blocking("fsync part", os.fsync, file.fileno())
+                unsynced = 0
+        file.flush()
+        await blocking("fsync part", os.fsync, file.fileno())
+    finally:
+        file.close()
+    return have
 
 
 # One read per `blocking` call: no single call grows with the file, so the watchdog (120 s) never
