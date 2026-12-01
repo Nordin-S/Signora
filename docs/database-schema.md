@@ -549,7 +549,7 @@ CREATE TABLE player_release (
   storage_key      text NOT NULL,                -- releases/signora-player-{version}-linux-aarch64.tar.zst
   sha256           text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
   size_bytes       bigint NOT NULL,
-  signature        text NOT NULL,                -- base64 Ed25519, produced in CI (sync-protocol.md §12)
+  signature        text NOT NULL,                -- base64 Ed25519, signed offline (D28, sync-protocol.md §12)
   signing_key_id   text NOT NULL,
   status           text NOT NULL DEFAULT 'uploaded' CHECK (status IN ('uploaded','current','retired')),
   notes            text NULL,

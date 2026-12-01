@@ -425,7 +425,7 @@ Details of the three endpoints (M3):
 | POST | `/api/v1/system/player-releases` | `{ version, sha256, sizeBytes, signature, signingKeyId, notes }` → returns a presigned PUT for the artifact |
 | POST | `/api/v1/system/player-releases/{id}/publish` | Verify the object exists and its size matches, then make it `current` (previous current → `retired`) |
 
-CI builds and signs the artifact and emits `release.json` with the fields above. A platform admin publishes it from the dashboard's System page: the page reads `release.json`, PUTs the artifact straight to R2, then calls publish. CI never holds server credentials, and the server never holds the signing key (player-spec.md §9).
+The release machine builds and signs the artifact offline and emits `release.json` with the fields above (D28, player-spec.md §9). A platform admin publishes it from the dashboard's System page: the page reads `release.json`, PUTs the artifact straight to R2, then calls publish. The signing machine needs no server credentials, and the server never holds the signing key (player-spec.md §9).
 
 ### 4.8 Dashboard
 
