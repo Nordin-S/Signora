@@ -3,6 +3,13 @@
 # release bundle, the units from player/systemd/, signora.toml and the wallpaper into files/
 # first.
 install -d -m 0755 "${ROOTFS_DIR}/usr/lib/signora/bootstrap-release" "${ROOTFS_DIR}/etc/signora"
+# Release public keys (D28, player-spec.md §9): the agent accepts a signature by any key here.
+# The build script validated them and put them in files/release-keys/ (none on a dev image).
+install -d -m 0755 "${ROOTFS_DIR}/etc/signora/release-keys"
+for key in files/release-keys/*.pub; do
+	[ -e "$key" ] || continue
+	install -m 0644 "$key" "${ROOTFS_DIR}/etc/signora/release-keys/"
+done
 install -m 0644 files/signora-player.tar.zst "${ROOTFS_DIR}/tmp/signora-player.tar.zst"
 install -m 0755 files/update-guard.sh files/firstboot.sh "${ROOTFS_DIR}/usr/lib/signora/"
 
