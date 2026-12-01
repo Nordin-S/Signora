@@ -14,7 +14,7 @@ A STRIDE pass over Signora's MVP design (technical-blueprint.md §8). It lists w
 | **Code execution on devices** | Player releases, the mpv invocation, the agent's file handling | Turns a screen into a foothold in the venue's network. |
 | Device private keys | `/var/lib/signora/identity/device_key.pem`, one per device | Proves a device's identity; lets its holder fetch that device's content and report as it. |
 | Device access tokens | Agent memory; `sha256` in `device_access_token` | 15-minute bearer credential for the device API. |
-| Release signing key | CI secret, release workflow only | Signs the code every device runs. |
+| Release signing keys | Primary: passphrase-encrypted file on the release machine. Recovery: offline only (D28) | Sign the code every device runs. |
 | Dashboard sessions | `__Host-signora` cookie | Act as a user: deploy content, claim and revoke devices. |
 | Tenant data | PostgreSQL, R2 | Media, playlists, device inventory, proof of play, audit log. |
 | Server secrets | `./secrets/` on the host: database passwords, R2 key, OIDC client secret, tunnel token | Each opens a whole plane: the tunnel token alone lets its holder answer device requests (§4.7). |
@@ -55,7 +55,7 @@ flowchart LR
   B -->|B4 presigned PUT| R2[(R2)]
   AG -->|B4 presigned GET| R2
   WK <-->|untrusted media| R2
-  CI[CI release workflow<br/>signing key] -->|B5 signed bundle| R2
+  REL[Release machine<br/>offline signing key] -->|B5 signed bundle| R2
   API --> IDP[OIDC provider]
 ```
 
@@ -65,7 +65,7 @@ flowchart LR
 | B2 | Device → API | Unauthenticated pairing and token calls; token-authenticated device calls | Everything a device sends is untrusted input, including what a paired device sends |
 | B3 | Cloudflare → API | All public traffic, over the tunnel | The API trusts `CF-Connecting-IP` because only `cloudflared` reaches it |
 | B4 | Clients → object storage | Presigned PUT (uploads) and GET (media, releases) | Short-lived, scoped URLs; devices verify every file's checksum |
-| B5 | CI → devices | Release bundles | Devices trust only the release signature, never the server |
+| B5 | Release machine → devices | Release bundles | Devices trust only the release signature, never the server |
 | B6 | Agent ↔ renderer | Local IPC | The renderer runs with fewer rights than the agent and writes only `screens/` |
 
 ## 4. Threats
@@ -132,9 +132,9 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | --- | --- | --- | --- | --- |
 | REL-1 | T, E | A compromised server pushes code | The device installs only bundles signed with a key the server never holds, checked against public keys in the read-only image (sync-protocol.md §12) | Covered |
 | REL-2 | T, E | A signed bundle with `../` or absolute paths, or links, writes outside its release directory | Extract with Python's `tarfile` `filter="data"`, into the release's own temporary directory | **Gap G11** |
-| REL-3 | T | The signing key leaks from CI | Key held only in a protected `release` environment (required reviewer, `main` tags only); workflow actions pinned by SHA (already true in CI) | **Gap G11** |
+| REL-3 | T | The signing key leaks from the release machine | Signed offline, never in CI or on the server (D28): the primary key is a passphrase-encrypted file outside the repository and is decrypted only while `sign-release.sh` runs; the script signs only a clean build of a tagged commit; the recovery key stays offline | **Gap G11** |
 | REL-4 | T | A compromised server or platform admin rolls devices back to an old, vulnerable signed release, or withholds updates | The signature covers the version, but devices accept any signed version | Accepted (R3) |
-| REL-5 | T | Compromise of the release key itself | Rotating or revoking a key needs a new image (keys live in the read-only root) | Accepted (R4) |
+| REL-5 | T | Loss or compromise of the release key itself | A lost primary key is replaced by the offline recovery key, whose public key is already in every image (D28). Revoking a leaked key needs a new image (keys live in the read-only root) | Accepted (R4) |
 | REL-6 | D | A broken release bricks screens | Update guard rolls back unconfirmed releases (D14) | Covered |
 
 ### 4.6 Physical device (M1, M5)
@@ -180,7 +180,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | G8 | DEV-5 | Playback events must match an item of a deployment assigned to the device; others are rejected and counted | api-spec.md §8.6 | M4 (#117) |
 | G9 | MEDIA-1 | `ffprobe`/`ffmpeg` with `-protocol_whitelist file` and `-format_whitelist` (the allowed upload formats); only the JPEG, PNG and WebP libvips loaders, untrusted ones blocked; CPU and memory limits on the worker, a timeout on every run (`processing_timeout`, not retried) | infrastructure.md §4.1 | M2 |
 | G10 | MEDIA-5 | Device-side validation of every manifest value used in a path or an mpv option | sync-protocol.md §6.2; player-spec.md §7.3 | M1 (agent paths), M4 (renderer, #121: closed) |
-| G11 | REL-2, REL-3 | Safe tar extraction; signing key only in a protected `release` environment | player-spec.md §9; sync-protocol.md §12 | M6 |
+| G11 | REL-2, REL-3 | Safe tar extraction; offline signing with an encrypted primary key and an offline recovery key (D28) | player-spec.md §9; sync-protocol.md §12 | M6 |
 | G12 | PHYS-3 | Production images: no getty on any VT or serial console, `NAutoVTs=0`, every account locked | player-spec.md §2.1 | M5 (#147 builds it; closed when #149 proves it on the Pi) |
 | G13 | WEB-3 | Security headers on every response, CSP on the SPA | api-spec.md §2 | M1 (#34) |
 | G14 | OPS-1 | `cloudflared` reads the tunnel token from a Docker secret (`TUNNEL_TOKEN_FILE`) | infrastructure.md §3 | M7 |
@@ -192,7 +192,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | R1 | **Physical access compromises that device.** The SD card holds the private key and Wi-Fi profiles in the clear, and its boot and root files can be changed. | Raspberry Pi 4 has no TPM; secure boot and disk encryption add provisioning cost the MVP cannot carry. The damage is limited to one device's identity, revocable at once, and to its venue's Wi-Fi (recommend an isolated screen network). | Pi 5 secure boot is evaluated, or devices go into unattended public spaces |
 | R2 | **The server is the authority for content.** A compromised server, database, tunnel or Cloudflare account can change what screens show (not the code they run). | End-to-end content signing would need a second key outside the server for every publish. | Customers need content integrity independent of the operator |
 | R3 | **Release downgrade and freeze.** A compromised server or platform admin can make devices install an older signed release, or withhold updates. | Needs a signed minimum version or TUF-style metadata. Only signed code can run, so the exposure is limited to known-vulnerable old releases. | Before the first release with a security fix |
-| R4 | **Release key compromise needs re-imaging.** Public keys live in the read-only image. | A remote key-revocation path is complex; the key is guarded by a protected CI environment (G11). | Fleet size makes re-imaging impractical |
+| R4 | **Release key compromise needs re-imaging.** Public keys live in the read-only image. | A remote key-revocation path is complex. The primary key is encrypted and used offline, and the recovery key covers its loss (G11, D28). | Fleet size makes re-imaging impractical |
 | R5 | **Device reports are self-asserted.** A compromised device can forge its own proof of play and health. | No hardware attestation on a Pi. It cannot forge another device's reports (G8). | Proof of play is used for billing |
 | R6 | **Media URLs outlive revocation** by up to 15 minutes. | The media is public screen content. | Confidential content appears on screens |
 | R7 | **Pairing trusts the person at the screen and the Admin.** A passer-by cannot claim a screen, but an Admin can claim the wrong screen or be phished with a sticker. | Single-organization MVP: Admins are trusted insiders, and the claimed name shows on screen right away. | Multi-tenant SaaS (codes then cross organizations) |
