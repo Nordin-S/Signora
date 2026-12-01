@@ -81,6 +81,8 @@ class ReleaseState:
     pending: str | None = None
     pending_since: str | None = None
     failed: dict[str, tuple[str, str]] = field(default_factory=dict)  # version → (at, reason)
+    # Versions whose `at` the guard stamped before the clock was set (`clockSynced: false`).
+    unsynced: set[str] = field(default_factory=set)
 
     def to_json(self) -> bytes:
         document = {
@@ -90,6 +92,7 @@ class ReleaseState:
             "pendingSince": self.pending_since,
             "failed": {
                 version: {"at": at, "reason": reason}
+                | ({"clockSynced": False} if version in self.unsynced else {})
                 for version, (at, reason) in self.failed.items()
             },
         }
@@ -98,6 +101,8 @@ class ReleaseState:
     def failed_recently(self, version: str, now: datetime) -> bool:
         """True when `version` failed within the last 24 h (either side of `now`: a device clock
         that was behind when the failure was written must not block an update for good)."""
+        if version in self.unsynced and version in self.failed:
+            return True  # stamped with a wrong clock: recent until the agent restamps it
         entry = self.failed.get(version)
         at = _parse_time(entry[0]) if entry else None
         return at is not None and abs(now - at) < FAILED_RETRY_AFTER
@@ -111,8 +116,15 @@ class ReleaseState:
                 newest = (parsed, version, at)
         return (newest[1], newest[2]) if newest else None
 
+    def restamp_unsynced(self, now: datetime) -> None:
+        """Gives the guard's unsynced entries the time `now`, which the caller knows is right."""
+        for version in self.unsynced & self.failed.keys():
+            self.failed[version] = (utc(now), self.failed[version][1])
+        self.unsynced.clear()
+
     def record_failure(self, version: str, reason: str, now: datetime) -> None:
         self.failed[version] = (utc(now), reason)
+        self.unsynced.discard(version)
         while len(self.failed) > MAX_FAILED_ENTRIES:
             oldest = min(self.failed, key=lambda v: _parse_time(self.failed[v][0]) or now)
             del self.failed[oldest]
@@ -137,6 +149,7 @@ def read_state(path: Path) -> ReleaseState:
 
     since = data.get("pendingSince")
     failed: dict[str, tuple[str, str]] = {}
+    unsynced: set[str] = set()
     raw = data.get("failed")
     for version, entry in raw.items() if isinstance(raw, dict) else ():
         if (
@@ -146,12 +159,15 @@ def read_state(path: Path) -> ReleaseState:
             and isinstance(entry.get("reason"), str)
         ):
             failed[version] = (entry["at"], entry["reason"][:64])
+            if entry.get("clockSynced") is False:
+                unsynced.add(version)
     return ReleaseState(
         name("current"),
         name("previous"),
         name("pending"),
         since if isinstance(since, str) else None,
         failed,
+        unsynced,
     )
 
 

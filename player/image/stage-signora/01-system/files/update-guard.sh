@@ -19,13 +19,19 @@ releases=${SIGNORA_RELEASES:-/var/lib/signora/releases}
 timeout=${SIGNORA_GUARD_TIMEOUT:-180}
 state=$releases/state.json
 
+switched=0
+# Where systemd-timesyncd says the clock is set (a read-only root boots with the image's date).
+synced_file=${SIGNORA_GUARD_SYNCED_FILE:-/run/systemd/timesync/synchronized}
+
 log() { echo "update-guard: $*"; }
 
-# A release directory name is one plain path component (what the agent checks, too).
+# A release directory name is MAJOR.MINOR.PATCH, as the agent writes and checks it (the bootstrap
+# release is named after its VERSION file, too). Nothing else is ever used in a path.
 safe_name() {
 	case $1 in
-	'' | . | .. | .* | */* | *[!A-Za-z0-9._-]*) return 1 ;;
+	'' | *[!0-9.]*) return 1 ;;
 	esac
+	echo "$1" | grep -Eq '^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
 }
 
 # Replaces state.json with the output of `jq <args>` run on it.
@@ -45,6 +51,7 @@ switch_current() {
 	ln -s "$1" "$releases/.current.guard.tmp"
 	mv -T "$releases/.current.guard.tmp" "$releases/current"
 	sync "$releases"
+	switched=1
 }
 
 [ -f "$state" ] || { log "no state.json: no trial"; exit 0; }
@@ -89,24 +96,32 @@ fi
 # Timeout: roll back to `previous` as state.json names it (never the other way round).
 log "release $pending was not confirmed in ${timeout}s; rolling back"
 stuck=0
-if safe_name "$previous" && [ -d "$releases/$previous" ]; then
+if safe_name "$previous" && [ -x "$releases/$previous/bin/signora-agent" ]; then
 	switch_current "$previous"
 else
 	stuck=1
 	log "ERROR: no release to go back to (previous='$previous'); leaving the links as they are"
 fi
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# An entry stamped before the clock was set carries `clockSynced: false`: the agent restamps it
+# (sync-protocol.md §12), or its 24 h window would start at a wrong date.
+synced=true
+[ -e "$synced_file" ] || synced=false
 # Records the failure (the 16 newest, as the agent keeps them) and ends the trial. `current` in
 # state.json follows the link, so it changes only after a rollback.
-write_state --arg v "$pending" --arg at "$now" --argjson stuck "$stuck" --arg prev "$previous" '
+write_state --arg v "$pending" --arg at "$now" --argjson stuck "$stuck" --argjson synced "$synced" --arg prev "$previous" '
 	.failed = ((.failed | if type == "object" then . else {} end)
 		| with_entries(select(.value | type == "object"))
-		| . + {($v): {at: $at, reason: "health_timeout"}}
+		| . + {($v): ({at: $at, reason: "health_timeout"}
+			+ (if $synced then {} else {clockSynced: false} end))}
 		| to_entries | sort_by(.value.at) | .[-16:] | from_entries)
 	| (if $stuck == 0 then .current = $prev else . end)
 	| .pending = null | .pendingSince = null'
 log "release $pending marked failed (health_timeout)"
-# The services keep running the bad release until restarted (the boot after a cut does it too).
-systemctl restart --no-block signora-renderer.service signora-agent.service ||
-	log "WARNING: could not restart the services"
+# Restart only when `current` moved: otherwise the running release is the one the link names,
+# and a restart would blank the screen for nothing. (After a cut the boot restarts everything.)
+if [ "$switched" = 1 ]; then
+	systemctl restart --no-block signora-renderer.service signora-agent.service ||
+		log "WARNING: could not restart the services"
+fi
 exit "$stuck"

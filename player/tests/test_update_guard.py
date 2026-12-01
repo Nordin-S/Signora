@@ -53,6 +53,8 @@ class Player:
         self.stub = root / "stub"
         root.mkdir(parents=True, exist_ok=True)
         self.releases.mkdir()
+        self.synced = root / "synchronized"
+        self.synced.touch()  # the clock is set; a test removes the file
         self.stub.mkdir()
         real = self.stub / "real"
         real.mkdir()
@@ -72,6 +74,9 @@ class Player:
         directory = self.releases / version
         (directory / "bin").mkdir(parents=True)
         (directory / "VERSION").write_text(version)
+        agent = directory / "bin" / "signora-agent"
+        agent.write_text("#!/bin/sh\n")
+        agent.chmod(0o755)
 
     def link(self, name: str, version: str) -> None:
         (self.releases / name).symlink_to(version)
@@ -109,6 +114,7 @@ class Player:
             "REAL_BIN": str(self.stub / "real"),
             "SIGNORA_RELEASES": str(self.releases),
             "SIGNORA_GUARD_TIMEOUT": str(timeout),
+            "SIGNORA_GUARD_SYNCED_FILE": str(self.synced),
             "CUT_AT": str(cut_at),
             "CONFIRM_AFTER": str(confirm_after),
             "CONFIRM_VERSION": "1.1.0",
@@ -259,6 +265,7 @@ def test_rollback_requested_before_the_link_switch(player: Player) -> None:
     result = player.run()
     assert result.returncode == 0, result.stderr
     assert player.sleeps == 0  # nothing is on trial
+    assert not player.restarted()  # the running release stays; no blank screen
     assert player.target("current") == "1.0.0"
     assert not any(call.startswith("ln ") for call in player.calls)  # the link was left alone
     state = player.state()
@@ -275,6 +282,7 @@ def test_missing_previous_never_dangles_current(player: Player) -> None:
     assert result.returncode == 1
     assert "no release to go back to" in result.stdout
     assert player.target("current") == "1.1.0"  # left as it was, not pointed at nothing
+    assert not player.restarted()
     state = player.state()
     assert state["pending"] is None and state["current"] == "1.1.0"
     assert state["failed"]["1.1.0"]["reason"] == "health_timeout"
@@ -354,3 +362,41 @@ def test_a_cut_before_every_command_still_converges(tmp_path: Path, scenario: st
         else:
             assert state["failed"] == {}, f"cut {cut}"
         assert (player.releases / expected).is_dir()
+
+
+@pytest.mark.parametrize("previous", ["current", "tmp", "1.0", "01.0.0", ".", "1.0.0/"])
+def test_previous_must_be_a_version(player: Player, previous: str) -> None:
+    player.trial()
+    for name in ("current", "tmp", "1.0", "01.0.0"):  # directories that look like releases
+        (player.releases / name / "bin").mkdir(parents=True, exist_ok=True)
+        agent = player.releases / name / "bin" / "signora-agent"
+        agent.write_text("x")
+        agent.chmod(0o755)
+    state = player.state()
+    state["previous"] = previous
+    (player.releases / "state.json").write_text(json.dumps(state))
+    assert player.run().returncode == 1
+    assert player.target("current") == "1.1.0"
+    assert player.state()["pending"] is None
+
+
+def test_previous_without_an_executable_agent_is_refused(player: Player) -> None:
+    player.trial()
+    (player.releases / "1.0.0" / "bin" / "signora-agent").chmod(0o644)
+    assert player.run().returncode == 1
+    assert player.target("current") == "1.1.0"
+    assert not player.restarted()
+
+
+def test_an_unsynced_clock_is_recorded_on_the_failure(player: Player) -> None:
+    player.trial()
+    player.synced.unlink()
+    assert player.run().returncode == 0
+    entry = player.state()["failed"]["1.1.0"]
+    assert entry["clockSynced"] is False and entry["reason"] == "health_timeout"
+
+
+def test_a_synced_clock_leaves_no_flag(player: Player) -> None:
+    player.trial()
+    assert player.run().returncode == 0
+    assert "clockSynced" not in player.state()["failed"]["1.1.0"]

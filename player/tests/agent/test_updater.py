@@ -867,3 +867,58 @@ async def test_a_pending_release_that_is_not_running_gets_the_guard_started(
         await task
 
     assert started == 1
+
+
+async def test_a_pending_release_that_is_running_gets_the_guard_started(make_rig: Any) -> None:
+    """Killed between the link switch and the guard's start: the new agent starts it."""
+    rig = make_rig()
+    write_state(rig.releases / "state.json", ReleaseState(OLD, None, OLD, "2026-11-20T10:00:00Z"))
+    started = 0
+
+    async def start_guard() -> None:
+        nonlocal started
+        started += 1
+
+    rig.updater._start_guard = start_guard
+    task = asyncio.create_task(rig.updater.run())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert started == 1
+
+
+def write_unsynced(rig: Rig) -> None:
+    state = ReleaseState(OLD, None, None, None, {NEW: ("1970-01-01T00:01:00Z", "health_timeout")})
+    state.unsynced.add(NEW)
+    write_state(rig.releases / "state.json", state)
+
+
+async def test_an_unsynced_failure_blocks_the_retry_until_the_clock_is_set(
+    make_rig: Any,
+) -> None:
+    rig = make_rig()
+    write_unsynced(rig)
+    rig.publish(bundle())
+    rig.updater._clock_synced = lambda: False
+
+    await rig.attempt()  # its stamp is from 1970, but it just failed: still recent
+    assert rig.current() == OLD and rig.fetches() == 0
+    assert rig.state().unsynced == {NEW}
+
+
+async def test_an_unsynced_failure_is_restamped_when_the_clock_is_set(make_rig: Any) -> None:
+    rig = make_rig()
+    write_unsynced(rig)
+    rig.publish(bundle())
+    rig.updater._clock_synced = lambda: True
+
+    await rig.attempt()  # restamped to now (2026-11-20 10:00): recent, not retried
+    state = rig.state()
+    assert rig.current() == OLD and rig.fetches() == 0
+    assert state.unsynced == set()
+    assert state.failed[NEW][0].startswith("2026-11-20T10:00")
+
+    rig.clock.t += 25 * 3600  # a day later the normal window applies
+    await rig.attempt()
+    assert rig.current() == NEW
