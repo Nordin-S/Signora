@@ -23,7 +23,7 @@ test('every main section opens from the navigation without horizontal scroll', a
   // Only the navigation for this width is visible: the bottom bar on phones, the sidebar on desktop.
   const nav = page.getByRole('navigation', { name: 'Main' })
 
-  for (const item of navItems) {
+  for (const item of navItems.filter((i) => !i.platformOnly)) {
     if (isMobile && !item.phonePrimary) {
       await nav.getByRole('button', { name: 'More' }).click()
       await page.getByRole('dialog', { name: 'More' }).getByRole('link', { name: item.label }).click()

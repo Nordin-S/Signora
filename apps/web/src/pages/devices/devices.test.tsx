@@ -82,6 +82,25 @@ describe('device list', () => {
     expect(screen.getAllByText('Online')).not.toHaveLength(0)
   })
 
+  it('flags a device whose player update failed', async () => {
+    const failed = { pendingVersion: null, failedVersion: '1.2.0', failedAt: '2026-12-01T09:00:00.000Z' }
+    stubApi({
+      'GET /api/v1/devices': () =>
+        json({
+          items: [
+            listItem({ id: 'a', name: 'Failing TV', player: { version: '1.1.0', updateState: failed } }),
+            listItem({ id: 'b', name: 'Fine TV' }),
+          ],
+          nextCursor: null,
+        }),
+    })
+    renderApp('/devices')
+
+    await screen.findAllByRole('link', { name: /Failing TV/ })
+    // A card and a table row.
+    expect(screen.getAllByText('Update failed')).toHaveLength(2)
+  })
+
   it('says whether a device with a deployment is in sync', async () => {
     const desired = (status: 'active' | 'downloading'): NonNullable<DeviceListItem['desired']> => ({
       deploymentId: 'd',

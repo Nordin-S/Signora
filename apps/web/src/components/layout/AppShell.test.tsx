@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -22,7 +22,7 @@ describe('AppShell', () => {
   it('lists every section in the sidebar', async () => {
     await renderAt('/')
     const links = within(navs().sidebar).getAllByRole('link')
-    expect(links.map((link) => link.textContent)).toEqual(navItems.map((item) => item.label))
+    expect(links.map((link) => link.textContent)).toEqual(navItems.filter((i) => !i.platformOnly).map((item) => item.label))
   })
 
   it('shows phone-primary sections in the bottom bar and the rest behind More', async () => {
@@ -34,7 +34,7 @@ describe('AppShell', () => {
     await userEvent.click(within(bottomBar).getByRole('button', { name: 'More' }))
     const sheet = await screen.findByRole('dialog', { name: 'More' })
     const more = within(sheet).getAllByRole('link').map((link) => link.textContent)
-    expect(more).toEqual(navItems.filter((i) => !i.phonePrimary).map((i) => i.label))
+    expect(more).toEqual(navItems.filter((i) => !i.phonePrimary && !i.platformOnly).map((i) => i.label))
   })
 
   it('navigates from the More sheet and closes it', async () => {
@@ -53,6 +53,18 @@ describe('AppShell', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Playlists' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(within(navs().bottomBar).getByRole('button', { name: 'More' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('shows System to platform admins only', async () => {
+    await renderAt('/')
+    expect(within(navs().sidebar).queryByRole('link', { name: 'System' })).not.toBeInTheDocument()
+    vi.unstubAllGlobals()
+    stubMe({ ...owner, user: { ...owner.user, isPlatformAdmin: true } })
+    cleanup()
+    await renderAt('/')
+    expect(within(navs().sidebar).getByRole('link', { name: 'System' })).toHaveAttribute('href', '/system')
+    await userEvent.click(within(navs().bottomBar).getByRole('button', { name: 'More' }))
+    expect(within(await screen.findByRole('dialog', { name: 'More' })).getByRole('link', { name: 'System' })).toBeInTheDocument()
   })
 
   it('marks only the current section as active', async () => {
