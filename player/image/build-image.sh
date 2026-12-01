@@ -14,9 +14,17 @@
 #   IMAGE_FLAVOR=dev        development image: SSH with --ssh-key only, passwordless sudo for
 #                           user signora-dev, a getty on tty2, allow_insecure_http = true.
 #     --ssh-key FILE        public key for signora-dev (required for dev)
+#     --release-key FILE    dev only, repeatable: an extra release public key (PEM, Ed25519) for
+#                           testing self-update with a throwaway key; the key ID is the file name
+#                           without .pub (player-spec.md §9)
+#
+# Release keys (D28): every player/image/release-keys/*.pub goes to
+# /etc/signora/release-keys/<keyId>.pub. A production image needs at least two (the primary and
+# the recovery key) and refuses to build with fewer; a dev image takes whatever is there (zero
+# or more) plus the --release-key files.
 #
 # Writes signora-player-<imageVersion>[-dev]-arm64.img.xz, its .sha256 and the package list
-# (.info). Needs Docker (privileged containers), git, sha256sum and qemu-user binfmt for
+# (.info). Needs Docker (privileged containers), git, openssl, sha256sum and qemu-user binfmt for
 # aarch64 with the F flag on an x86 host. Takes about 40 minutes.
 set -euo pipefail
 
@@ -24,7 +32,7 @@ set -euo pipefail
 PIGEN_REPO=https://github.com/RPi-Distro/pi-gen
 PIGEN_COMMIT=c0d2c9f2cffc08bc56850b0a3eb23178f4226e8a
 
-usage() { sed -n '2,20p' "$0" >&2; exit 2; }
+usage() { sed -n '2,30p' "$0" >&2; exit 2; }
 [ $# -ge 2 ] || usage
 version=$1 bundle=$2
 shift 2
@@ -35,6 +43,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 player=$(cd "$here/.." && pwd)
 output=$player/dist
 ssh_key= country=
+extra_keys=()
 while [ $# -gt 0 ]; do
   case "$1" in --*) [ $# -ge 2 ] || usage ;; esac
   case "$1" in
@@ -43,11 +52,32 @@ while [ $# -gt 0 ]; do
     --output) output=$2; shift 2 ;;
     --wifi-country) country=$2; shift 2 ;;
     --ssh-key) ssh_key=$2; shift 2 ;;
+    --release-key) extra_keys+=("$2"); shift 2 ;;
     *) usage ;;
   esac
 done
 
 fail() { echo "build-image: $*" >&2; exit 1; }
+
+# The release public keys the image trusts: <keyId>.pub files, each a valid Ed25519 public key
+# with a key ID the agent accepts (releases.py KEY_ID).
+command -v openssl >/dev/null || fail "needs openssl to check the release keys"
+release_keys=("$here"/release-keys/*.pub)
+[ -e "${release_keys[0]}" ] || release_keys=()
+release_keys+=("${extra_keys[@]}")
+declare -A key_seen=() fp_seen=()
+for k in "${release_keys[@]}"; do
+  id=$(basename "$k" .pub)
+  [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ && $k == *.pub ]] ||
+    fail "release key $k: the file name must be <keyId>.pub, keyId matching [A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+  [ -z "${key_seen[$id]:-}" ] || fail "release key ID $id is used twice"
+  key_seen[$id]=1
+  [ "$(openssl pkey -pubin -in "$k" -noout -text 2>/dev/null | head -n1)" = "ED25519 Public-Key:" ] ||
+    fail "release key $k is not an Ed25519 public key (PEM, openssl pkey -pubout)"
+  fp=$(openssl pkey -pubin -in "$k" -outform DER | sha256sum | cut -d' ' -f1)
+  [ -z "${fp_seen[$fp]:-}" ] || fail "release keys $k and ${fp_seen[$fp]} are the same key: the primary and the recovery key must differ"
+  fp_seen[$fp]=$k
+done
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "imageVersion must be MAJOR.MINOR.PATCH"
 [ -f "$bundle" ] || fail "no bundle at $bundle"
 case "$api$hint" in *'"'* | *'\'* | *$'\n'*) fail "--api-base-url and --dashboard-hint may not contain quotes, backslashes or newlines" ;; esac
@@ -55,6 +85,9 @@ case "$api$hint" in *'"'* | *'\'* | *$'\n'*) fail "--api-base-url and --dashboar
 case "$flavor" in
   production)
     [ -z "$ssh_key" ] || fail "--ssh-key is for IMAGE_FLAVOR=dev only"
+    [ ${#extra_keys[@]} -eq 0 ] || fail "--release-key is for IMAGE_FLAVOR=dev only"
+    [ ${#release_keys[@]} -ge 2 ] ||
+      fail "a production image needs at least two release keys (primary and recovery) in player/image/release-keys/, found ${#release_keys[@]}"
     [[ $api == https://* ]] || fail "a production image needs an https:// --api-base-url"
     [ -z "$(git -C "$player" status --porcelain -- image systemd ../art)" ] ||
       fail "player/image, player/systemd or art/ has uncommitted changes"
@@ -97,6 +130,8 @@ stage=$work/pi-gen/stage-signora
 cp -a "$here/stage-signora" "$stage"
 cp "$bundle" "$stage/01-system/files/signora-player.tar.zst"
 cp -r "$player/systemd" "$stage/01-system/files/systemd"
+mkdir "$stage/01-system/files/release-keys"
+for k in "${release_keys[@]}"; do cp "$k" "$stage/01-system/files/release-keys/"; done
 cp "$player/../art/Signora-wallpaper.png" "$stage/01-system/files/wallpaper.png"
 {
   echo "# Signora player (player-spec.md §2.4). Edit before first boot."

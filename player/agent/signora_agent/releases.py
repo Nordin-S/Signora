@@ -35,7 +35,7 @@ DEFAULT_KEYS_DIR = Path("/etc/signora/release-keys")
 # Plain MAJOR.MINOR.PATCH (player-spec.md §9). Checked before a version is used in any path.
 # `\Z`, not `$`: `$` also matches before a trailing newline.
 VERSION = re.compile(r"\A(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\Z")
-KEY_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+KEY_ID = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")  # as the API's KeyIdPattern
 SHA256 = re.compile(r"\A[0-9a-f]{64}\Z")
 
 FAILED_RETRY_AFTER = timedelta(hours=24)
@@ -213,7 +213,7 @@ def verify_signature(
     `<keys_dir>/<key_id>.pub` (a PEM public key). Any key in the image's directory is trusted
     (decision D28). Raises ReleaseFailed("signature_invalid") for an unknown key, a bad key file
     or a wrong signature."""
-    if not KEY_ID.match(key_id) or ".." in key_id:
+    if not KEY_ID.match(key_id):
         raise ReleaseFailed("signature_invalid", "the key ID is not a valid file name")
     try:
         with open(keys_dir / f"{key_id}.pub", "rb") as file:
