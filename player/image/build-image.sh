@@ -24,7 +24,7 @@
 # or more) plus the --release-key files.
 #
 # Writes signora-player-<imageVersion>[-dev]-arm64.img.xz, its .sha256 and the package list
-# (.info). Needs Docker (privileged containers), git, sha256sum and qemu-user binfmt for
+# (.info). Needs Docker (privileged containers), git, openssl, sha256sum and qemu-user binfmt for
 # aarch64 with the F flag on an x86 host. Takes about 40 minutes.
 set -euo pipefail
 
@@ -61,18 +61,22 @@ fail() { echo "build-image: $*" >&2; exit 1; }
 
 # The release public keys the image trusts: <keyId>.pub files, each a valid Ed25519 public key
 # with a key ID the agent accepts (releases.py KEY_ID).
+command -v openssl >/dev/null || fail "needs openssl to check the release keys"
 release_keys=("$here"/release-keys/*.pub)
 [ -e "${release_keys[0]}" ] || release_keys=()
 release_keys+=("${extra_keys[@]}")
-declare -A key_seen=()
+declare -A key_seen=() fp_seen=()
 for k in "${release_keys[@]}"; do
   id=$(basename "$k" .pub)
-  [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && $id != *..* && $k == *.pub ]] ||
-    fail "release key $k: the file name must be <keyId>.pub, keyId matching [A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+  [[ $id =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ && $k == *.pub ]] ||
+    fail "release key $k: the file name must be <keyId>.pub, keyId matching [A-Za-z0-9][A-Za-z0-9_-]{0,63}"
   [ -z "${key_seen[$id]:-}" ] || fail "release key ID $id is used twice"
   key_seen[$id]=1
   [ "$(openssl pkey -pubin -in "$k" -noout -text 2>/dev/null | head -n1)" = "ED25519 Public-Key:" ] ||
     fail "release key $k is not an Ed25519 public key (PEM, openssl pkey -pubout)"
+  fp=$(openssl pkey -pubin -in "$k" -outform DER | sha256sum | cut -d' ' -f1)
+  [ -z "${fp_seen[$fp]:-}" ] || fail "release keys $k and ${fp_seen[$fp]} are the same key: the primary and the recovery key must differ"
+  fp_seen[$fp]=$k
 done
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "imageVersion must be MAJOR.MINOR.PATCH"
 [ -f "$bundle" ] || fail "no bundle at $bundle"

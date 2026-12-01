@@ -305,7 +305,16 @@ async def test_the_signature_covers_the_version(make_rig: Any) -> None:
 
 @pytest.mark.parametrize(
     "key_id",
-    ["unknown-key", "../release-test", "a/b", "release-test/../release-test", "", ".x", "k" * 65],
+    [
+        "unknown-key",
+        "../release-test",
+        "a/b",
+        "release-test/../release-test",
+        "",
+        ".x",
+        "a.b",
+        "k" * 65,
+    ],
 )
 async def test_an_unknown_or_unsafe_key_id_is_never_trusted(make_rig: Any, key_id: str) -> None:
     rig = make_rig()

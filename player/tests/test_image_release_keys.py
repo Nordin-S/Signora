@@ -92,3 +92,22 @@ def test_stage_installs_every_key_world_readable() -> None:
     assert "install -m 0644" in run and "/etc/signora/release-keys/" in run
     build_script = (IMAGE / "build-image.sh").read_text()
     assert '"$stage/01-system/files/release-keys/"' in build_script
+
+
+@needs_openssl
+def test_the_same_key_twice_is_refused(tmp_path: Path) -> None:
+    image = tmp_path / "player" / "image"
+    keys = image / "release-keys"
+    keys.mkdir(parents=True)
+    make_pub(keys / "release-2026.pub")
+    shutil.copy(keys / "release-2026.pub", keys / "recovery-2026.pub")
+    shutil.copy(IMAGE / "build-image.sh", image / "build-image.sh")
+    bundle = tmp_path / "bundle.tar.zst"
+    bundle.write_bytes(b"x")
+    result = subprocess.run(
+        [str(image / "build-image.sh"), "1.0.0", str(bundle)],
+        env={"PATH": "/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+    )
+    assert "are the same key" in result.stderr

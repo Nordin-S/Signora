@@ -6,9 +6,9 @@
 #                                  [--notes TEXT] [--output-dir DIR] [--pubkey FILE]
 #
 # The bundle comes from build-bundle.sh (signora-player-<version>-linux-aarch64.tar.zst, with its
-# .sha256 beside it). Refuses unless: the checkout is clean, the tag player-v<version> points at
-# HEAD (the commit the bundle was built from: build-bundle.sh insists on a clean player/ tree),
-# the file name, the bundle's VERSION file and the tag agree, the .sha256 file matches, and the
+# .sha256 beside it). Refuses unless: player/ is clean (git status), the tag player-v<version> points at
+# HEAD, the bundle's COMMIT file (written by build-bundle.sh) is that commit, the file name and
+# the bundle's VERSION file agree, the .sha256 file matches, and the
 # key ID is a valid file name with a public key of that name in player/image/release-keys/ that
 # verifies the new signature (so a wrong key file is caught here, not on a device).
 #
@@ -18,8 +18,6 @@
 # decrypted key is never written anywhere. --pubkey checks the signature against that file
 # instead of release-keys/<id>.pub (a throwaway dev key, see player-spec.md §9). The output directory defaults to the bundle's.
 #
-# Test hooks (player/tests/test_sign_release.py), never for a real release:
-#   SIGNORA_SIGN_TEST_PASSIN   an openssl -passin argument (e.g. pass:x) for an encrypted test key
 # Needs: bash, openssl >= 3.0, git, sha256sum, tar, zstd, GNU stat.
 set -euo pipefail
 umask 022
@@ -51,17 +49,21 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$key" ] && [ -n "$key_id" ] || usage
 
-[[ $key_id =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || die "invalid key ID '$key_id'"
-case "$key_id" in *..*) die "invalid key ID '$key_id'" ;; esac
-# Notes: printable text only, so they are safe in JSON, logs and the dashboard.
-if [ ${#notes} -gt 2000 ] || [[ $notes == *[[:cntrl:]]* ]]; then
-  die "--notes must be at most 2000 characters, without control characters or newlines"
+[[ $key_id =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || die "invalid key ID '$key_id'"
+# Notes (api-spec.md §4.7): at most 2000 characters, no control characters except line breaks
+# and tabs; JSON-escaped below.
+stripped=${notes//$'\n'/}
+stripped=${stripped//$'\t'/}
+if [ ${#notes} -gt 2000 ] || [[ $stripped == *[[:cntrl:]]* ]]; then
+  die "--notes must be at most 2000 characters, without control characters (line breaks and tabs are fine)"
 fi
-if [[ $notes == *'"'* || $notes == *'\'* ]]; then
-  die "--notes may not contain quotes or backslashes"
-fi
+json_notes=${notes//\\/\\\\}
+json_notes=${json_notes//\"/\\\"}
+json_notes=${json_notes//$'\n'/\\n}
+json_notes=${json_notes//$'\t'/\\t}
 
-openssl version | grep -q '^OpenSSL 3' || die "needs OpenSSL 3 (Ed25519 with -rawin)"
+ossl_major=$(openssl version | sed -n 's/^OpenSSL \([0-9]*\)\..*/\1/p')
+[ "${ossl_major:-0}" -ge 3 ] || die "needs OpenSSL 3 or newer (Ed25519 with -rawin)"
 [ -f "$bundle" ] || die "no bundle at $bundle"
 [ -f "$key" ] || die "no private key at $key"
 here=$(cd "$(dirname "$0")" && pwd)
@@ -77,11 +79,12 @@ re='^signora-player-((0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8
 version=${BASH_REMATCH[1]}
 
 # Source: clean checkout, tag at HEAD.
-[ -z "$(git -C "$repo" status --porcelain)" ] || die "the working tree is not clean"
+[ -z "$(git -C "$repo" status --porcelain -- player ':!player/dist')" ] || die "player/ has uncommitted changes"
 tag=player-v$version
 git -C "$repo" rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "no tag $tag"
-[ "$(git -C "$repo" rev-parse "$tag^{commit}")" = "$(git -C "$repo" rev-parse HEAD)" ] ||
-  die "tag $tag does not point at HEAD: check out the commit the bundle was built from"
+tag_commit=$(git -C "$repo" rev-parse "$tag^{commit}")
+[ "$tag_commit" = "$(git -C "$repo" rev-parse HEAD)" ] ||
+  die "tag $tag does not point at HEAD: check out the tagged commit"
 
 # Digest: from the file, checked against the .sha256 file build-bundle.sh wrote.
 sha256=$(sha256sum "$bundle" | cut -d' ' -f1)
@@ -91,6 +94,9 @@ listed=$(cut -d' ' -f1 "$bundle.sha256" | head -n1)
 [ "$listed" = "$sha256" ] || die "$base does not match its .sha256 file"
 inner=$(tar --zstd -xOf "$bundle" ./VERSION 2>/dev/null) || die "cannot read VERSION from the bundle"
 [ "$inner" = "$version" ] || die "the bundle's VERSION is '$inner', its name says '$version'"
+# Provenance: build-bundle.sh records the commit it built from.
+built=$(tar --zstd -xOf "$bundle" ./COMMIT 2>/dev/null) || die "the bundle has no COMMIT file: rebuild it with build-bundle.sh"
+[ "$built" = "$tag_commit" ] || die "the bundle was built from $built, not from $tag ($tag_commit)"
 
 pub=${pubkey:-$player/image/release-keys/$key_id.pub}
 [ -f "$pub" ] || die "no public key $pub: commit the public key for '$key_id' first"
@@ -98,9 +104,7 @@ pub=${pubkey:-$player/image/release-keys/$key_id.pub}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 printf 'signora-release-v1\n%s\n%s' "$version" "$sha256" >"$work/message"
-passin=()
-if [ -n "${SIGNORA_SIGN_TEST_PASSIN:-}" ]; then passin=(-passin "$SIGNORA_SIGN_TEST_PASSIN"); fi
-openssl pkeyutl -sign -inkey "$key" "${passin[@]}" -rawin -in "$work/message" -out "$work/sig" ||
+openssl pkeyutl -sign -inkey "$key" -rawin -in "$work/message" -out "$work/sig" ||
   die "signing failed (wrong passphrase or not an Ed25519 key?)"
 [ "$(stat -c %s "$work/sig")" = 64 ] || die "the signature is not 64 bytes: is the key Ed25519?"
 openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in "$work/message" -sigfile "$work/sig" \
@@ -110,7 +114,7 @@ signature=$(base64 -w0 <"$work/sig")
 outdir=${outdir:-$(dirname "$bundle")}
 mkdir -p "$outdir"
 printf '{"version":"%s","sha256":"%s","sizeBytes":%s,"signature":"%s","signingKeyId":"%s","notes":"%s"}\n' \
-  "$version" "$sha256" "$size" "$signature" "$key_id" "$notes" >"$work/release.json"
+  "$version" "$sha256" "$size" "$signature" "$key_id" "$json_notes" >"$work/release.json"
 # Atomic: copy next to the target (the work directory may be another file system), then rename.
 cp "$work/release.json" "$outdir/.release.json.$$"
 mv -f "$outdir/.release.json.$$" "$outdir/release.json"

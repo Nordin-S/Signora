@@ -135,7 +135,7 @@ Delete `.player-data/identity` to pair the dev agent again as a new device. `--r
 
 **Security**
 - Device identity: Ed25519 key pair generated on the device; private key never leaves it (mode 0600). Devices get 15-minute **opaque** access tokens (stored SHA-256-hashed, so revocation is immediate) by signing a single-use server challenge. No long-lived bearer tokens, ever.
-- The server never holds the player release signing key. Releases are signed in CI and verified on the device.
+- The server never holds the player release signing key. Releases are signed offline on the owner's release machine (D28) and verified on the device.
 - Pairing codes: 8 chars, 15-minute expiry, single use, pairing endpoint rate-limited per IP.
 - The generic player image contains no secrets. Tunnel credentials never go to devices.
 - Only Cloudflare Tunnel exposes the app. Do not publish backend or database ports to the host; PostgreSQL stays on internal Docker networks.

@@ -79,6 +79,10 @@ def test_stub_bundle_layout_and_launchers(tmp_path: Path, stub_python: Path) -> 
     root = tmp_path / "unpacked"
     unpack(archive, root)
     assert (root / "VERSION").read_text() == f"{VERSION}\n"
+    commit = subprocess.run(
+        ["git", "-C", str(SCRIPT.parent), "rev-parse", "HEAD"], capture_output=True, text=True
+    ).stdout.strip()
+    assert (root / "COMMIT").read_text() == f"{commit}\n"
     assert (root / "python" / "bin" / "python3").is_file()
     assert (root / "site-packages").is_dir()
     # The launchers (§9), and the .pth that lets `python -I` find site-packages.

@@ -6,6 +6,8 @@ key made by openssl. No real key is involved.
 """
 
 import json
+import os
+import pty
 import shutil
 import subprocess
 from pathlib import Path
@@ -68,10 +70,15 @@ class Setup:
         self.out.mkdir()
         self.bundle = self.make_bundle(VERSION)
 
-    def make_bundle(self, inner_version: str) -> Path:
+    def make_bundle(self, inner_version: str, commit: str | None = None) -> Path:
         content = self.out / "content"
         content.mkdir(exist_ok=True)
         (content / "VERSION").write_text(inner_version + "\n")
+        head = run("git", "rev-parse", "HEAD", cwd=self.repo).stdout.strip()
+        if commit == "":  # no COMMIT file at all
+            (content / "COMMIT").unlink(missing_ok=True)
+        else:
+            (content / "COMMIT").write_text((commit or head) + "\n")
         bundle = self.out / NAME
         run("tar", "--zstd", "-cf", bundle, "-C", content, ".", cwd=self.out)
         digest = run("sha256sum", bundle.name, cwd=self.out).stdout
@@ -86,6 +93,33 @@ class Setup:
         )  # fmt: skip
 
 
+def sign_on_a_terminal(setup: Setup, key: Path, key_id: str, passphrase: str, *extra: str) -> int:
+    """Runs the script under a pseudo-terminal and types the passphrase at openssl's prompt (it
+    reads /dev/tty), as the owner would. Returns the exit status."""
+    script = setup.repo / "player" / "release" / "sign-release.sh"
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(setup.repo)
+        os.execv(
+            str(script),
+            [str(script), str(setup.bundle), "--key", str(key), "--key-id", key_id, *extra],
+        )
+    seen = b""
+    while True:
+        try:
+            chunk = os.read(fd, 1024)
+        except OSError:
+            break
+        if not chunk:
+            break
+        seen += chunk
+        if b"pass phrase" in seen and passphrase:
+            os.write(fd, passphrase.encode() + b"\n")
+            passphrase = ""
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
 @pytest.fixture
 def setup(tmp_path: Path) -> Setup:
     return Setup(tmp_path)
@@ -93,14 +127,14 @@ def setup(tmp_path: Path) -> Setup:
 
 @needs_tools
 def test_signature_verifies_with_the_device_verifier(setup: Setup) -> None:
-    result = setup.sign("--notes", "First release, with: punctuation & more")
+    result = setup.sign("--notes", 'Line one, with "quotes" \\ & more\n\tindented')
     assert result.returncode == 0, result.stderr
     release = json.loads((setup.out / "release.json").read_text())
     assert list(release) == ["version", "sha256", "sizeBytes", "signature", "signingKeyId", "notes"]
     assert release["version"] == VERSION
     assert release["signingKeyId"] == KEY_ID
     assert release["sizeBytes"] == setup.bundle.stat().st_size
-    assert release["notes"] == "First release, with: punctuation & more"
+    assert release["notes"] == 'Line one, with "quotes" \\ & more\n\tindented'
     # The agent's verifier, with the key file the image would carry.
     verify_signature(
         setup.repo / "player" / "image" / "release-keys",
@@ -126,10 +160,10 @@ def test_encrypted_key_and_output_dir(setup: Setup, tmp_path: Path) -> None:
     git(setup.repo, "add", "-A")
     git(setup.repo, "commit", "-q", "-m", "key")
     git(setup.repo, "tag", "-f", f"player-v{VERSION}")
+    setup.make_bundle(VERSION)  # built from the new HEAD
     elsewhere = tmp_path / "elsewhere"
-    env = {"PATH": "/usr/bin:/bin", "SIGNORA_SIGN_TEST_PASSIN": "pass:test-only"}
-    result = setup.sign("--output-dir", str(elsewhere), key=private, key_id="enc", env=env)
-    assert result.returncode == 0, result.stderr
+    status = sign_on_a_terminal(setup, private, "enc", "test-only", "--output-dir", str(elsewhere))
+    assert status == 0
     release = json.loads((elsewhere / "release.json").read_text())
     assert not (setup.out / "release.json").exists()
     verify_signature(
@@ -143,10 +177,17 @@ def test_encrypted_key_and_output_dir(setup: Setup, tmp_path: Path) -> None:
 
 
 @needs_tools
+def test_an_untracked_file_outside_player_is_fine(setup: Setup) -> None:
+    (setup.repo / ".claude").mkdir()
+    (setup.repo / ".claude" / "x").write_text("x")
+    assert setup.sign().returncode == 0
+
+
+@needs_tools
 def test_refuses_a_dirty_tree(setup: Setup) -> None:
     (setup.repo / "player" / "stray.txt").write_text("x")
     result = setup.sign()
-    assert result.returncode != 0 and "not clean" in result.stderr
+    assert result.returncode != 0 and "uncommitted changes" in result.stderr
     assert not (setup.out / "release.json").exists()
 
 
@@ -164,6 +205,20 @@ def test_refuses_a_tag_that_is_not_at_head(setup: Setup) -> None:
     git(setup.repo, "commit", "-q", "-m", "later")
     result = setup.sign()
     assert result.returncode != 0 and "does not point at HEAD" in result.stderr
+
+
+@needs_tools
+def test_refuses_a_bundle_built_from_another_commit(setup: Setup) -> None:
+    setup.make_bundle(VERSION, commit="0" * 40)
+    result = setup.sign()
+    assert result.returncode != 0 and "was built from" in result.stderr
+
+
+@needs_tools
+def test_refuses_a_bundle_without_a_commit_file(setup: Setup) -> None:
+    setup.make_bundle(VERSION, commit="")
+    result = setup.sign()
+    assert result.returncode != 0 and "no COMMIT file" in result.stderr
 
 
 @needs_tools
@@ -198,7 +253,7 @@ def test_refuses_a_bad_bundle_name(setup: Setup) -> None:
 
 
 @needs_tools
-@pytest.mark.parametrize("key_id", ["../x", "a/b", "-x", ".x", "a b", "x" * 65, "a..b"])
+@pytest.mark.parametrize("key_id", ["../x", "a/b", "-x", ".x", "a b", "x" * 65, "a..b", "a.b"])
 def test_refuses_an_unsafe_key_id(setup: Setup, key_id: str) -> None:
     result = setup.sign(key_id=key_id)
     assert result.returncode != 0 and "invalid key ID" in result.stderr
@@ -230,7 +285,7 @@ def test_refuses_a_private_key_inside_the_repository(setup: Setup) -> None:
 
 
 @needs_tools
-@pytest.mark.parametrize("notes", ["a\nb", 'say "hi"', "back\\slash", "tab\there", "x" * 2001])
+@pytest.mark.parametrize("notes", ["bell\a", "esc\x1b[0m", "cr\r", "x" * 2001])
 def test_refuses_bad_notes(setup: Setup, notes: str) -> None:
     result = setup.sign("--notes", notes)
     assert result.returncode != 0 and "--notes" in result.stderr

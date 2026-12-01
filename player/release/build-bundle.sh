@@ -135,6 +135,9 @@ for m in agent renderer; do
   chmod 755 "$root/bin/signora-$m"
 done
 printf '%s\n' "$version" >"$root/VERSION"
+# The source commit (a full SHA): sign-release.sh checks it against the release tag. The tree is
+# clean (above), so HEAD is what was built; a test build with a stub interpreter skips the check.
+git -C "$player" rev-parse HEAD >"$root/COMMIT" || die "cannot read the HEAD commit"
 
 # Pack: sorted, fixed mtime, numeric owner 0/0, one zstd thread so the stream is stable.
 tar -C "$root" --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
