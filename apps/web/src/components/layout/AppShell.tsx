@@ -8,8 +8,12 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTr
 import { roleLabels, useMe } from '@/lib/session'
 import { cn } from '@/lib/utils'
 
-const phoneItems = navItems.filter((item) => item.phonePrimary)
-const moreItems = navItems.filter((item) => !item.phonePrimary)
+/** The sections this user may open: System only for platform admins. */
+function useNavItems() {
+  const { data: me } = useMe()
+  const platformAdmin = me?.user.isPlatformAdmin === true
+  return navItems.filter((item) => !item.platformOnly || platformAdmin)
+}
 
 /**
  * Mobile-first shell (product-spec §15.7): a top bar and a bottom tab bar on small
@@ -57,6 +61,7 @@ function Brand() {
 }
 
 function Sidebar() {
+  const items = useNavItems()
   return (
     <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r bg-sidebar text-sidebar-foreground lg:flex">
       <div className="flex h-16 items-center px-6">
@@ -64,7 +69,7 @@ function Sidebar() {
       </div>
       <nav aria-label="Main" className="flex-1 overflow-y-auto px-3 pb-6">
         <ul className="space-y-1">
-          {navItems.map((item) => (
+          {items.map((item) => (
             <li key={item.to}>
               <SidebarLink item={item} />
             </li>
@@ -146,6 +151,9 @@ function SidebarLink({ item }: { item: NavItem }) {
 function BottomNav() {
   const [moreOpen, setMoreOpen] = useState(false)
   const { pathname } = useLocation()
+  const items = useNavItems()
+  const phoneItems = items.filter((item) => item.phonePrimary)
+  const moreItems = items.filter((item) => !item.phonePrimary)
   const moreActive = moreItems.some((item) => isWithin(pathname, item.to))
 
   return (

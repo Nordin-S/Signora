@@ -433,7 +433,7 @@ Details of the three endpoints (M3):
 - The presigned PUT stays valid for its hour after publish, so a re-upload in that window replaces the live bundle; devices then fail the checksum and block that version for 24 h. Publish does not wait for the URL to expire; publish a new version instead (accepted, see security.md REL-1; #201 may shorten the lifetime or use a conditional write).
 - There is no way yet to delete a release or to get a fresh PUT for one whose upload failed after the URL expired: create it again under a new version.
 
-The release machine builds and signs the artifact offline and emits `release.json` with the fields above (D28, player-spec.md §9). A platform admin publishes it from the dashboard's System page: the page reads `release.json`, PUTs the artifact straight to R2, then calls publish. The signing machine needs no server credentials, and the server never holds the signing key (player-spec.md §9).
+The release machine builds and signs the artifact offline and emits `release.json` with the fields above (D28, player-spec.md §9). A platform admin adds it on the dashboard's System page in two steps. First the page reads `release.json`, checks the bundle's size and SHA-256 against it in the browser (nothing is sent on a mismatch), creates the release and PUTs the artifact straight to R2. Publishing is a separate step the admin confirms in the list (also for a rollback); the page disables it for a release whose upload is still running, and a failed or cancelled upload leaves the release unpublished (a new version is needed until #201). The signing machine needs no server credentials, and the server never holds the signing key (player-spec.md §9).
 
 ### 4.8 Dashboard
 

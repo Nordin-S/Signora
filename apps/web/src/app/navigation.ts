@@ -4,6 +4,7 @@ import {
   ListVideo,
   Megaphone,
   Rocket,
+  Server,
   Settings,
   Tv,
   type LucideIcon,
@@ -19,6 +20,8 @@ export interface NavItem {
   description: string
   /** Shown in the phone bottom bar; the rest live behind "More" (product-spec §15.7). */
   phonePrimary: boolean
+  /** Shown to platform admins only (api-spec.md §3, §4.7); the API enforces it. */
+  platformOnly?: boolean
 }
 
 // Order follows product-spec §15.1. Phone-primary items match the phone tasks in §15.7.
@@ -72,5 +75,13 @@ export const navItems: NavItem[] = [
     icon: Settings,
     description: 'Organization and members.',
     phonePrimary: false,
+  },
+  {
+    to: '/system',
+    label: 'System',
+    icon: Server,
+    description: 'Player releases and updates.',
+    phonePrimary: false,
+    platformOnly: true,
   },
 ]

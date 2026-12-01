@@ -21,6 +21,7 @@ import { NotFoundPage } from '@/pages/NotFoundPage'
 import { NewPlaylistPage, PlaylistPage } from '@/pages/playlists/PlaylistEditorPage'
 import { PlaylistListPage } from '@/pages/playlists/PlaylistListPage'
 import { SettingsPage } from '@/pages/settings/SettingsPage'
+import { SystemPage } from '@/pages/system/SystemPage'
 
 export const routes: RouteObject[] = [
   // The API redirects here after a denied login and after logout (api-spec.md §3).
@@ -51,6 +52,7 @@ export const routes: RouteObject[] = [
           { path: 'campaigns/:id/deploy', element: <CampaignDeployPage /> },
           { path: 'deployments/:id', element: <DeploymentPage /> },
           { path: 'settings', element: <SettingsPage /> },
+          { path: 'system', element: <SystemPage /> },
           { path: 'media', element: <MediaListPage /> },
           { path: 'media/:id', element: <MediaDetailPage /> },
           { path: '*', element: <NotFoundPage /> },

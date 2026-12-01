@@ -2,6 +2,7 @@ import { Plus, QrCode } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -205,6 +206,17 @@ function useDebouncedFilter(current: string, commit: (value: string) => void) {
   return [value, setValue] as const
 }
 
+/** A player update that was rolled back (sync-protocol.md §12); the detail page says which version and when. */
+function UpdateFailedBadge({ device, className }: { device: DeviceListItem; className?: string }) {
+  const failed = device.player?.updateState?.failedVersion
+  if (!failed) return null
+  return (
+    <Badge variant="destructive" className={className}>
+      Update failed
+    </Badge>
+  )
+}
+
 function lastSeen(device: DeviceListItem) {
   return formatLastSeen(device.lastSeenAt) ?? 'Not seen yet'
 }
@@ -231,6 +243,7 @@ function DeviceCards({ devices }: { devices: DeviceListItem[] }) {
                 <DeviceSyncBadge device={device} />
               </span>
             )}
+            <UpdateFailedBadge device={device} className="mt-2" />
           </Link>
         </li>
       ))}
@@ -272,7 +285,10 @@ function DeviceTable({ devices }: { devices: DeviceListItem[] }) {
               <TableCell className="whitespace-normal">
                 <DeviceSyncBadge device={device} empty="—" />
               </TableCell>
-              <TableCell>{device.player?.version ?? '—'}</TableCell>
+              <TableCell className="whitespace-normal">
+                {device.player?.version ?? '—'}
+                <UpdateFailedBadge device={device} className="ml-2" />
+              </TableCell>
               <TableCell className="px-4">
                 {formatResolution(device.display.effective)}, {formatRotation(device.display.rotation)}
               </TableCell>
