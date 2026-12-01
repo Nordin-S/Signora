@@ -4192,6 +4192,17 @@
           }
         }
       },
+      "CheckInRelease": {
+        "required": [
+          "version"
+        ],
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          }
+        }
+      },
       "CheckInRequest": {
         "required": [
           "playerVersion",
@@ -4362,7 +4373,7 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/PlayerRelease"
+                "$ref": "#/components/schemas/CheckInRelease"
               }
             ]
           },
@@ -7203,17 +7214,6 @@
           "rejected": {
             "type": "integer",
             "format": "int32"
-          }
-        }
-      },
-      "PlayerRelease": {
-        "required": [
-          "version"
-        ],
-        "type": "object",
-        "properties": {
-          "version": {
-            "type": "string"
           }
         }
       },

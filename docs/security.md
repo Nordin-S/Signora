@@ -130,7 +130,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 
 | ID | STRIDE | Threat | Countermeasure | Status |
 | --- | --- | --- | --- | --- |
-| REL-1 | T, E | A compromised server pushes code | The device installs only bundles signed with a key the server never holds, checked against public keys in the read-only image (sync-protocol.md §12) | Covered |
+| REL-1 | T, E | A compromised server pushes code | The device installs only bundles signed with a key the server never holds, checked against public keys in the read-only image (sync-protocol.md §12). Accepted: the 1 h presigned PUT outlives publish, so an admin or leaked URL can overwrite the live bundle; devices reject it (checksum) and block that version for 24 h, no code runs. Publish a new version instead (#201) | Covered |
 | REL-2 | T, E | A signed bundle with `../` or absolute paths, or links, writes outside its release directory | Extract with Python's `tarfile` `filter="data"`, into the release's own temporary directory | **Gap G11** |
 | REL-3 | T | The signing key leaks from the release machine | Signed offline, never in CI or on the server (D28): the primary key is a passphrase-encrypted file outside the repository and is decrypted only while `sign-release.sh` runs; the script signs only a clean build of a tagged commit; the recovery key stays offline | **Gap G11** |
 | REL-4 | T | A compromised server or platform admin rolls devices back to an old, vulnerable signed release, or withholds updates | The signature covers the version, but devices accept any signed version | Accepted (R3) |

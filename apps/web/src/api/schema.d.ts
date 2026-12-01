@@ -3713,6 +3713,9 @@ export interface components {
             /** Format: int32 */
             rotation: number;
         };
+        CheckInRelease: {
+            version: string;
+        };
         CheckInRequest: {
             playerVersion: null | string;
             bootId: null | string;
@@ -3735,7 +3738,7 @@ export interface components {
             /** Format: date-time */
             serverTime: string;
             desired: null | components["schemas"]["DeploymentRef"];
-            release: null | components["schemas"]["PlayerRelease"];
+            release: null | components["schemas"]["CheckInRelease"];
             commands: components["schemas"]["DeviceCommandItem"][];
             config: components["schemas"]["CheckInConfig"];
             device: components["schemas"]["CheckInDevice"];
@@ -4401,9 +4404,6 @@ export interface components {
             duplicates: number;
             /** Format: int32 */
             rejected: number;
-        };
-        PlayerRelease: {
-            version: string;
         };
         PlayerReleaseInfo: {
             /** Format: uuid */

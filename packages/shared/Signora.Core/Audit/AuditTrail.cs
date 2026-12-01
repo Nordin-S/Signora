@@ -9,7 +9,7 @@ using Signora.Core.Data;
 namespace Signora.Core.Audit;
 
 /// <summary>
-/// Writes audit entries (api-spec.md §6, database-schema.md §2.8). <see cref="Record(string, Entity, IReadOnlyDictionary{string, object?}?)"/>
+/// Writes audit entries (api-spec.md §6, database-schema.md §2.8). <see cref="Record(string, Entity, IReadOnlyDictionary{string, object?}?, bool)"/>
 /// adds the row to the same <see cref="SignoraDbContext"/> as the change it describes, so the
 /// caller's <c>SaveChanges</c> commits or rolls back both together. Call it before saving.
 /// Changes made with <c>ExecuteUpdate</c>/<c>ExecuteDelete</c> bypass the change tracker: record those
@@ -34,8 +34,9 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
     /// </summary>
     /// <param name="platform">
     /// A platform-level event (<c>release.published</c>): recorded with <c>organization_id</c> NULL,
-    /// not under the organization the acting platform admin happens to be signed into, so it never
-    /// shows in an organization's audit view (database-schema.md §2.8, §3).
+    /// not under the organization the acting platform admin happens to be signed into. Members who are
+    /// not platform admins never see it (the query filter); an organization's audit view must still
+    /// filter <c>organization_id IS NOT NULL</c>, because a platform admin's filter admits NULL rows.
     /// </param>
     public AuditLog Record(string action, Entity target, IReadOnlyDictionary<string, object?>? details = null, bool platform = false)
     {
