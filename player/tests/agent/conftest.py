@@ -107,6 +107,10 @@ class FakeServer:
         self.denied: set[str] = set()  # checksums /media-urls refuses
         self.url_lifetime = 900  # seconds, on the server's clock
         self.url_batches: list[int] = []
+        # player updates (api-spec.md §8.7): the `GET /release` body, or None for 204; the check-in
+        # names its version unless `release_in_check_in` is overridden
+        self.release: dict[str, Any] | None = None
+        self.release_in_check_in: dict[str, Any] | bool | None = True  # True: derived
         self.url_log: list[tuple[float, str]] = []  # (virtual time, checksum) per URL issued
         # proof of play (api-spec.md §8.6)
         self.played: dict[str, dict[str, Any]] = {}  # event id → the event, once stored
@@ -161,6 +165,7 @@ class FakeServer:
         if path.startswith("/device/v1/deployments/"):
             return self._dated(self._deployment(request))
         handler = {
+            "/device/v1/release": self._release,
             "/device/v1/media-urls": self._media_urls,
             "/device/v1/sync-status": self._sync_status,
             "/device/v1/playback-events": self._playback_events,
@@ -268,6 +273,14 @@ class FakeServer:
             200, content=body, headers={"ETag": etag, "Content-Type": "application/json"}
         )
 
+    def _release(self, request: httpx.Request, body: object) -> httpx.Response:
+        refused = self._bearer(request)
+        if refused:
+            return refused
+        if self.release is None:
+            return httpx.Response(204)
+        return httpx.Response(200, json=self.release)
+
     def _media_urls(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         refused = self._bearer(request)
         if refused:
@@ -319,6 +332,11 @@ class FakeServer:
     def sync_reports(self) -> list[dict[str, Any]]:
         return self.bodies("/device/v1/sync-status")
 
+    def _check_in_release(self) -> dict[str, Any] | None:
+        if self.release_in_check_in is True:
+            return {"version": self.release["version"]} if self.release else None
+        return self.release_in_check_in or None
+
     def _check_in(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         auth = request.headers.get("Authorization", "")
         token = auth.removeprefix("Bearer ")
@@ -331,7 +349,7 @@ class FakeServer:
             json={
                 "serverTime": self.server_now().isoformat().replace("+00:00", "Z"),
                 "desired": self.desired,
-                "release": None,
+                "release": self._check_in_release(),
                 "commands": [],
                 "config": {
                     "checkInIntervalSeconds": 30,

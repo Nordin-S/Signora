@@ -1,6 +1,7 @@
 """The check-in loop of `Running` (sync-protocol.md §4, M1 subset): health, status and inventory
 up; device name, rotation and config down. The active and previous deployment are reported from
-`Deployments`; commands and releases are not handled yet (#50, M6): the agent ignores them.
+`Deployments`; the `release` block goes to the `Updater` (sync-protocol.md §12); commands are not
+handled yet (#50): the agent ignores them.
 """
 
 import json
@@ -23,6 +24,7 @@ from signora_agent.pairing import Revoked, Tokens
 from signora_agent.playback import ProofOfPlay
 from signora_agent.sync import SyncEngine, parse_desired, parse_fallback
 from signora_agent.timing import CHECK_IN_BACKOFF, Backoff, Clock
+from signora_agent.updater import Updater
 from signora_agent.watchdog import blocking
 from signora_common.ipc import Network, ShowIdle
 
@@ -38,6 +40,7 @@ _IDLE_SYNC = {
     "errorCode": None,
     "errorMessage": None,
 }
+_NO_UPDATE = {"pendingVersion": None, "failedVersion": None, "failedAt": None}
 _NO_DISPLAY = {"connected": False, "width": None, "height": None, "refreshHz": None}
 
 
@@ -55,6 +58,7 @@ class CheckIn:
         sync: SyncEngine | None = None,
         deployments: Deployments | None = None,
         playback: ProofOfPlay | None = None,
+        updater: Updater | None = None,
         network: Callable[[], Network] | None = None,
         health: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
         inventory: Callable[[str | None, str | None], dict[str, Any]] | None = None,
@@ -63,6 +67,7 @@ class CheckIn:
         self._api, self._tokens, self._clock, self._link = api, tokens, clock, link
         self._data_dir, self._state = data_dir, server_state
         self._sync, self._deployments, self._playback = sync, deployments, playback
+        self._updater = updater
         self._version = player_version or metadata.version("signora-agent")
         # Resolved here, not as defaults, so tests can replace the probes in `system`.
         self._network = network or system.network
@@ -162,11 +167,16 @@ class CheckIn:
                 "sync": self._sync.check_in_block() if self._sync else _IDLE_SYNC,
                 "lastPlaybackError": last_error,
                 "health": health,
-                "update": {"pendingVersion": None, "failedVersion": None, "failedAt": None},
+                "update": await self._update_block(),
                 "inventory": inventory,
                 "commandResults": [],
             }
         )
+
+    async def _update_block(self) -> dict[str, Any]:
+        if self._updater is None:
+            return dict(_NO_UPDATE)
+        return await self._updater.report()
 
     def _deployed(self, which: str) -> dict[str, str] | None:
         """`active` or `previous` as the renderer last confirmed it (api-spec.md §8.2)."""
@@ -195,6 +205,8 @@ class CheckIn:
             desired = parse_desired(body["desired"])
             if desired is not None or body["desired"] is None:
                 self._sync.request(desired, parse_fallback(config.get("fallback")))
+        if self._updater is not None:
+            self._updater.on_check_in(body.get("release"))
         await self._show_idle()
 
     async def _show_idle(self) -> None:

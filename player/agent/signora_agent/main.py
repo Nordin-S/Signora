@@ -11,7 +11,7 @@ import contextlib
 import logging
 import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from importlib import metadata
 from pathlib import Path
 from typing import NoReturn
@@ -37,9 +37,11 @@ from signora_agent.identity import Identity, load_or_create, record_device, wipe
 from signora_agent.ipc import RendererLink
 from signora_agent.pairing import NeedsPairing, Pairing, Revoked, Tokens, authenticate
 from signora_agent.playback import PlaybackUploader, ProofOfPlay
+from signora_agent.releases import DEFAULT_KEYS_DIR
 from signora_agent.suspect import SuspectFiles
 from signora_agent.sync import SyncEngine
 from signora_agent.timing import Clock
+from signora_agent.updater import Updater
 from signora_agent.watchdog import blocking
 from signora_common.ipc import ShowBlack
 from signora_common.systemd import sd_notify
@@ -60,11 +62,17 @@ class Agent:
         *,
         player_version: str,
         media_transport: httpx.AsyncBaseTransport | None = None,
+        release_keys_dir: Path = DEFAULT_KEYS_DIR,
+        restart: Callable[[], Awaitable[None]] | None = None,
+        start_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._settings, self._data_dir = settings, data_dir
         self._api, self._link, self._clock = api, link, clock
         self._version = player_version
         self._media_transport = media_transport
+        self._release_keys_dir, self._restart = release_keys_dir, restart
+        self._start_guard = start_guard
+        self._started = clock.monotonic()  # the 180 s of a new release's trial count from here
         self.identity_dir = data_dir / "identity"
         self._db: Database | None = None  # this session's
 
@@ -150,7 +158,7 @@ class Agent:
             follow_redirects=False,
             transport=self._media_transport,
         )
-        sync_task = upload_task = suspect_task = None
+        sync_task = upload_task = suspect_task = update_task = None
         try:
             cache = Cache(self._data_dir, db, self._clock)
             await blocking("cache", cache.reconcile)
@@ -191,6 +199,21 @@ class Agent:
             upload_task = asyncio.create_task(
                 PlaybackUploader(self._api, tokens, self._clock, proof, state).run()
             )
+            updater = Updater(
+                self._api,
+                tokens,
+                self._clock,
+                self._link,
+                self._data_dir,
+                media,
+                version=self._version,
+                started=self._started,
+                keys_dir=self._release_keys_dir,
+                allow_http=self._settings.allow_insecure_http,
+                restart=self._restart,
+                start_guard=self._start_guard,
+            )
+            update_task = asyncio.create_task(updater.run())
             check_in = CheckIn(
                 self._api,
                 tokens,
@@ -202,6 +225,7 @@ class Agent:
                 sync=engine,
                 deployments=deployments,
                 playback=proof,
+                updater=updater,
             )
             await check_in.run()
         finally:
@@ -211,7 +235,7 @@ class Agent:
                 # Its own failure must not mask what check_in.run() raised (NeedsPairing, Revoked).
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await suspect_task
-            for task in (upload_task, sync_task):
+            for task in (update_task, upload_task, sync_task):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
