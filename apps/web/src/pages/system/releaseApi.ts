@@ -56,8 +56,8 @@ export interface ReleaseManifest {
 }
 
 /** `POST /api/v1/system/player-releases`: records the release and returns the presigned PUT. */
-export async function createRelease(manifest: ReleaseManifest) {
-  const { data, error, response } = await api.POST('/api/v1/system/player-releases', { body: manifest })
+export async function createRelease(manifest: ReleaseManifest, signal?: AbortSignal) {
+  const { data, error, response } = await api.POST('/api/v1/system/player-releases', { body: manifest, signal })
   if (!data) throw new ReleaseError(response.status, error)
   return data
 }
@@ -85,9 +85,9 @@ export function useRefreshReleases() {
 
 /**
  * Big enough for any real bundle (a few tens of MB, player-spec.md §9) while the whole file is
- * held in memory once for hashing. The API allows up to 1 GiB; a file this large is refused here.
+ * held in memory once for hashing. The API allows up to 1 GiB; a file over 256 MiB is refused here (phones, and a real bundle is far smaller).
  */
-export const maxHashedBytes = 512 * 1024 * 1024
+export const maxHashedBytes = 256 * 1024 * 1024
 
 /** Lowercase hex SHA-256 of a file, by Web Crypto. It has no streaming API: the file is read whole. */
 export async function sha256Hex(file: Blob) {
@@ -132,7 +132,7 @@ export async function verifyFiles(manifestFile: File, bundle: File): Promise<Rel
   if (bundle.size !== manifest.sizeBytes) {
     return `The bundle has ${bundle.size} bytes, but release.json says ${manifest.sizeBytes}. These files do not belong together.`
   }
-  if (bundle.size > maxHashedBytes) return 'The bundle is too large to check in the browser.'
+  if (bundle.size > maxHashedBytes) return 'The bundle is too large to check in the browser (over 256 MiB).'
   if ((await sha256Hex(bundle)) !== manifest.sha256.toLowerCase()) {
     return 'The bundle does not match the SHA-256 in release.json. These files do not belong together.'
   }

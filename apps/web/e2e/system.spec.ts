@@ -36,6 +36,10 @@ function uniqueVersion() {
   return `99.${minor}.${Math.floor(Math.random() * 1_000_000)}`
 }
 
+function isMobileProject(_page: Page) {
+  return test.info().project.name === 'phone'
+}
+
 async function signIn(page: Page, path: string, as: { subject: string; email: string }) {
   await page.goto(path)
   await signInAtIdp(page, as)
@@ -58,6 +62,7 @@ test('a platform admin uploads and publishes a release', async ({ page }) => {
   const { bundle, manifest } = buildRelease(uniqueVersion())
 
   await signIn(page, '/', { subject: `platform-${tag}`, email })
+  await expectNoHorizontalScroll(page)
 
   // The entry is in the sidebar on desktop and behind More on the phone.
   if (test.info().project.name === 'phone') {
@@ -89,8 +94,12 @@ test('a platform admin uploads and publishes a release', async ({ page }) => {
   await expect(dialog).toBeVisible()
   await dialog.getByRole('button', { name: 'Publish release' }).click()
   await expect(dialog).toBeHidden()
-  // The other project may publish its own release right after: current, then retired.
-  await expect(main.getByText(/^(Current|Retired)$/).locator('visible=true').first()).toBeVisible()
+  // Visible at this width: the card on phones, the table row from md up. The other project may
+  // publish its own release right after, which retires this one.
+  const row = isMobileProject(page)
+    ? main.getByRole('listitem', { name: `Release ${manifest.version}` })
+    : main.getByRole('row', { name: new RegExp(manifest.version.replaceAll('.', '\\.')) })
+  await expect(row.getByText(/^(Current|Retired)$/)).toBeVisible()
   await expect(page.getByRole('button', { name: `Publish ${manifest.version}` })).toHaveCount(0)
   await expectNoHorizontalScroll(page)
 })

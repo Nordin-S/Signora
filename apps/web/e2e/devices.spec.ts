@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { expect, type Page } from '@playwright/test'
 
-import { seedDevice, seedMember } from './database.ts'
+import { literal, seedDevice, seedMember, sql } from './database.ts'
 import { expectNoHorizontalScroll, signInAtIdp, test } from './support.ts'
 
 /** Unique per test and project, so both projects (and a retry) share the database without clashing. */
@@ -139,5 +139,22 @@ test('a viewer sees devices without create or edit controls', async ({ page }) =
   await expect(page).toHaveURL(`/devices/${id}`)
   await expect(page.getByRole('heading', { level: 1, name: `${tag} Viewer TV` })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Edit' })).toHaveCount(0)
+  await expectNoHorizontalScroll(page)
+})
+
+test('the list flags a device whose player update failed, and the detail says which version', async ({ page }) => {
+  const tag = uniqueTag()
+  const id = seedDevice({ name: `${tag} Failed update`, location: 'Lund', status: 'online' })
+  sql(`UPDATE device_state SET update_state = ${literal(JSON.stringify({ pendingVersion: null, failedVersion: '9.9.9', failedAt: '2026-12-01T09:00:00Z' }))}::jsonb WHERE device_id = ${literal(id)};`)
+
+  await signIn(page, `/devices?q=${tag}`)
+
+  await expect(deviceLinks(page, tag)).toHaveCount(1)
+  await expect(statusBadges(page, 'Update failed')).toHaveCount(1)
+  await expectNoHorizontalScroll(page)
+
+  await deviceLinks(page, tag).click()
+  await expect(page.getByText('Update failed', { exact: true })).toBeVisible()
+  await expect(page.getByText(/^9\.9\.9/)).toBeVisible()
   await expectNoHorizontalScroll(page)
 })

@@ -52,6 +52,7 @@ const statusClasses: Record<ReleaseStatus, string> = {
 export function SystemPage() {
   const list = useReleaseList()
   const releases = list.data?.pages.flatMap((page) => page.items) ?? []
+  const [uploadingVersion, setUploadingVersion] = useState<string | null>(null)
   const forbidden = list.error instanceof ApiError && list.error.status === 403
 
   return (
@@ -68,7 +69,7 @@ export function SystemPage() {
         </div>
       ) : (
         <>
-          <AddRelease />
+          <AddRelease onUploading={setUploadingVersion} />
           <div className="mt-8">
             <h2 className="text-lg font-semibold">Releases</h2>
             <div className="mt-3">
@@ -95,8 +96,8 @@ export function SystemPage() {
                 <p>No releases yet.</p>
               ) : (
                 <>
-                  <ReleaseCards releases={releases} />
-                  <ReleaseTable releases={releases} />
+                  <ReleaseCards releases={releases} uploadingVersion={uploadingVersion} />
+                  <ReleaseTable releases={releases} uploadingVersion={uploadingVersion} />
                   {list.hasNextPage && (
                     <Button
                       variant="outline"
@@ -121,7 +122,7 @@ function StatusBadge({ status }: { status: ReleaseStatus }) {
   return <Badge className={statusClasses[status]}>{statusLabels[status]}</Badge>
 }
 
-function ReleaseCards({ releases }: { releases: PlayerRelease[] }) {
+function ReleaseCards({ releases, uploadingVersion }: { releases: PlayerRelease[]; uploadingVersion: string | null }) {
   return (
     <ul className="grid gap-3 md:hidden">
       {releases.map((release) => (
@@ -134,14 +135,14 @@ function ReleaseCards({ releases }: { releases: PlayerRelease[] }) {
             {formatSize(release.sizeBytes)} · {release.publishedAt ? `Published ${formatDateTime(release.publishedAt)}` : 'Not published'}
           </p>
           {release.notes && <p className="mt-2 text-sm whitespace-pre-line wrap-anywhere">{release.notes}</p>}
-          <PublishAction release={release} className="mt-3 w-full" />
+          <PublishAction release={release} uploading={release.version === uploadingVersion} className="mt-3 w-full" />
         </li>
       ))}
     </ul>
   )
 }
 
-function ReleaseTable({ releases }: { releases: PlayerRelease[] }) {
+function ReleaseTable({ releases, uploadingVersion }: { releases: PlayerRelease[]; uploadingVersion: string | null }) {
   return (
     <div className="hidden rounded-lg border md:block">
       <Table>
@@ -168,7 +169,7 @@ function ReleaseTable({ releases }: { releases: PlayerRelease[] }) {
               <TableCell>{formatDateTime(release.publishedAt) ?? '—'}</TableCell>
               <TableCell className="max-w-72 whitespace-pre-line wrap-anywhere">{release.notes ?? '—'}</TableCell>
               <TableCell className="px-4 text-right">
-                <PublishAction release={release} />
+                <PublishAction release={release} uploading={release.version === uploadingVersion} />
               </TableCell>
             </TableRow>
           ))}
@@ -179,7 +180,7 @@ function ReleaseTable({ releases }: { releases: PlayerRelease[] }) {
 }
 
 /** Publish (or publish again, which is a rollback) after an in-page confirmation. */
-function PublishAction({ release, className }: { release: PlayerRelease; className?: string }) {
+function PublishAction({ release, uploading, className }: { release: PlayerRelease; uploading: boolean; className?: string }) {
   const publish = usePublishRelease()
   const [open, setOpen] = useState(false)
   if (release.status === 'current') return null
@@ -198,6 +199,7 @@ function PublishAction({ release, className }: { release: PlayerRelease; classNa
         <Button
           type="button"
           variant="outline"
+          disabled={uploading}
           className={cn('min-h-11 px-4', className)}
           aria-label={`${rollback ? 'Roll back to' : 'Publish'} ${release.version}`}
         >
@@ -263,7 +265,7 @@ type Transfer =
  * then record the release, PUT the bundle to storage (never through the API) and leave publishing
  * to the list. Nothing is sent while the files do not match.
  */
-function AddRelease() {
+function AddRelease({ onUploading }: { onUploading: (version: string | null) => void }) {
   const manifestId = useId()
   const bundleId = useId()
   const refresh = useRefreshReleases()
@@ -272,6 +274,8 @@ function AddRelease() {
   const [check, setCheck] = useState<Check | null>(null)
   const [transfer, setTransfer] = useState<Transfer>({ state: 'idle' })
   const [formKey, setFormKey] = useState(0)
+  // Versions that were recorded but not uploaded: posting them again is a 409.
+  const [burned, setBurned] = useState<string[]>([])
   const controller = useRef<AbortController | null>(null)
   const checkRun = useRef(0)
 
@@ -281,7 +285,8 @@ function AddRelease() {
   async function pick(manifest: File | null, bundle: File | null) {
     setManifestFile(manifest)
     setBundleFile(bundle)
-    setTransfer({ state: 'idle' })
+    // An error about a recorded release stays until a new upload starts.
+    setTransfer((t) => (t.state === 'error' ? t : { state: 'idle' }))
     const run = ++checkRun.current
     if (!manifest || !bundle) {
       setCheck(null)
@@ -304,9 +309,9 @@ function AddRelease() {
     setTransfer({ state: 'starting' })
     let recorded = false
     try {
-      const created = await createRelease(manifest)
+      const created = await createRelease(manifest, abort.signal)
       recorded = true
-      void refresh()
+      onUploading(manifest.version)
       setTransfer({ state: 'uploading', loaded: 0, total: bundle.size })
       await putToStorage(created.upload, bundle, {
         signal: abort.signal,
@@ -319,15 +324,17 @@ function AddRelease() {
       // New inputs: a file input cannot be cleared by React otherwise.
       setFormKey((k) => k + 1)
     } catch (error) {
+      if (recorded) setBurned((b) => [...b, manifest.version])
       setTransfer({ state: 'error', message: uploadErrorText(error, manifest.version, recorded) })
     } finally {
       controller.current = null
+      onUploading(null)
       void refresh()
     }
   }
 
   const busy = transfer.state === 'starting' || transfer.state === 'uploading'
-  const ready = check?.state === 'ok' && bundleFile !== null
+  const ready = check?.state === 'ok' && bundleFile !== null && !burned.includes(check.manifest.version)
 
   return (
     <section aria-labelledby="add-release-title" className="mt-6 rounded-lg border bg-card p-4">
@@ -475,6 +482,9 @@ function Progress({ loaded, total }: { loaded: number; total: number }) {
  * PUT leaves it unpublished, and it cannot be uploaded again yet (#201): a new version is needed.
  */
 function uploadErrorText(error: unknown, version: string, recorded: boolean) {
+  if (!recorded && error instanceof DOMException && error.name === 'AbortError') {
+    return `Cancelled. If version ${version} shows in the list as not published, it was recorded and cannot be uploaded again: build the release under a new version.`
+  }
   if (error instanceof StorageUploadError) {
     return error.aborted
       ? `Cancelled. Version ${version} is recorded but not published, and cannot be uploaded again. Build the release under a new version.`
