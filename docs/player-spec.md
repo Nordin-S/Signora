@@ -7,7 +7,7 @@ The software on each Raspberry Pi: the OS image, partitions, services, the agent
 | Item | Requirement |
 | --- | --- |
 | Board | Raspberry Pi 4 Model B or Raspberry Pi 5, ≥ 2 GB RAM |
-| Storage | ≥ 32 GB high-endurance microSD (A2), or NVMe on Pi 5 |
+| Storage | ≥ 32 GB high-endurance microSD (A2), or NVMe on Pi 5. Smallest card first boot accepts: 16 GB (§2.2) |
 | Power | Official PSU. Under-voltage is reported (`throttledFlags`) and shows as an alert. |
 | Output | HDMI port 0 (`HDMI-A-1`). Dual-screen is out of scope. |
 | Network | Ethernet preferred. Wi-Fi supported via a boot-partition file. |
@@ -34,12 +34,17 @@ Packages added (without recommends): `mpv`, `ffmpeg` libs (pulled by mpv), `font
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bootfs` | FAT32 | 512 MB | `/boot/firmware` | read-only after first boot (`ro` in fstab) |
 | 2 | `rootfs` | ext4 | as built (about 3 GB) | `/` | read-only lower layer under overlayfs (RAM upper) |
-| 3 | `SIGNORA_DATA` | ext4 | rest of the card | `/var/lib/signora` | read-write, `noatime,commit=30` |
+| 3 | reserved root slot | none (type `0xda`) | same as `rootfs` | never mounted | empty, never written (D29) |
+| 4 | `SIGNORA_DATA` | ext4 | rest of the card | `/var/lib/signora` | read-write, `noatime,commit=30` |
 
 The root is never grown (user decision 2026-11-24, #148): it is read-only and OS updates arrive by re-imaging (§12), so it needs no free space, and every step left out of first boot is one a power cut cannot interrupt. The data partition gets the rest of the card.
 
+**Reserved root slot (D29, #191).** Partition 3 is empty space the size of `rootfs`, kept so that a later A/B OS update (RAUC, Mender or our own, Phase 2, §12) can be delivered through self-update: the data partition takes the rest of the card, so a deployed card would otherwise have no room for a second root and every screen would need a site visit. Nothing uses it today: it has no file system, no `fstab` line and no `overlayroot` mention, and the agent's disk report (`statvfs` of `/var/lib/signora`, §6.6) and the cache (§6.5) see only partition 4. First boot makes it (the image does not ship it, so the flashed image and its download stay small and the slot's size follows whatever `rootfs` was built at). The table is MBR, as pi-gen builds it, which allows four primary partitions: `bootfs`, `rootfs`, the slot and `SIGNORA_DATA` fill it exactly, so a fifth partition is not possible without moving to GPT. MBR has no partition labels, so the slot is recognized by its position (partition 3, between `rootfs` and `SIGNORA_DATA`) and its type byte `0xda` (non-filesystem data); a future updater changes the type when it first writes a root into it. Because an earlier flash or the old layout can leave an ext4 exactly where the slot starts, first boot zeroes the first 4 MiB of the slot before writing the table, or a second `LABEL=SIGNORA_DATA` would make `fstab` ambiguous.
+
+**Smallest supported card: 16 GB** (about 14.5 GiB in practice). With `bootfs` 0.5 GiB, `rootfs` about 3 GiB and the slot about 3 GiB, the data partition is about 8 GiB; first boot refuses (before changing the table) a card that leaves less than 4 GiB for data, which excludes 8 GB cards. The cache rule of §6.5 holds on 8 GiB: it keeps 15 % (about 1.2 GiB) free, leaving about 6.8 GiB for releases (about 200 MB each, two or three kept) and media, and `insufficient_storage` is reported when an active plus previous deployment does not fit. The recommended card stays 32 GB (about 22 GiB of data), because two deployments of 1080p video fill a small card quickly.
+
 First boot (`signora-firstboot.service` running `/usr/lib/signora/firstboot.sh`, before the network, the clock and the player units; it reboots when it succeeds):
-1. Create partition 3 from the first 1 MiB boundary after the root to the end of the card (`sfdisk --append` with that start: its default start is the first free gap, the few MiB before the boot partition), make it known with `partx`, and stop unless it is at least 4 GiB, then `mkfs.ext4 -L SIGNORA_DATA -m 1`. A fresh flash is a new device: flashing writes only the image's two partitions, so a data partition from an earlier flash can still be on the card, and it is formatted, never reused (its identity, Wi-Fi profile and cache go with it).
+1. Create partitions 3 and 4 in one `sfdisk --append` call (`firstboot-partitions.sh`; explicit starts on 1 MiB boundaries after the root, because sfdisk's default start is the first free gap, the few MiB before the boot partition): the slot (type `0xda`, the size of the root) and the data partition (the rest of the card). Before writing anything it stops if the data partition would be under 4 GiB, and it zeroes the first 4 MiB of the slot. One call writes the MBR sector once, so a power cut leaves the old table or the new one, never a half-made layout; a re-run finds partitions 3 and 4 and changes nothing, and any other table (a partition 3 that is not the slot, a fifth partition) stops first boot. Then make both known with `partx` and run `mkfs.ext4 -L SIGNORA_DATA -m 1` on partition 4. A fresh flash is a new device: flashing writes only the image's two partitions, so a data partition from an earlier flash can still be on the card, and it is formatted, never reused (its identity, Wi-Fi profile and cache go with it).
 2. Create the directory skeleton (§4), copy the bootstrap release from `/usr/lib/signora/bootstrap-release/` to `releases/<version>/`, create the `current` symlink, seed each bind-mount source in `system/` from what the image has at that path, and only then add the data partition and the bind mounts of §2.3 to `/etc/fstab`, so no boot meets a bind mount without its source.
 3. Import network config from `/boot/firmware/signora/` (§2.4).
 4. Set hostname `signora-<last 6 hex digits of the CPU serial>`.
@@ -583,7 +588,7 @@ Outputs: the chosen `--vo`/`--hwdec` per board in `profiles/*.conf`, the decodin
 ## 12. Deferred on the device (YAGNI)
 
 Each of these is a later decision, deliberately not implemented now:
-- OS package updates in the field (MVP: re-image; the read-only root makes drift impossible)
+- OS package updates in the field (MVP: re-image; the read-only root makes drift impossible). The A/B updater is Phase 2; only its space is reserved now: the empty root slot of §2.2 (D29), so a later updater can arrive through self-update without a site visit
 - remote shell
 - screenshots
 - CEC power control

@@ -1,5 +1,5 @@
 #!/bin/sh
-# First boot of a Signora player (player-spec.md §2.2): data partition, directory skeleton,
+# First boot of a Signora player (player-spec.md §2.2): reserved root slot, data partition, directory skeleton,
 # bootstrap release, Wi-Fi import, hostname, read-only root and boot partition, reboot.
 #
 # Run by signora-firstboot.service until /var/lib/signora/.initialized exists. Every step
@@ -38,32 +38,25 @@ if [ "$(findmnt -n -o FSTYPE /)" = overlay ]; then
 	exit 0
 fi
 
-# 1. Partition 3 in the space after the root partition, then ext4 on it (§2.2). The file
-#    system counts as made by this flash only when its .formatted holds this root's token:
-#    an unfinished attempt is redone, and a data partition left on the card by an earlier
-#    flash (flashing writes only the image's partitions) is formatted, never reused.
+# 1. The reserved root slot (partition 3) and the data partition (4) in the space after the
+#    root, in one table write (firstboot-partitions.sh), then ext4 on the data partition (§2.2).
+#    The slot is never formatted or mounted. The file system counts as made by this flash only
+#    when its .formatted holds this root's token: an unfinished attempt is redone, and a data
+#    partition left on the card by an earlier flash (flashing writes only the image's
+#    partitions) is formatted, never reused.
+. /usr/lib/signora/firstboot-partitions.sh
 root=$(findmnt -n -o SOURCE /)
 disk=/dev/$(lsblk -n -d -o PKNAME "$root")
 [ "$(cat "/sys/class/block/${root#/dev/}/partition")" = 2 ] || { log "root is not partition 2 ($root)"; exit 1; }
-case "$disk" in *[0-9]) part=${disk}p3 ;; *) part=${disk}3 ;; esac
-# The first 1 MiB boundary after the root. An explicit start: sfdisk's default is the first
-# free gap, which is the few MiB before the boot partition.
-rootsys=/sys/class/block/${root#/dev/}
-start=$((($(cat "$rootsys/start") + $(cat "$rootsys/size") + 2047) / 2048 * 2048))
-partsys=/sys/class/block/${part#/dev/}
-if [ ! -e "$partsys" ]; then
-	if ! sfdisk -q --dump "$disk" | grep -q "^$part "; then
-		log "creating $part from sector $start"
-		echo "$start,,L" | sfdisk -q --append --no-reread --no-tell-kernel "$disk"
+case "$disk" in *[0-9]) prefix=${disk}p ;; *) prefix=$disk ;; esac
+part=${prefix}4
+create_partitions "$disk" "$(blockdev --getsz "$disk")" || { log "cannot lay out the partitions"; exit 1; }
+for n in 3 4; do
+	if [ ! -e "/sys/class/block/${prefix#/dev/}$n" ]; then
+		partx --add --nr "$n" "$disk"
+		udevadm settle
 	fi
-	partx --add --nr 3 "$disk"
-	udevadm settle
-fi
-# At least 4 GiB of media cache (player-spec.md §1 asks for a 32 GB card).
-if [ "$(cat "$partsys/start")" -ne "$start" ] || [ "$(cat "$partsys/size")" -lt 8388608 ]; then
-	log "$part is not a data partition of at least 4 GiB after the root: $(cat "$partsys/start") +$(cat "$partsys/size")"
-	exit 1
-fi
+done
 token_file=/etc/signora/firstboot-token
 if [ ! -s "$token_file" ]; then
 	install -d -m 0755 /etc/signora
