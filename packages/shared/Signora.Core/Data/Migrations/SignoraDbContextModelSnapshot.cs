@@ -1713,6 +1713,90 @@ namespace Signora.Core.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Signora.Core.Releases.PlayerRelease", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("text")
+                        .HasColumnName("notes");
+
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("published_at");
+
+                    b.Property<uint>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("sha256");
+
+                    b.Property<string>("Signature")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("signature");
+
+                    b.Property<string>("SigningKeyId")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("signing_key_id");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasColumnName("status")
+                        .HasDefaultValueSql("'uploaded'");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("storage_key");
+
+                    b.Property<string>("Version")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("version");
+
+                    b.HasKey("Id")
+                        .HasName("player_release_pkey");
+
+                    b.HasIndex("Version")
+                        .IsUnique()
+                        .HasDatabaseName("player_release_version_key");
+
+                    b.ToTable("player_release", null, t =>
+                        {
+                            t.HasCheckConstraint("player_release_sha256_check", "sha256 ~ '^[0-9a-f]{64}$'");
+
+                            t.HasCheckConstraint("player_release_status_check", "status IN ('uploaded','current','retired')");
+
+                            t.HasCheckConstraint("player_release_version_check", "version ~ '^\\d+\\.\\d+\\.\\d+$'");
+                        });
+                });
+
             modelBuilder.Entity("Signora.Core.Advertisements.Advertisement", b =>
                 {
                     b.HasOne("Signora.Core.Organizations.AppUser", null)
@@ -2142,6 +2226,15 @@ namespace Signora.Core.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired()
                         .HasConstraintName("playlist_item_playlist_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Releases.PlayerRelease", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("player_release_created_by_fkey");
                 });
 #pragma warning restore 612, 618
         }

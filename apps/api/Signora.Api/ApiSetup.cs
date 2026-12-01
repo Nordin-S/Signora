@@ -11,6 +11,7 @@ using Signora.Api.Hosting;
 using Signora.Api.Media;
 using Signora.Api.Organizations;
 using Signora.Api.Playlists;
+using Signora.Api.Releases;
 using Signora.Core.Audit;
 using Signora.Core.Data;
 
@@ -143,7 +144,8 @@ internal static class ApiSetup
             .MapDeployEndpoints()
             .MapDeploymentEndpoints()
             .MapDashboardEndpoints()
-            .MapMediaEndpoints();
+            .MapMediaEndpoints()
+            .MapReleaseEndpoints();
         app.MapDeviceApi()
             .MapDeviceAuthEndpoints();
         app.MapDeviceApi()
@@ -151,6 +153,7 @@ internal static class ApiSetup
             .MapCheckInEndpoint()
             .MapDeviceSyncEndpoints()
             .MapDeviceMediaEndpoints()
+            .MapDeviceReleaseEndpoint()
             .MapDevicePlaybackEndpoints();
         app.MapSpa(hosts);
 

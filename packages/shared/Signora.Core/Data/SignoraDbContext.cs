@@ -9,6 +9,7 @@ using Signora.Core.Media;
 using Signora.Core.Organizations;
 using Signora.Core.Playback;
 using Signora.Core.Playlists;
+using Signora.Core.Releases;
 using Signora.Core.Tenancy;
 
 namespace Signora.Core.Data;
@@ -60,6 +61,7 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<DeploymentManifest> DeploymentManifests => Set<DeploymentManifest>();
     public DbSet<DeviceDeployment> DeviceDeployments => Set<DeviceDeployment>();
     public DbSet<DevicePendingAssignment> DevicePendingAssignments => Set<DevicePendingAssignment>();
+    public DbSet<PlayerRelease> PlayerReleases => Set<PlayerRelease>();
 
     /// <summary>Read only: ingest writes the partitioned table with raw SQL (database-schema.md §2.7).</summary>
     public DbSet<PlaybackEvent> PlaybackEvents => Set<PlaybackEvent>();

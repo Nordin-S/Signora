@@ -148,7 +148,25 @@ internal static class CrossTenantEndpoints
         new("POST", "/api/v1/media/{id:guid}/reprocess", w => $"/api/v1/media/{w.B.MediaAssetId}/reprocess"),
         new("GET", "/api/v1/media/{id:guid}/thumbnail", w => $"/api/v1/media/{w.B.MediaAssetId}/thumbnail"),
         new("GET", "/api/v1/media/{id:guid}/preview", w => $"/api/v1/media/{w.B.MediaAssetId}/preview"),
+        // Platform endpoints (player releases): no tenant IDs, no tenant data. A member of an
+        // organization is not a platform admin, so each answers 403 whatever the role (api-spec.md §3).
+        new("GET", "/api/v1/system/player-releases", _ => "/api/v1/system/player-releases", Forbidden),
+        new("POST", "/api/v1/system/player-releases", _ => "/api/v1/system/player-releases", Forbidden, _ => new
+        {
+            version = "9.9.9",
+            sha256 = new string('a', 64),
+            sizeBytes = 1,
+            signature = Convert.ToBase64String(new byte[64]),
+            signingKeyId = "release-test",
+        }),
+        new("POST", "/api/v1/system/player-releases/{id:guid}/publish", _ => $"/api/v1/system/player-releases/{Guid.CreateVersion7()}/publish", Forbidden),
     ];
+
+    private static Task Forbidden(HttpResponseMessage response, CrossTenantWorld world, CancellationToken ct)
+    {
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        return Task.CompletedTask;
+    }
 
     public static CrossTenantCase Find(string name) => All.Single(c => c.Name == name);
 

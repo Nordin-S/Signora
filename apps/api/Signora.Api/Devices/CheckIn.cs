@@ -14,6 +14,7 @@ using Signora.Core.Data;
 using Signora.Core.Deployments;
 using Signora.Core.Devices;
 using Signora.Core.Media;
+using Signora.Core.Releases;
 
 namespace Signora.Api.Devices;
 
@@ -172,8 +173,11 @@ internal static partial class CheckIn
                 now,
                 // Null shows the idle screen (or keeps what is active).
                 desired,
-                // Player releases arrive with M6.
-                Release: null,
+                // The one global current release (sync-protocol.md §12), or null without one.
+                await db.PlayerReleases.AsNoTracking()
+                    .Where(r => r.Status == PlayerReleaseStatus.Current)
+                    .Select(r => new CheckInRelease(r.Version))
+                    .SingleOrDefaultAsync(ct),
                 // Commands arrive with D17.
                 Commands: [],
                 new CheckInConfig(
@@ -573,12 +577,12 @@ internal sealed record DisplayReport(bool? Connected, int? Width, int? Height, f
 internal sealed record CheckInResponse(
     DateTimeOffset ServerTime,
     DeploymentRef? Desired,
-    PlayerRelease? Release,
+    CheckInRelease? Release,
     IReadOnlyList<DeviceCommandItem> Commands,
     CheckInConfig Config,
     CheckInDevice Device);
 
-internal sealed record PlayerRelease(string Version);
+internal sealed record CheckInRelease(string Version);
 
 internal sealed record DeviceCommandItem(Guid Id, string Type, JsonElement Payload);
 

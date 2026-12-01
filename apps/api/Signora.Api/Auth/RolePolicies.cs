@@ -21,6 +21,9 @@ internal static class RolePolicies
     public static Role? RoleOf(ClaimsPrincipal user) =>
         Enum.TryParse<Role>(user.FindFirst(SignoraClaimTypes.Role)?.Value, ignoreCase: true, out var role) ? role : null;
 
+    /// <summary>Platform admins only (<c>/api/v1/system/*</c>), whatever their role in the organization (api-spec.md §3).</summary>
+    public const string PlatformAdminPolicy = "platform_admin";
+
     public static AuthorizationBuilder AddRolePolicies(this AuthorizationBuilder builder)
     {
         foreach (var role in Enum.GetValues<Role>())
@@ -28,8 +31,13 @@ internal static class RolePolicies
             builder.AddPolicy(Name(role), policy => policy.RequireAssertion(context => RoleOf(context.User) >= role));
         }
 
+        builder.AddPolicy(PlatformAdminPolicy, policy => policy.RequireClaim(SignoraClaimTypes.PlatformAdmin, "true"));
         return builder;
     }
+
+    public static TBuilder RequirePlatformAdmin<TBuilder>(this TBuilder builder)
+        where TBuilder : IEndpointConventionBuilder =>
+        builder.RequireAuthorization(PlatformAdminPolicy);
 
     public static TBuilder RequireMinimumRole<TBuilder>(this TBuilder builder, Role minimum)
         where TBuilder : IEndpointConventionBuilder =>
