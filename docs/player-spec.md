@@ -7,7 +7,7 @@ The software on each Raspberry Pi: the OS image, partitions, services, the agent
 | Item | Requirement |
 | --- | --- |
 | Board | Raspberry Pi 4 Model B or Raspberry Pi 5, ≥ 2 GB RAM |
-| Storage | ≥ 32 GB high-endurance microSD (A2), or NVMe on Pi 5 |
+| Storage | ≥ 32 GB high-endurance microSD (A2), or NVMe on Pi 5. First boot refuses a card that leaves under 8 GiB for data (§2.2) |
 | Power | Official PSU. Under-voltage is reported (`throttledFlags`) and shows as an alert. |
 | Output | HDMI port 0 (`HDMI-A-1`). Dual-screen is out of scope. |
 | Network | Ethernet preferred. Wi-Fi supported via a boot-partition file. |
@@ -33,13 +33,18 @@ Packages added (without recommends): `mpv`, `ffmpeg` libs (pulled by mpv), `font
 | # | Label | FS | Size | Mount | Mode |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `bootfs` | FAT32 | 512 MB | `/boot/firmware` | read-only after first boot (`ro` in fstab) |
-| 2 | `rootfs` | ext4 | as built (about 3 GB) | `/` | read-only lower layer under overlayfs (RAM upper) |
-| 3 | `SIGNORA_DATA` | ext4 | rest of the card | `/var/lib/signora` | read-write, `noatime,commit=30` |
+| 2 | `rootfs` | ext4 | 6 GiB (built at about 3 GiB, grown by first boot) | `/` | read-only lower layer under overlayfs (RAM upper) |
+| 3 | reserved root slot | none (type `0xda`) | 6 GiB | never mounted | empty, never written (D29) |
+| 4 | `SIGNORA_DATA` | ext4 | rest of the card | `/var/lib/signora` | read-write, `noatime,commit=30` |
 
-The root is never grown (user decision 2026-11-24, #148): it is read-only and OS updates arrive by re-imaging (§12), so it needs no free space, and every step left out of first boot is one a power cut cannot interrupt. The data partition gets the rest of the card.
+The root is grown once, at first boot (D29): the image builds it at about 3 GiB and first boot makes it 6 GiB (the partition and its ext4), the same size as the reserved slot, so that a future A/B OS image up to 6 GiB fits either root. After that it is read-only and OS updates arrive by re-imaging (§12). The data partition gets the rest of the card. `build-image.sh` fails the build if the built root is already over 6 GiB, so the growth cannot fail at first boot for that reason.
+
+**Reserved root slot (D29, #191).** Partition 3 is empty space of 6 GiB, the size of the grown `rootfs`, kept so that a later A/B OS update (RAUC, Mender or our own, Phase 2, §12) can be delivered through self-update: the data partition takes the rest of the card, so a deployed card would otherwise have no room for a second root and every screen would need a site visit. Both roots are a fixed 6 GiB, about twice today's 3 GiB, so a future OS image must fit 6 GiB. Nothing uses the slot today: it has no file system, no `fstab` line and no `overlayroot` mention, and the agent's disk report (`statvfs` of `/var/lib/signora`, §6.6) and the cache (§6.5) see only partition 4. First boot makes it; the image does not ship it, so the flashed image and its download stay small. The table is MBR, as pi-gen builds it, which allows four primary partitions: `bootfs`, `rootfs`, the slot and `SIGNORA_DATA` fill it exactly, so a fifth partition is not possible without moving to GPT. MBR has no partition labels, so the slot is recognized by its position (partition 3, between `rootfs` and `SIGNORA_DATA`) and its type byte `0xda` (non-filesystem data); a future updater changes the type when it first writes a root into it. Because an earlier flash or the old layout can leave an ext4 exactly where the slot starts, first boot zeroes the first 4 MiB of the slot (synced before the table write, and again on every re-run while the slot has type `0xda`), or a second `LABEL=SIGNORA_DATA` would make `fstab` ambiguous.
+
+**Smallest supported card: 32 GB** (about 29.7 GiB in practice; product-spec.md asks for the same). With `bootfs` 0.5 GiB and two roots of 6 GiB, the data partition is about 17 GiB. First boot refuses (before changing the table) a card that leaves under 8 GiB for data, which excludes 16 GB cards (about 2 GiB). The cache rule of §6.5 holds on 17 GiB: it keeps 15 % (about 2.6 GiB) free, leaving about 14.5 GiB for releases (about 200 MB each, two or three kept) and media; `insufficient_storage` is reported when an active plus previous deployment does not fit.
 
 First boot (`signora-firstboot.service` running `/usr/lib/signora/firstboot.sh`, before the network, the clock and the player units; it reboots when it succeeds):
-1. Create partition 3 from the first 1 MiB boundary after the root to the end of the card (`sfdisk --append` with that start: its default start is the first free gap, the few MiB before the boot partition), make it known with `partx`, and stop unless it is at least 4 GiB, then `mkfs.ext4 -L SIGNORA_DATA -m 1`. A fresh flash is a new device: flashing writes only the image's two partitions, so a data partition from an earlier flash can still be on the card, and it is formatted, never reused (its identity, Wi-Fi profile and cache go with it).
+1. Write the whole new table in one `sfdisk` call (`firstboot-partitions.sh`): partition 2 grown to 6 GiB, the slot as partition 3 (6 GiB, type `0xda`) and the data partition as partition 4 (the rest of the card), all starts on 1 MiB boundaries; the dump's disk identifier is kept, so `root=PARTUUID=…-02` still matches. Before writing anything it stops if the data partition would be under 8 GiB or the root is over 6 GiB, and it zeroes the first 4 MiB of the slot. One call writes the MBR sector once, so a power cut leaves the old table or the new one, never a half-made layout; a re-run finds the new table, wipes the slot again (the table write can reach the disk without the wipe; safe while the slot has type `0xda`) and changes nothing else, and any other table (a partition 3 that is not the slot, a fifth partition) stops first boot. Then tell the kernel (`partx --update` for the grown partition 2 whenever its size differs, `partx --add` for 3 and 4) and grow the root's ext4 online (`resize2fs`, on every run: after a cut between the table write and `resize2fs` the partition is full size with a small file system, and `resize2fs` does nothing when there is nothing to grow). The overlay root is enabled only in step 5, so `/` is still the real root here. Finally `mkfs.ext4 -L SIGNORA_DATA -m 1` on partition 4.
 2. Create the directory skeleton (§4), copy the bootstrap release from `/usr/lib/signora/bootstrap-release/` to `releases/<version>/`, create the `current` symlink, seed each bind-mount source in `system/` from what the image has at that path, and only then add the data partition and the bind mounts of §2.3 to `/etc/fstab`, so no boot meets a bind mount without its source.
 3. Import network config from `/boot/firmware/signora/` (§2.4).
 4. Set hostname `signora-<last 6 hex digits of the CPU serial>`.
@@ -583,7 +588,7 @@ Outputs: the chosen `--vo`/`--hwdec` per board in `profiles/*.conf`, the decodin
 ## 12. Deferred on the device (YAGNI)
 
 Each of these is a later decision, deliberately not implemented now:
-- OS package updates in the field (MVP: re-image; the read-only root makes drift impossible)
+- OS package updates in the field (MVP: re-image; the read-only root makes drift impossible). The A/B updater is Phase 2; only its space is reserved now: the empty root slot of §2.2 (D29), so a later updater can arrive through self-update without a site visit
 - remote shell
 - screenshots
 - CEC power control

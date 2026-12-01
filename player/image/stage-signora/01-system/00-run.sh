@@ -12,6 +12,7 @@ for key in files/release-keys/*.pub; do
 done
 install -m 0644 files/signora-player.tar.zst "${ROOTFS_DIR}/tmp/signora-player.tar.zst"
 install -m 0755 files/update-guard.sh files/firstboot.sh "${ROOTFS_DIR}/usr/lib/signora/"
+install -m 0644 files/firstboot-partitions.sh "${ROOTFS_DIR}/usr/lib/signora/"
 
 install -m 0644 files/systemd/signora-agent.service files/systemd/signora-renderer.service \
 	files/signora-update-guard.service files/signora-firstboot.service "${ROOTFS_DIR}/etc/systemd/system/"
