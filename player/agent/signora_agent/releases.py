@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import IO
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 
@@ -223,7 +223,7 @@ def verify_signature(
     try:
         key = load_pem_public_key(pem) if len(pem) <= MAX_KEY_BYTES else None
         raw = base64.b64decode(signature, validate=True)
-    except (ValueError, TypeError, binascii.Error):
+    except (ValueError, TypeError, binascii.Error, UnsupportedAlgorithm):
         raise ReleaseFailed("signature_invalid", "unreadable key or signature") from None
     if not isinstance(key, Ed25519PublicKey):
         raise ReleaseFailed("signature_invalid", f"{key_id} is not an Ed25519 public key")

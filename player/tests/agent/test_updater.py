@@ -393,7 +393,7 @@ async def test_more_bytes_than_the_advertised_size_are_refused(make_rig: Any) ->
     assert rig.current() == OLD and rig.state().failed[NEW][1] == "checksum_mismatch"
 
 
-async def test_fewer_bytes_than_advertised_is_a_download_problem_not_a_bad_release(
+async def test_an_object_shorter_than_advertised_is_a_bad_release(
     make_rig: Any,
 ) -> None:
     rig = make_rig()
@@ -402,7 +402,7 @@ async def test_fewer_bytes_than_advertised_is_a_download_problem_not_a_bad_relea
 
     await rig.attempt()
 
-    assert rig.current() == OLD and NEW not in rig.state().failed
+    assert rig.current() == OLD and rig.state().failed[NEW][1] == "checksum_mismatch"
     assert not (rig.releases / NEW).exists()
 
 
@@ -802,3 +802,59 @@ async def test_the_agent_installs_the_release_its_check_in_names(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+async def test_a_release_the_guard_rolled_back_is_installed_again_after_the_block(
+    make_rig: Any, clock: Any
+) -> None:
+    rig = make_rig()
+    make_release(rig.releases, NEW)  # still on disk, as the guard leaves it
+    (rig.releases / NEW / "stale").write_text("from the first unpacking")
+    write_state(
+        rig.releases / "state.json",
+        ReleaseState(NEW, OLD, None, None, {NEW: ("2026-11-19T20:00:00Z", "health_timeout")}),
+    )
+    rig.publish(bundle())
+
+    await rig.attempt()  # clock is at 2026-11-20 10:00: not yet 24 h
+    assert rig.current() == OLD and rig.fetches() == 0
+
+    clock.t += 25 * 3600
+    await rig.attempt()
+
+    assert rig.current() == NEW and rig.restarts == 1
+    assert not (rig.releases / NEW / "stale").exists()  # unpacked afresh
+    assert rig.state().pending == NEW
+
+
+async def test_a_pending_release_that_is_not_running_gets_the_guard_started(
+    make_rig: Any,
+) -> None:
+    rig = make_rig()
+    write_state(rig.releases / "state.json", ReleaseState(NEW, OLD, NEW, "2026-11-20T10:00:00Z"))
+    started = 0
+
+    async def start_guard() -> None:
+        nonlocal started
+        started += 1
+
+    updater = Updater(
+        rig.api,
+        StubTokens(),  # type: ignore[arg-type]
+        rig.clock,
+        rig.link,
+        rig.data_dir,
+        rig.media,
+        version=OLD,
+        started=0.0,
+        keys_dir=rig.keys,
+        restart=rig.restart,
+        start_guard=start_guard,
+    )
+    task = asyncio.create_task(updater.run())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert started == 1

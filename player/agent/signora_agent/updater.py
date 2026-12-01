@@ -135,11 +135,15 @@ async def systemctl(*args: str) -> bool:
         return False
 
 
+async def start_guard_unit() -> None:
+    if not await systemctl("start", "--no-block", GUARD):
+        log.error("could not start %s; the guard still runs at the next boot", GUARD)
+
+
 async def start_trial() -> None:
     """Starts the guard, then restarts renderer and agent, none of them waited for (the agent's
     own restart ends this process)."""
-    if not await systemctl("start", "--no-block", GUARD):
-        log.error("could not start %s; the guard still runs at the next boot", GUARD)
+    await start_guard_unit()
     for unit in SERVICES:
         if not await systemctl("restart", "--no-block", unit):
             log.error("could not restart %s", unit)
@@ -160,12 +164,14 @@ class Updater:
         keys_dir: Path = releases.DEFAULT_KEYS_DIR,
         allow_http: bool = False,
         restart: Callable[[], Awaitable[None]] | None = None,
+        start_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._api, self._tokens, self._clock, self._link = api, tokens, clock, link
         self._client = client
         self._version, self._started = version, started
         self._keys_dir, self._allow_http = keys_dir, allow_http
         self._restart = restart or start_trial
+        self._start_guard = start_guard or start_guard_unit
         self._releases = data_dir / "releases"
         self._state_file = self._releases / "state.json"
         self._wanted: str | None = None
@@ -201,6 +207,7 @@ class Updater:
         if not (self._releases / "current").is_symlink():
             log.info("no releases/current link: this agent does not update itself")
             return
+        await self._start_orphaned_guard()
         confirm = asyncio.create_task(self._confirm())
         try:
             while True:
@@ -211,6 +218,15 @@ class Updater:
             confirm.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await confirm
+
+    async def _start_orphaned_guard(self) -> None:
+        """A trial of another release is `pending` but this (old) agent runs: the install was cut
+        short or the guard never started. Start the guard, which settles it (sync-protocol.md
+        §12 step 5)."""
+        state = await blocking("state.json", releases.read_state, self._state_file)
+        if state.pending is not None and state.pending != self._version:
+            log.warning("release %s is pending but not running; starting the guard", state.pending)
+            await self._start_guard()
 
     async def process(self) -> None:
         """One look at what the server wants: installs it when it should. Failures that may pass
@@ -287,7 +303,8 @@ class Updater:
         """Makes `releases/<version>/` exist and be complete; returns its name. Raises
         ReleaseFailed for a release that is wrong."""
         version = info.version
-        if version == state.previous and (self._releases / version).is_dir():
+        previous = {state.previous, releases.link_target(self._releases / "previous")}
+        if version in previous and (self._releases / version).is_dir():
             return version  # a rollback to the release before this one: already installed
         await blocking("clean up", self._clean_before, version, state)
         part = self._releases / "tmp" / f"{version}.tar.zst.part"
@@ -304,8 +321,6 @@ class Updater:
 
     def _clean_before(self, version: str, state: ReleaseState) -> None:
         (self._releases / "tmp").mkdir(mode=0o750, exist_ok=True)
-        keep = {name for name in (state.current, state.previous) if name}
-        keep |= {releases.link_target(self._releases / link) for link in ("current", "previous")}
         tmp = self._releases / f"{version}.tmp"
         shutil.rmtree(tmp, ignore_errors=True)
         # A part of another version will never be resumed. (`prune` also removes confirmations
@@ -313,9 +328,15 @@ class Updater:
         for part in (self._releases / "tmp").iterdir():
             if part.name != f"{version}.tar.zst.part":
                 part.unlink(missing_ok=True)
-        # A release directory that exists but is not what the links name is a leftover.
+        # A release directory that no link names is a leftover (a version rolled back by the
+        # guard, or published before a kill): unpacked again, never renamed over. Only the links
+        # decide, not `state.json`, which may still name a release the guard rolled back.
         leftover = self._releases / version
-        if version not in keep and leftover.exists():
+        if leftover.exists():
+            if version in {
+                releases.link_target(self._releases / link) for link in ("current", "previous")
+            }:
+                raise _Transient(f"release directory {version} is in use")
             shutil.rmtree(leftover, ignore_errors=True)
 
     async def _download(self, info: ReleaseInfo, part: Path) -> None:
@@ -375,7 +396,10 @@ class Updater:
                 elif status == 200:
                     have, digest = 0, hashlib.sha256()  # the range was ignored: from the top
                 elif status == 416:
-                    await blocking("part", part.unlink, True)
+                    if have:
+                        # Our part is shorter than the advertised size, so the object is shorter
+                        # than advertised: a bad release, not a download to repeat forever.
+                        raise _Mismatch
                     raise _Retry("range not satisfiable")
                 else:
                     raise _Retry(f"HTTP {status}")

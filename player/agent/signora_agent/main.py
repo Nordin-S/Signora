@@ -64,12 +64,14 @@ class Agent:
         media_transport: httpx.AsyncBaseTransport | None = None,
         release_keys_dir: Path = DEFAULT_KEYS_DIR,
         restart: Callable[[], Awaitable[None]] | None = None,
+        start_guard: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._settings, self._data_dir = settings, data_dir
         self._api, self._link, self._clock = api, link, clock
         self._version = player_version
         self._media_transport = media_transport
         self._release_keys_dir, self._restart = release_keys_dir, restart
+        self._start_guard = start_guard
         self._started = clock.monotonic()  # the 180 s of a new release's trial count from here
         self.identity_dir = data_dir / "identity"
         self._db: Database | None = None  # this session's
@@ -209,6 +211,7 @@ class Agent:
                 keys_dir=self._release_keys_dir,
                 allow_http=self._settings.allow_insecure_http,
                 restart=self._restart,
+                start_guard=self._start_guard,
             )
             update_task = asyncio.create_task(updater.run())
             check_in = CheckIn(
