@@ -7,3 +7,4 @@ ca-certificates
 # Boot splash and the read-only root (§2.2, §2.5); both live in the initramfs.
 plymouth
 overlayroot
+jq
