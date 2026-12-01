@@ -32,7 +32,12 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
     /// field whose value changed, with old and new: <c>{"changes":{"name":{"old":"A","new":"B"}}}</c>.
     /// Fields with secret-like names (<see cref="IsSecretLike"/>) are left out, not recorded.
     /// </summary>
-    public AuditLog Record(string action, Entity target, IReadOnlyDictionary<string, object?>? details = null)
+    /// <param name="platform">
+    /// A platform-level event (<c>release.published</c>): recorded with <c>organization_id</c> NULL,
+    /// not under the organization the acting platform admin happens to be signed into, so it never
+    /// shows in an organization's audit view (database-schema.md §2.8, §3).
+    /// </param>
+    public AuditLog Record(string action, Entity target, IReadOnlyDictionary<string, object?>? details = null, bool platform = false)
     {
         var entry = db.Entry(target);
         var changes = new JsonObject();
@@ -69,7 +74,7 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
             }
         }
 
-        return Add(action, entry.Metadata.GetTableName(), target.Id, body);
+        return Add(action, entry.Metadata.GetTableName(), target.Id, body, platform);
     }
 
     /// <summary>Records an action without a tracked entity, for example a denied login.</summary>
@@ -77,8 +82,9 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
         string action,
         string? targetType = null,
         Guid? targetId = null,
-        IReadOnlyDictionary<string, object?>? details = null) =>
-        Add(action, targetType, targetId, ToJson(details));
+        IReadOnlyDictionary<string, object?>? details = null,
+        bool platform = false) =>
+        Add(action, targetType, targetId, ToJson(details), platform);
 
     /// <summary>
     /// True for names that suggest a secret: token, secret, password, code (pairing codes) and url
@@ -86,7 +92,7 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
     /// </summary>
     internal static bool IsSecretLike(string key) => SecretLike().IsMatch(key);
 
-    private AuditLog Add(string action, string? targetType, Guid? targetId, JsonObject details)
+    private AuditLog Add(string action, string? targetType, Guid? targetId, JsonObject details, bool platform)
     {
         if (!ActionFormat().IsMatch(action))
         {
@@ -98,8 +104,8 @@ public sealed partial class AuditTrail(SignoraDbContext db, IAuditActorSource ac
         var row = new AuditLog
         {
             // The tenant, so the entry can only ever land in the organization the change is for.
-            // No tenant (a denied login, platform events): a platform-level row.
-            OrganizationId = db.Tenant.OrganizationId,
+            // No tenant (a denied login) or a platform event: a platform-level row.
+            OrganizationId = platform ? null : db.Tenant.OrganizationId,
             ActorType = actor.Type,
             ActorUserId = actor.UserId,
             ActorDeviceId = actor.DeviceId,

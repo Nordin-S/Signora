@@ -28,6 +28,9 @@ internal sealed class TestAuth(IOptionsMonitor<TestAuth.TestAuthOptions> options
     /// <summary>Optional; the session's role claim. Defaults to owner.</summary>
     public const string RoleHeader = "X-Test-Role";
 
+    /// <summary>Optional; present: the session carries the platform-admin claim.</summary>
+    public const string PlatformAdminHeader = "X-Test-Platform-Admin";
+
     /// <param name="defaultIdentity">Used for requests without the test headers; null: anonymous.</param>
     public static void Add(IServiceCollection services, (Guid User, Guid Organization)? defaultIdentity = null) =>
         services.AddAuthentication(SchemeName).AddScheme<TestAuthOptions, TestAuth>(SchemeName, o =>
@@ -76,14 +79,19 @@ internal sealed class TestAuth(IOptionsMonitor<TestAuth.TestAuthOptions> options
         }
 
         var role = Request.Headers.TryGetValue(RoleHeader, out var roleHeader) ? roleHeader.ToString() : "owner";
-        var identity = new ClaimsIdentity(
-            [
-                new Claim(SignoraClaimTypes.UserId, user),
-                new Claim(SignoraClaimTypes.OrganizationId, organization),
-                new Claim(SignoraClaimTypes.Role, role),
-                new Claim(ClaimTypes.NameIdentifier, user),
-            ],
-            SchemeName);
+        var claims = new List<Claim>
+        {
+            new(SignoraClaimTypes.UserId, user),
+            new(SignoraClaimTypes.OrganizationId, organization),
+            new(SignoraClaimTypes.Role, role),
+            new(ClaimTypes.NameIdentifier, user),
+        };
+        if (Request.Headers.ContainsKey(PlatformAdminHeader))
+        {
+            claims.Add(new Claim(SignoraClaimTypes.PlatformAdmin, "true"));
+        }
+
+        var identity = new ClaimsIdentity(claims, SchemeName);
         return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));
     }
 
