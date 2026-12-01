@@ -176,6 +176,15 @@ config=$work/config
 (cd "$work/pi-gen" && CONTAINER_NAME=$container GIT_HASH=$PIGEN_COMMIT \
   PIGEN_DOCKER_OPTS="--volume /dev:/dev ${PIGEN_DOCKER_OPTS:-}" ./build-docker.sh -c "$config")
 
+# The built rootfs must fit the 6 GiB root slot first boot grows it to (player-spec.md §2.2, D29):
+# read the partition table from the start of the image, so a too-large root fails the build, not
+# first boot.
+head -c 1048576 < <(xz -dc "$work/pi-gen/deploy/$name.img.xz") >"$work/mbr.img" || true
+root_sectors=$(sfdisk -q --dump "$work/mbr.img" 2>/dev/null | sed -n -E 's/^[^ ]*2 : .*size= *([0-9]+).*/\1/p')
+[[ $root_sectors =~ ^[0-9]+$ ]] || fail "cannot read the root partition size of the built image"
+[ "$root_sectors" -le 12582912 ] ||
+  fail "the root partition is $root_sectors sectors, over the 6 GiB (12582912) first boot grows it to"
+
 mkdir -p "$output"
 mv "$work/pi-gen/deploy/$name.img.xz" "$output/"
 mv "$work/pi-gen/deploy/$name.info" "$output/" 2>/dev/null || true

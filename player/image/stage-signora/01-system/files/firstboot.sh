@@ -38,9 +38,9 @@ if [ "$(findmnt -n -o FSTYPE /)" = overlay ]; then
 	exit 0
 fi
 
-# 1. The reserved root slot (partition 3) and the data partition (4) in the space after the
-#    root, in one table write (firstboot-partitions.sh), then ext4 on the data partition (§2.2).
-#    The slot is never formatted or mounted. The file system counts as made by this flash only
+# 1. The root grown to 6 GiB (partition 2), the reserved root slot (3) and the data partition
+#    (4), in one table write (firstboot-partitions.sh); then the root's ext4 grown online and
+#    ext4 made on the data partition (§2.2). The slot is never formatted or mounted. The file system counts as made by this flash only
 #    when its .formatted holds this root's token: an unfinished attempt is redone, and a data
 #    partition left on the card by an earlier flash (flashing writes only the image's
 #    partitions) is formatted, never reused.
@@ -50,13 +50,21 @@ disk=/dev/$(lsblk -n -d -o PKNAME "$root")
 [ "$(cat "/sys/class/block/${root#/dev/}/partition")" = 2 ] || { log "root is not partition 2 ($root)"; exit 1; }
 case "$disk" in *[0-9]) prefix=${disk}p ;; *) prefix=$disk ;; esac
 part=${prefix}4
-create_partitions "$disk" "$(blockdev --getsz "$disk")" || { log "cannot lay out the partitions"; exit 1; }
+sectors=$(blockdev --getsz "$disk")
+create_partitions "$disk" "$sectors" || { log "cannot lay out the partitions"; exit 1; }
 for n in 3 4; do
 	if [ ! -e "/sys/class/block/${prefix#/dev/}$n" ]; then
 		partx --add --nr "$n" "$disk"
 		udevadm settle
 	fi
 done
+# The kernel learns the root's new size, and its ext4 fills it. Both repeat on every run: a cut
+# after the table write leaves a full-size partition with a small file system (resize2fs does
+# nothing when it is already full). The overlay root is not active yet, so / is the real root.
+if [ "$(cat "/sys/class/block/${root#/dev/}/size")" != "$ROOT_SECTORS" ]; then
+	partx --update --nr 2 "$disk"
+fi
+resize2fs "$root"
 token_file=/etc/signora/firstboot-token
 if [ ! -s "$token_file" ]; then
 	install -d -m 0755 /etc/signora
