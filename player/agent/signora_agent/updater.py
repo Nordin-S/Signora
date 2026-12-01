@@ -31,7 +31,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from pydantic.alias_generators import to_camel
 
-from signora_agent import releases
+from signora_agent import releases, system
 from signora_agent.api import ApiError, DeviceApi, Unreachable
 from signora_agent.download import (
     DOWNLOAD_BACKOFF,
@@ -165,6 +165,7 @@ class Updater:
         allow_http: bool = False,
         restart: Callable[[], Awaitable[None]] | None = None,
         start_guard: Callable[[], Awaitable[None]] | None = None,
+        clock_synced: Callable[[], bool] | None = None,
     ) -> None:
         self._api, self._tokens, self._clock, self._link = api, tokens, clock, link
         self._client = client
@@ -172,6 +173,7 @@ class Updater:
         self._keys_dir, self._allow_http = keys_dir, allow_http
         self._restart = restart or start_trial
         self._start_guard = start_guard or start_guard_unit
+        self._clock_synced = clock_synced or system.clock_synced
         self._releases = data_dir / "releases"
         self._state_file = self._releases / "state.json"
         self._wanted: str | None = None
@@ -220,12 +222,13 @@ class Updater:
                 await confirm
 
     async def _start_orphaned_guard(self) -> None:
-        """A trial of another release is `pending` but this (old) agent runs: the install was cut
-        short or the guard never started. Start the guard, which settles it (sync-protocol.md
-        §12 step 5)."""
+        """A trial is `pending` at start: of another release (this old agent runs: the install
+        was cut short) or of this one (killed between the link switch and the guard's start).
+        Start the guard, which settles it (sync-protocol.md §12 steps 5-6). Starting a guard that
+        already runs does nothing."""
         state = await blocking("state.json", releases.read_state, self._state_file)
-        if state.pending is not None and state.pending != self._version:
-            log.warning("release %s is pending but not running; starting the guard", state.pending)
+        if state.pending is not None:
+            log.info("release %s is pending; starting the guard", state.pending)
             await self._start_guard()
 
     async def process(self) -> None:
@@ -255,6 +258,10 @@ class Updater:
         state = await blocking("state.json", releases.read_state, self._state_file)
         if state.pending is not None:
             return  # a trial is running (or its guard has not cleaned up): one at a time
+        if state.unsynced and await blocking("clock", self._clock_synced):
+            # The guard stamped these before the clock was set: this is their real time.
+            state.restamp_unsynced(self._clock.now())
+            await blocking("state.json", releases.write_state, self._state_file, state)
         if state.failed_recently(wanted, self._clock.now()):
             return
         info = await self._release_info()
