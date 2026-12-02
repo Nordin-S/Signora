@@ -60,6 +60,8 @@ Migrations always run as `signora_owner` (the first migration refuses any other 
 
 **Production images** (infrastructure.md §3, §4, §10; built on the host, no registry): `infrastructure/deploy/build.sh vX.Y.Z` from a clean checkout of the tag builds `signora-{api,worker,migrate}:vX.Y.Z`; `SIGNORA_VERSION=vX.Y.Z docker compose up -d` runs them with `.env` (from `.env.production.example`) and `secrets/`. To try it locally use another project name (`docker compose -p signora-prodtest …`), never the `signora-dev` project, and `down -v` afterwards.
 
+**Backups** (infrastructure.md §8; `infrastructure/backup/`): `backup.sh` runs nightly from `signora-backup.timer` and uploads an `age`-encrypted `pg_dump` to the `signora-backups` bucket. The restore drill (needs `age`, `aws` and the offline identity): `infrastructure/backup/restore-drill.sh daily/<object> <identity>` restores into the throwaway project `signora-restoretest` and compares row counts. Never point it at `signora-dev`. Shellcheck the scripts before pushing (`docker run --rm -v "$PWD/infrastructure/backup:/mnt" koalaman/shellcheck:stable /mnt/*.sh`).
+
 **Media tools**: the worker and the media tests (`tests/Signora.Core.Tests/Media/`) run the real `ffmpeg`/`ffprobe` (with libx264, libx265 and the `zscale` filter) and `vips`/`vipsheader` (≥ 8.15) from the PATH. Install them locally (Debian/Ubuntu: `apt install ffmpeg libvips-tools`; Arch: `pacman -S ffmpeg libvips`); without them the media tests fail. CI installs the same packages in the `.NET` job.
 
 **.NET** (repo root, .NET 10 SDK; `global.json` pins the 10.0.1xx SDK band (`latestPatch`, so CI and local use the same band) and opts `dotnet test` into Microsoft Testing Platform):

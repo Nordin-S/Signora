@@ -161,7 +161,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | WEB-7 | S | An unverified IdP email binds to a pre-created user | Only `email_verified` binds (infrastructure.md §7) | Covered |
 | OPS-1 | T, S | The **tunnel token** leaks: its holder can run a connector, receive device traffic and serve manifests and media URLs of its choice | Token in a Docker secret file, not in `.env` or the environment; check the tunnel's connectors and rotate the token after a suspected leak | **Gap G14** |
 | OPS-2 | E | Database reachable from outside | Internal-only Docker network, no published ports (infrastructure.md §2) | Covered |
-| OPS-3 | I | Backups leak | `age`-encrypted, separate bucket, write-only token (infrastructure.md §8) | Covered |
+| OPS-3 | I | Backups leak | `age`-encrypted to a public recipient, nothing written to disk in plaintext; the private identity is offline and only on the host for a restore, then shredded; separate bucket whose bucket lock rules stop a host compromise deleting or overwriting backups. The host token (R2 has no write-only token) can list and download ciphertext, which is unreadable without the identity (infrastructure.md §8) | Covered |
 | OPS-4 | T | A compromised server or Cloudflare account changes screen content | Content is not signed end to end; the server is the authority for content | Accepted (R2) |
 | OPS-5 | R | Audit rows altered or deleted | `signora_app` has `SELECT, INSERT` only on `audit_log` (database-schema.md §1) | Covered |
 
