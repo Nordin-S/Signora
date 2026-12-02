@@ -9,7 +9,7 @@ namespace Signora.Api.Auth;
 /// <summary>
 /// First start (database-schema.md §2.1): with <c>Bootstrap:OrganizationName</c> and
 /// <c>Bootstrap:OwnerEmail</c> set and no organization yet, creates the organization and its owner,
-/// who can then sign in by that email. Never fails startup: the API stays up and readiness reports
+/// who can then sign in by that email and is a platform admin (`is_platform_admin`). Never fails startup: the API stays up and readiness reports
 /// the database.
 /// </summary>
 internal sealed partial class BootstrapOwner(IServiceScopeFactory scopes, IConfiguration configuration, ILogger<BootstrapOwner> logger)
@@ -44,6 +44,7 @@ internal sealed partial class BootstrapOwner(IServiceScopeFactory scopes, IConfi
             var owner = await db.Users.SingleOrDefaultAsync(u => u.Email.ToLower() == email, cancellationToken)
                 ?? db.Users.Add(new AppUser { Email = email }).Entity;
 #pragma warning restore CA1862
+            owner.IsPlatformAdmin = true;
             db.Organizations.Add(organization);
             scope.ServiceProvider.GetRequiredService<TenantContext>().Set(organization.Id);
             var membership = db.Memberships.Add(new Membership { UserId = owner.Id, Role = Role.Owner }).Entity;
@@ -53,6 +54,11 @@ internal sealed partial class BootstrapOwner(IServiceScopeFactory scopes, IConfi
                 ["role"] = Role.Owner,
                 ["bootstrap"] = true,
             });
+            // The bootstrap owner is the platform operator of a self-hosted install (security.md): a platform event.
+            new AuditTrail(db, SystemAuditActorSource.Instance).Record("user.platform_admin_granted", owner, new Dictionary<string, object?>
+            {
+                ["bootstrap"] = true,
+            }, platform: true);
             await db.SaveChangesAsync(cancellationToken);
             LogBootstrapped(logger, organization.Id, owner.Id);
         }

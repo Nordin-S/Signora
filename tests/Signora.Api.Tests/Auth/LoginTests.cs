@@ -40,6 +40,11 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
         Assert.Equal("owner@example.com", me.User.Email);
         Assert.Equal("Olga Owner", me.User.DisplayName);
         Assert.Equal("Bootstrap AB", me.Organization.Name);
+        Assert.True(me.User.IsPlatformAdmin);
+        using (var releases = await browser.GetAsync("/api/v1/system/player-releases"))
+        {
+            Assert.Equal(HttpStatusCode.OK, releases.StatusCode);
+        }
 
         // A second start finds the organization and creates nothing.
         await using (var restarted = await StartAsync(database, bootstrap: ("Other AB", "other@example.com")))
@@ -49,6 +54,12 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
         await using var db = PostgresFixture.CreateContext(database, me.Organization.Id);
         Assert.Equal(1, await db.Organizations.CountAsync(Ct));
         Assert.Equal(["auth.login", "member.added"], await db.AuditLog.OrderBy(a => a.Action).Select(a => a.Action).ToListAsync(Ct));
+
+        // The grant is a platform event: no organization, visible only to platform admins.
+        await using var admin = PostgresFixture.CreateContext(database, me.Organization.Id, isPlatformAdmin: true);
+        var grant = await admin.AuditLog.SingleAsync(a => a.Action == "user.platform_admin_granted", Ct);
+        Assert.Null(grant.OrganizationId);
+        Assert.Equal(me.User.Id, grant.TargetId);
     }
 
     [Fact]
@@ -84,6 +95,11 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
         Assert.Equal("/media", callback.Headers.Location?.ToString());
         var me = await GetMeAsync(browser);
         Assert.Equal((tenant.User.Id, tenant.Organization.Id, "editor"), (me.User.Id, me.Organization.Id, me.Role));
+        Assert.False(me.User.IsPlatformAdmin);
+        using (var releases = await browser.GetAsync("/api/v1/system/player-releases"))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, releases.StatusCode);
+        }
 
         await using (var db = postgres.CreateContext(tenant.Organization.Id))
         {
