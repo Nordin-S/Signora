@@ -112,6 +112,10 @@ class FakeServer:
         self.release: dict[str, Any] | None = None
         self.release_in_check_in: dict[str, Any] | bool | None = True  # True: derived
         self.url_log: list[tuple[float, str]] = []  # (virtual time, checksum) per URL issued
+        # commands (api-spec.md §8.2, §8.7)
+        self.commands: list[dict[str, Any]] = []  # delivered in the next check-in, then forgotten
+        self.command_results: list[dict[str, Any]] = []  # every commandResults entry received
+        self.log_uploads: dict[str, tuple[str, bytes]] = {}  # command id → (log id, body)
         # proof of play (api-spec.md §8.6)
         self.played: dict[str, dict[str, Any]] = {}  # event id → the event, once stored
         self.playback_batches: list[list[str]] = []  # the event ids of each request
@@ -152,7 +156,8 @@ class FakeServer:
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        body = json.loads(request.content) if request.content else None
+        gzipped = request.headers.get("Content-Type") == "application/gzip"
+        body = json.loads(request.content) if request.content and not gzipped else None
         self.requests.append(Seen(path, body, request.headers, self.clock.t))
         assert request.headers["User-Agent"].startswith("Signora-Player/")
         assert "Content-Encoding" not in request.headers  # uncompressed (sync-protocol.md §2)
@@ -173,6 +178,7 @@ class FakeServer:
             "/device/v1/token/challenge": self._challenge,
             "/device/v1/token": self._token,
             "/device/v1/check-in": self._check_in,
+            "/device/v1/logs": self._logs,
         }[path]
         return self._dated(handler(request, body))
 
@@ -337,6 +343,19 @@ class FakeServer:
             return {"version": self.release["version"]} if self.release else None
         return self.release_in_check_in or None
 
+    def _logs(self, request: httpx.Request, body: object) -> httpx.Response:
+        refused = self._bearer(request)
+        if refused:
+            return refused
+        command_id = request.url.params.get("commandId", "")
+        if request.content[:2] != b"\x1f\x8b":
+            return problem(400, "validation_failed")
+        if command_id in self.log_uploads:
+            return httpx.Response(200, json={"logId": self.log_uploads[command_id][0]})
+        log_id = str(uuid4())
+        self.log_uploads[command_id] = (log_id, request.content)
+        return httpx.Response(201, json={"logId": log_id})
+
     def _check_in(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         auth = request.headers.get("Authorization", "")
         token = auth.removeprefix("Bearer ")
@@ -344,13 +363,15 @@ class FakeServer:
             return problem(401, "token_invalid")
         if self.clock.t - self.tokens[token][1] >= self.TOKEN_LIFETIME:
             return problem(401, "token_expired")
+        self.command_results += body.get("commandResults", [])
+        commands, self.commands = self.commands, []
         return httpx.Response(
             200,
             json={
                 "serverTime": self.server_now().isoformat().replace("+00:00", "Z"),
                 "desired": self.desired,
                 "release": self._check_in_release(),
-                "commands": [],
+                "commands": commands,
                 "config": {
                     "checkInIntervalSeconds": 30,
                     "inventoryIntervalSeconds": 900,

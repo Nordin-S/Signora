@@ -104,7 +104,7 @@ SSH is disabled in production images (`openssh-server` is removed). Development 
 
 | User | Groups | Runs | Can |
 | --- | --- | --- | --- |
-| `signora` | `signora`, `video` | `signora-agent` | Read/write `/var/lib/signora`. Read throttling with `vcgencmd` (`/dev/vcio` is `root:video`, #63). Use polkit for `reboot`, and for restarting `signora-agent`, `signora-renderer`, and `signora-update-guard`. |
+| `signora` | `signora`, `video`, `systemd-journal` | `signora-agent` | Read/write `/var/lib/signora`. Read throttling with `vcgencmd` (`/dev/vcio` is `root:video`, #63). Read the whole journal for the `upload_logs` command (kernel entries and other units' need `systemd-journal`, #220; the journal holds nothing secret: the agent logs no tokens, and the image has no other service that does). Use polkit for `reboot`, and for restarting `signora-agent`, `signora-renderer`, and `signora-update-guard`. |
 | `signora-renderer` | `signora`, `video`, `render`, `audio` | `signora-renderer` + mpv | Read `/var/lib/signora/{active,previous,deployments,cache,releases}`; own the DRM device |
 | root | — | `signora-update-guard`, `signora-firstboot` | Image-provided scripts only |
 
@@ -325,7 +325,8 @@ PRAGMA synchronous = NORMAL;    -- per connection
 PRAGMA user_version = 1;
 
 CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
--- keys: last_sync_report, last_checkin_at, pending_reboot_command, dropped_playback_events
+-- keys: last_sync_report, last_checkin_at, dropped_playback_events,
+--       pending_reboot_command = {"id": <command id>, "bootId": <boot it was asked in>}
 
 CREATE TABLE cache_entry (
   checksum     TEXT PRIMARY KEY,        -- hex
@@ -351,9 +352,16 @@ CREATE TABLE playback_event (
 );
 
 CREATE TABLE executed_command (id TEXT PRIMARY KEY, executed_at TEXT NOT NULL);
+
+CREATE TABLE command_result (   -- results not yet taken by a check-in that returned 200 (sync-protocol.md §10)
+  command_id TEXT PRIMARY KEY,
+  status     TEXT NOT NULL,     -- succeeded | failed
+  result     TEXT NOT NULL,     -- JSON: {} | {"logId"} | {"error"}
+  created_at TEXT NOT NULL
+);
 ```
 
-Only the tables a milestone needs exist, each added by its own migration step (`db.MIGRATIONS`, `PRAGMA user_version`): `kv`, `cache_entry`, `manifest_attempt` and `playback_event` so far. A file that is not a database (SQLITE_NOTADB or SQLITE_CORRUPT) is deleted and recreated, because nearly everything in it can be rebuilt (only proof-of-play events not uploaded yet are lost); any other error (busy, full, I/O) fails startup and systemd restarts the agent. SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files (or with a file of the wrong size), indexes files named `<64 hex>.<ext>` that have no row (they were verified before the rename, so a lost index never costs the cache), deletes other files, and deletes `tmp/` parts older than 7 days.
+Only the tables a milestone needs exist, each added by its own migration step (`db.MIGRATIONS`, `PRAGMA user_version`): `kv`, `cache_entry`, `manifest_attempt`, `playback_event`, `executed_command` and `command_result` so far. A file that is not a database (SQLITE_NOTADB or SQLITE_CORRUPT) is deleted and recreated, because nearly everything in it can be rebuilt (only proof-of-play events not uploaded yet are lost); any other error (busy, full, I/O) fails startup and systemd restarts the agent. SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files (or with a file of the wrong size), indexes files named `<64 hex>.<ext>` that have no row (they were verified before the rename, so a lost index never costs the cache), deletes other files, and deletes `tmp/` parts older than 7 days.
 
 ### 6.5 Cache eviction
 

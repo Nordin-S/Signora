@@ -41,6 +41,17 @@ MIGRATIONS: Sequence[str] = (
     # A cached file that failed re-verification stays in place (the renderer and the boot check
     # still use it) until a verified download replaces it (sync-protocol.md §13.1).
     "ALTER TABLE cache_entry ADD COLUMN repair INTEGER NOT NULL DEFAULT 0;",
+    # Commands (sync-protocol.md §10): the ids executed once, and the results not yet taken by a
+    # check-in that returned 200.
+    """
+    CREATE TABLE executed_command (id TEXT PRIMARY KEY, executed_at TEXT NOT NULL);
+    CREATE TABLE command_result (
+      command_id TEXT PRIMARY KEY,
+      status     TEXT NOT NULL,
+      result     TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    """,
 )
 
 

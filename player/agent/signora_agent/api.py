@@ -24,6 +24,7 @@ TOKEN = "/device/v1/token"
 CHECK_IN = "/device/v1/check-in"
 MEDIA_URLS = "/device/v1/media-urls"
 SYNC_STATUS = "/device/v1/sync-status"
+LOGS = "/device/v1/logs"
 
 RETRYABLE = frozenset({429, 502, 503, 504})
 # A Retry-After is honoured, up to an hour.
@@ -96,11 +97,29 @@ class DeviceApi:
             # Uncompressed: the server decompresses nothing a device sends (sync-protocol.md §2).
             content = json.dumps(body, separators=(",", ":")).encode()
             headers["Content-Type"] = "application/json"
+        return await self._post(path, content, headers, None, token)
+
+    async def post_gzip(
+        self, path: str, content: bytes, *, params: dict[str, str], token: str
+    ) -> Reply:
+        """A gzip body, as `POST /logs` takes it (api-spec.md §8.7)."""
+        return await self._post(path, content, {"Content-Type": "application/gzip"}, params, token)
+
+    async def _post(
+        self,
+        path: str,
+        content: bytes | None,
+        headers: dict[str, str],
+        params: dict[str, str] | None,
+        token: str | None,
+    ) -> Reply:
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
         try:
             with busy(path):
-                response = await self._client.post(path, content=content, headers=headers)
+                response = await self._client.post(
+                    path, content=content, headers=headers, params=params
+                )
         except httpx.HTTPError as error:
             raise Unreachable(f"{path}: {type(error).__name__}") from None
         date = _http_date(response.headers.get("Date"))

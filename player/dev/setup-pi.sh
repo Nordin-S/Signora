@@ -24,6 +24,7 @@ getent group signora >/dev/null || groupadd --system signora
 id signora >/dev/null 2>&1 ||
   useradd --system --gid signora --home-dir "$data" --no-create-home --shell /usr/sbin/nologin signora
 usermod -a -G video signora  # vcgencmd needs /dev/vcio (#63)
+usermod -a -G systemd-journal signora  # upload_logs reads the journal (#220)
 id signora-renderer >/dev/null 2>&1 ||
   useradd --system --gid signora --groups video,render,audio --home-dir /nonexistent \
     --no-create-home --shell /usr/sbin/nologin signora-renderer
