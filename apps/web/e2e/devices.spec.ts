@@ -158,3 +158,42 @@ test('the list flags a device whose player update failed, and the detail says wh
   await expect(page.getByText(/^9\.9\.9/)).toBeVisible()
   await expectNoHorizontalScroll(page)
 })
+
+test('an administrator reboots a device and requests its logs; both wait as pending', async ({ page }) => {
+  const tag = uniqueTag()
+  const id = seedDevice({ name: `${tag} Lobby`, location: 'Stockholm Office', status: 'online' })
+
+  await signIn(page, `/devices/${id}`)
+
+  const commands = page.getByRole('region', { name: 'Commands' })
+  await expect(commands.getByText('No commands have been sent to this device.')).toBeVisible()
+  await expectNoHorizontalScroll(page)
+
+  await commands.getByRole('button', { name: 'Reboot' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Reboot device' }).click()
+  await expect(page.getByRole('alertdialog')).toBeHidden()
+  const list = commands.getByRole('list', { name: 'Recent commands' })
+  await expect(list.getByRole('listitem')).toHaveCount(1)
+  await expect(list.getByText('Pending')).toBeVisible()
+
+  await commands.getByRole('button', { name: 'Request logs' }).click()
+  await page.getByLabel(/Hours of logs/).fill('12')
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Request logs' }).click()
+  await expect(page.getByRole('alertdialog')).toBeHidden()
+  await expect(list.getByRole('listitem')).toHaveCount(2)
+  await expect(list.getByText('Request logs, last 12 h')).toBeVisible()
+  await expect(list.getByText('Pending')).toHaveCount(2)
+  await expectNoHorizontalScroll(page)
+})
+
+test('a revoked device offers no commands', async ({ page }) => {
+  const tag = uniqueTag()
+  const id = seedDevice({ name: `${tag} Retired`, location: 'Stockholm Office', status: 'revoked' })
+
+  await signIn(page, `/devices/${id}`)
+
+  const commands = page.getByRole('region', { name: 'Commands' })
+  await expect(commands).toBeVisible()
+  await expect(commands.getByRole('button')).toHaveCount(0)
+  await expectNoHorizontalScroll(page)
+})
