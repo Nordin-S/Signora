@@ -109,6 +109,13 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
             await db.SaveChangesAsync(TestContext.Current.CancellationToken);
         }
 
+        var upload = new DeviceLogUpload { DeviceId = device.Id, StorageKey = $"logs/{seeded.Organization.Id}/{device.Id}/{Guid.CreateVersion7()}.jsonl.gz", SizeBytes = 10 };
+        await using (var db = postgres.CreateContext(seeded.Organization.Id))
+        {
+            db.DeviceLogUploads.Add(upload);
+            await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+        }
+
         var deployment = new Signora.Core.Deployments.Deployment
         {
             CampaignId = campaign.Id,
@@ -124,6 +131,6 @@ public sealed class CrossTenantTests(PostgresFixture postgres)
         }
 
         return new CrossTenantWorld.Tenant(
-            seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id, asset.Id, advertisement.Id, playlist.Id, campaign.Id, deployment.Id);
+            seeded.Organization.Id, seeded.User.Id, seeded.Membership.Id, device.Id, asset.Id, advertisement.Id, playlist.Id, campaign.Id, deployment.Id, upload.Id);
     }
 }

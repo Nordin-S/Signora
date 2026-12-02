@@ -29,6 +29,7 @@ internal sealed partial class RecurringJobRegistration(IServiceProvider services
                 // Hangfire runs each job in its own DI scope, so a job gets its own DbContext.
                 var recurring = services.GetRequiredService<IRecurringJobManager>();
                 recurring.AddOrUpdate<PruneAuthArtifacts>(PruneAuthArtifacts.JobId, Queue, job => job.RunAsync(CancellationToken.None), PruneAuthArtifacts.Cron);
+                recurring.AddOrUpdate<ExpireCommands>(ExpireCommands.JobId, Queue, job => job.RunAsync(CancellationToken.None), ExpireCommands.Cron);
                 recurring.AddOrUpdate<PruneHeartbeats>(PruneHeartbeats.JobId, Queue, job => job.RunAsync(CancellationToken.None), PruneHeartbeats.Cron);
                 recurring.AddOrUpdate<PartitionMaintenance>(PartitionMaintenance.JobId, Queue, job => job.RunAsync(CancellationToken.None), PartitionMaintenance.Cron);
                 recurring.AddOrUpdate<PurgeStaleUploads>(PurgeStaleUploads.JobId, Queue, job => job.RunAsync(CancellationToken.None), PurgeStaleUploads.Cron);

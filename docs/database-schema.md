@@ -163,7 +163,7 @@ CREATE INDEX device_access_token_device_idx  ON device_access_token (device_id);
 CREATE INDEX device_access_token_expires_idx ON device_access_token (expires_at);
 ```
 
-**Revocation** happens in one transaction: set `device.revoked_at`, set the active `device_credential` to `revoked`, delete that device's `device_access_token` rows, supersede its open `device_deployment`, delete its `device_pending_assignment`, remove it from campaign targets, and write an audit row. The device's next request gets `401 token_invalid`. Its next token attempt gets `403 device_revoked`.
+**Revocation** happens in one transaction: set `device.revoked_at`, set the active `device_credential` to `revoked`, delete that device's `device_access_token` rows, supersede its open `device_deployment`, delete its `device_pending_assignment`, expire its open `device_command` rows (`pending` or `delivered` become `expired`, so a device claimed again never runs an old command), remove it from campaign targets, and write an audit row. The device's next request gets `401 token_invalid`. Its next token attempt gets `403 device_revoked`.
 
 ### 2.3 Device runtime state
 
@@ -253,6 +253,8 @@ CREATE TABLE device_log_upload (
 CREATE INDEX device_log_upload_device_idx ON device_log_upload (device_id, created_at DESC);
 CREATE UNIQUE INDEX device_log_upload_command_key ON device_log_upload (command_id);  -- one upload per command (api-spec.md §8.7)
 ```
+
+**Commands** (D17, api-spec.md §4.2, §8.2). `payload` is `{}` for `reboot` and `{ "sinceHours": 1..168 }` for `upload_logs`; `result` is `null` until the device answers, then `{ "logId": "…" }`, `{ "error": "…" }` or `{}`. `expires_at` is `created_at + 24 h`. A device has at most 5 open commands (`pending` or `delivered` and not expired): issuing one locks the device row, counts, and inserts, so concurrent issues queue. The check-in's delivery selects `pending` rows of its device with `FOR UPDATE SKIP LOCKED` and sets `delivered` and `delivered_at` in its own transaction, which is what makes a command deliver once; its result handling locks the `delivered` rows it names (`FOR UPDATE`), so a result and `ExpireCommands` cannot both win. The grants to `signora_app` come from `signora_owner`'s default privileges like any table. `device_log_upload.command_id` is unique and a retry of the unique violation is the idempotent path of `POST /device/v1/logs` (api-spec.md §8.7); the object is written to `storage_key` before the row, so a crash between the two leaves an unreferenced object that the 30-day lifecycle rule removes.
 
 **Heartbeat sampling.** The check-in handler updates `device_state` every time. It inserts into `device_heartbeat` only when the device's last sample is more than 5 minutes old or `player_status` changed. That check uses `device_state.last_heartbeat_at` and the previous `player_status`, so it costs no extra query. When a sample is due, the handler moves `last_heartbeat_at` with an `UPDATE` guarded on the value it read and inserts the sample only if that update hit the row, so concurrent check-ins write one sample. The rest of the row is last writer wins.
 

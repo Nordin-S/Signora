@@ -146,6 +146,7 @@ internal static class ApiSetup
             .MapMeEndpoints()
             .MapOrganizationEndpoints()
             .MapDeviceEndpoints()
+            .MapDeviceCommandEndpoints()
             .MapAdvertisementEndpoints()
             .MapPlaylistEndpoints()
             .MapCampaignEndpoints()
@@ -162,7 +163,8 @@ internal static class ApiSetup
             .MapDeviceSyncEndpoints()
             .MapDeviceMediaEndpoints()
             .MapDeviceReleaseEndpoint()
-            .MapDevicePlaybackEndpoints();
+            .MapDevicePlaybackEndpoints()
+            .MapDeviceLogsEndpoint();
         app.MapSpa(hosts);
 
         return app;

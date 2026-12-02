@@ -715,6 +715,81 @@ namespace Signora.Core.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Signora.Core.Devices.DeviceCommand", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<DateTimeOffset?>("CompletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("completed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by");
+
+                    b.Property<DateTimeOffset?>("DeliveredAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("delivered_at");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("expires_at");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("payload")
+                        .HasDefaultValueSql("'{}'");
+
+                    b.Property<string>("Result")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("result");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasColumnName("status")
+                        .HasDefaultValueSql("'pending'");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("type");
+
+                    b.HasKey("Id")
+                        .HasName("device_command_pkey");
+
+                    b.HasIndex("DeviceId")
+                        .HasDatabaseName("device_command_pending_idx")
+                        .HasFilter("status IN ('pending','delivered')");
+
+                    b.ToTable("device_command", null, t =>
+                        {
+                            t.HasCheckConstraint("device_command_status_check", "status IN ('pending','delivered','succeeded','failed','expired')");
+
+                            t.HasCheckConstraint("device_command_type_check", "type IN ('reboot','upload_logs')");
+                        });
+                });
+
             modelBuilder.Entity("Signora.Core.Devices.DeviceCredential", b =>
                 {
                     b.Property<Guid>("Id")
@@ -852,6 +927,54 @@ namespace Signora.Core.Data.Migrations
                         .HasDatabaseName("device_heartbeat_device_time_idx");
 
                     b.ToTable("device_heartbeat", (string)null);
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceLogUpload", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id")
+                        .HasDefaultValueSql("uuidv7()");
+
+                    b.Property<Guid?>("CommandId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("command_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("DeviceId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("device_id");
+
+                    b.Property<Guid>("OrganizationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("organization_id");
+
+                    b.Property<long>("SizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<string>("StorageKey")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("storage_key");
+
+                    b.HasKey("Id")
+                        .HasName("device_log_upload_pkey");
+
+                    b.HasIndex("CommandId")
+                        .IsUnique()
+                        .HasDatabaseName("device_log_upload_command_key");
+
+                    b.HasIndex("DeviceId", "CreatedAt")
+                        .IsDescending(false, true)
+                        .HasDatabaseName("device_log_upload_device_idx");
+
+                    b.ToTable("device_log_upload", (string)null);
                 });
 
             modelBuilder.Entity("Signora.Core.Devices.DevicePairing", b =>
@@ -2057,6 +2180,29 @@ namespace Signora.Core.Data.Migrations
                         .HasConstraintName("device_access_token_organization_id_fkey");
                 });
 
+            modelBuilder.Entity("Signora.Core.Devices.DeviceCommand", b =>
+                {
+                    b.HasOne("Signora.Core.Organizations.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("CreatedBy")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .HasConstraintName("device_command_created_by_fkey");
+
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("device_command_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_command_organization_id_fkey");
+                });
+
             modelBuilder.Entity("Signora.Core.Devices.DeviceCredential", b =>
                 {
                     b.HasOne("Signora.Core.Devices.Device", null)
@@ -2101,6 +2247,29 @@ namespace Signora.Core.Data.Migrations
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired()
                         .HasConstraintName("device_heartbeat_organization_id_fkey");
+                });
+
+            modelBuilder.Entity("Signora.Core.Devices.DeviceLogUpload", b =>
+                {
+                    b.HasOne("Signora.Core.Devices.DeviceCommand", null)
+                        .WithMany()
+                        .HasForeignKey("CommandId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("device_log_upload_command_id_fkey");
+
+                    b.HasOne("Signora.Core.Devices.Device", null)
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("device_log_upload_device_id_fkey");
+
+                    b.HasOne("Signora.Core.Organizations.Organization", null)
+                        .WithMany()
+                        .HasForeignKey("OrganizationId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired()
+                        .HasConstraintName("device_log_upload_organization_id_fkey");
                 });
 
             modelBuilder.Entity("Signora.Core.Devices.DevicePairing", b =>

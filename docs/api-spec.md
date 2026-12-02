@@ -104,11 +104,23 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 | POST | `/api/v1/devices/bulk-update` | Admin | `{ deviceIds[≤500], changes: { location?, rotation?, defaultFit? } }` Display changes behave as in PATCH, per device. All-or-nothing: every device must exist (another organization's is unknown) and every field be valid, else `400` and nothing changes; then all change in one transaction, audited once (`device.bulk_updated`, with the device ids, the new values and `preparingDeviceIds`). Revoked devices change too, as in PATCH. `200 { updatedDeviceIds[], preparingDeviceIds[] }`: the devices that changed, and those whose new assignment waits for renditions. No `If-Match`. |
 | POST | `/api/v1/devices/claim` | Admin | Claim by pairing code (below) |
 | POST | `/api/v1/devices/{id}/revoke` | Admin | Revoke (database-schema.md §2.2). `200` with the device detail; revoking a revoked device changes nothing |
-| POST | `/api/v1/devices/{id}/commands` | Admin | `{ type: "reboot" \| "upload_logs", payload: { sinceHours?: 24 } }` |
-| GET | `/api/v1/devices/{id}/commands` | Viewer | Recent commands (last 50) |
+| POST | `/api/v1/devices/{id}/commands` | Admin | `{ type: "reboot" \| "upload_logs", payload?: { sinceHours?: 1..168 } }` (below) |
+| GET | `/api/v1/devices/{id}/commands` | Viewer | The last 50 commands, newest first: `{ items: [command] }` (below) |
 | GET | `/api/v1/devices/{id}/heartbeats` | Viewer | `?from&to` (max 7 days), sampled health history |
-| GET | `/api/v1/devices/{id}/log-uploads` | Admin | List of uploaded diagnostic bundles |
-| GET | `/api/v1/devices/{id}/log-uploads/{logId}/download` | Admin | 302 to a presigned GET (5 min) |
+| GET | `/api/v1/devices/{id}/log-uploads` | Admin | The last 50 uploaded diagnostic bundles, newest first: `{ items: [{ id, commandId, sizeBytes, createdAt }] }` |
+| GET | `/api/v1/devices/{id}/log-uploads/{logId}/download` | Admin | 302 to a presigned GET (5 min, never cached), `404` for a bundle of another device or organization. Audited as `device.log_downloaded` |
+
+**Commands** (D17). `POST` takes `type` (`reboot` or `upload_logs`; any other string, or an integer, is `400`) and, for `upload_logs`, `payload.sinceHours` (an integer from 1 to 168, default 24; the stored payload is always `{ "sinceHours": n }`). A `reboot` takes no payload (`{}`), and `sinceHours` on it is `400 validation_failed`. The device row is locked first: another organization's device is `404`; a revoked device is `409 device_revoked` and a device that was never claimed is `409 device_not_activated` (a revoked device gets no commands); a device that already has 5 open commands (`pending` or `delivered`, not yet expired) is `409 too_many_commands`. `201` returns the command (no `ETag`: a command has no single-resource `GET` and no `PATCH`) and writes the audit entry `device.command_issued` with `commandId`, `type` and `sinceHours`. A command expires 24 hours after it is issued. Revoking a device expires its open commands in the same transaction (`expiredCommands` in the `device.revoked` audit details), so a device that is claimed again never runs an old one.
+
+```json
+// a command, as listed and as returned by POST
+{ "id": "0193...", "type": "upload_logs", "payload": { "sinceHours": 24 },
+  "status": "pending",            // pending | delivered | succeeded | failed | expired
+  "result": null,                 // { logId } | { error } | {} once answered, else null
+  "createdAt": "...", "createdBy": "0193...", "expiresAt": "...", "deliveredAt": null, "completedAt": null }
+```
+
+A `pending` or `delivered` command whose `expiresAt` has passed is listed as `expired` at once; the hourly `ExpireCommands` job (database-schema.md §4.1) then stores that. `result.logId` of a succeeded `upload_logs` is the `logId` of an entry in `log-uploads`. Log bundles can hold personal data (IP addresses, device names), which is why listing and downloading them takes the Administrator role and every download is audited; Viewers see only the command and its status. The download URL is a credential: it is never stored, audited or logged, and the response is `Cache-Control: no-store`.
 
 **Claim**
 
@@ -498,7 +510,7 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 
 ## 6. Audit actions
 
-`auth.login`, `auth.login_denied`, `organization.updated`, `member.added|updated|removed`, `device.created|updated|bulk_updated|claimed|revoked`, `device.command_issued`, `device.pairing_rejected` (rate limit hit), `media.uploaded|updated|deleted|reprocessed` (`media.uploaded` is recorded by `/complete`, once the file is verified; starting an upload records nothing), `advertisement.created|updated|deleted`, `playlist.created|updated|deleted`, `campaign.created|updated|deleted`, `deployment.published|redeployed`, `release.created|published|deleted`. Device-originated: `device.token_denied` (revoked key attempted), `device.update_rolled_back`.
+`auth.login`, `auth.login_denied`, `organization.updated`, `member.added|updated|removed`, `device.created|updated|bulk_updated|claimed|revoked`, `device.command_issued`, `device.log_downloaded` (details: `logId`), `device.pairing_rejected` (rate limit hit), `media.uploaded|updated|deleted|reprocessed` (`media.uploaded` is recorded by `/complete`, once the file is verified; starting an upload records nothing), `advertisement.created|updated|deleted`, `playlist.created|updated|deleted`, `campaign.created|updated|deleted`, `deployment.published|redeployed`, `release.created|published|deleted`. Device-originated: `device.token_denied` (revoked key attempted), `device.update_rolled_back`.
 
 The unauthenticated rejections are recorded at most once per window, so an attacker cannot flood the append-only log: `device.pairing_rejected` once per client IP per hour, `device.token_denied` once per credential per hour (security.md PAIR-12, TOK-8). Further hits in the window go to the application log only. `device.pairing_rejected` is a platform row (no organization); `device.token_denied` belongs to the credential's organization, targets the `device` and records `credentialId`.
 
@@ -626,7 +638,7 @@ The pairing-state and revocation responses (`409`, `410`, `403`) are only return
   },
   "update": { "pendingVersion": null, "failedVersion": null, "failedAt": null },
   "inventory": null,                       // object every 15 min and after boot (below)
-  "commandResults": [ { "commandId": "0193...", "status": "succeeded", "result": { "logId": "0193..." } } ]
+  "commandResults": [ { "commandId": "0193...", "status": "succeeded", "result": { "logId": "0193..." } } ]   // see "Commands" below
 }
 
 // "inventory" when present (strings up to 200 characters, `modes` and `network` up to 64 and 8 entries, unknown fields dropped, at most 16 KB):
@@ -652,12 +664,16 @@ The pairing-state and revocation responses (`409`, `410`, `403`) are only return
 }
 ```
 
-The server marks returned commands `delivered`. Commands stay `delivered` until a `commandResults` entry arrives or they expire.
+**Commands** (D17, sync-protocol.md §10). The server applies `commandResults` first, then delivers new commands, in the check-in's transaction.
+
+- **Delivery.** `commands` holds the device's `pending` commands that have not expired, oldest first, at most 5; each is marked `delivered` (with `deliveredAt`) as it is returned. A command is delivered once: it is taken with `FOR UPDATE SKIP LOCKED` in the same transaction that marks it, so concurrent check-ins of one device never both get it, and a check-in that fails and rolls back leaves it `pending`. A response lost in transit leaves the command `delivered` until it expires; the server never delivers it again (the agent also ignores redelivery, sync-protocol.md §10). Each item is `{ id, type, payload }`: `payload` is `{}` for `reboot` and `{ "sinceHours": 1..168 }` for `upload_logs`.
+- **Results.** An entry is `{ commandId, status, result? }` with `status` `succeeded` or `failed`, and `result` an object whose only read members are `logId` (a UUID) and `error` (a string, 200 characters at most, no control or format characters); other members are dropped. At most 20 entries per check-in; `commandId` and `status` are required, and a broken limit is `400 validation_failed` with the field's path (`commandResults[0].result.error`) and nothing stored. An entry is applied only to a command that is `delivered` to the calling device. Another device's or organization's command, an unknown id, a command that is `pending`, answered or expired already, a repeated id in the batch (the first counts) and a `status` other than the two above are ignored, and the response says nothing about them: an answer is idempotent, so the agent may repeat it until it has sent one check-in that returned `200`. What the server stores in `result` is its own reading: for `failed`, `{ error }` (or `{}`); for a `reboot` that `succeeded`, `{}`; for an `upload_logs` that `succeeded`, `{ logId }` of the upload the server holds for that command, never the device's value, and when there is none (the device claims success without having uploaded) the command is `failed` with `{ "error": "upload_missing" }`.
+- A command is `delivered` until a result arrives or it expires (24 hours after issue). A revoked device never checks in, and revoking expires its open commands.
 
 - **Limits** (security.md DEV-3, DEV-7). Every device-supplied string, inside `inventory` and outside it, is at most 200 characters (code points) with no control or format characters; each `network[].ipv4` holds at most 8 entries; manifest hashes are `sha256:<64 lowercase hex>`. A broken limit is `400 validation_failed` with the field's JSON path in `errors`, and nothing is stored. The 16 KB counts the UTF-8 bytes of the stored JSON. A required member of a present object (`active.deploymentId` and `manifestHash`, the three `currentItem` fields, `sync.state`, `lastPlaybackError.code` and `at`, `health.display.connected`) that is missing is a `400`, and so is a number where a string is expected. Unknown fields are dropped. An unknown `status` or `sync.state` string (a newer agent) is stored as `null` and logged once at debug, so the heartbeat still counts. Every `health` field may be `null` (a value the device cannot read, such as `cpuTempC` and `throttledFlags` off a Pi), and so may `health` and `display`; when `display` is present, `connected` is required. The agent keeps its reports within these limits (it truncates), because a rejected check-in leaves the screen looking offline.
 - **Stored state.** Each check-in overwrites the reported state in `device_state` (database-schema.md §2.3); `inventory: null` keeps the last inventory. `deviceTime`, `previous.deploymentId`, `sync.deploymentId`/`manifestHash`, `lastPlaybackError.itemId` and `health.droppedPlaybackEvents` are accepted but not stored.
 - **`desired`** is the device's open `device_deployment` row: its deployment ID and manifest hash (`sha256:<hex>`), or `null` without one. A device waiting in `device_pending_assignment` (D26) keeps getting its open row. In the same transaction, an open row whose status is not `active` becomes `active` (with `activated_at`, `error_*` cleared) when `active.manifestHash` equals its manifest's hash; the update re-checks the row (still open, same manifest) while it locks it, and when a deploy or display change got there first the row is read again and `desired` follows what is open now. When `desired` equals the reported `active`, `device_state.last_sync_at` is set (a no-op confirmation). A check-in is two queries for this (the open row with its manifest hash, and at most one update).
-- **`release`** is `{ version }` of the current player release (§4.7), or `null` while none is published. **Until later milestones:** `commands` is empty and `commandResults` is ignored (commands, D17).
+- **`release`** is `{ version }` of the current player release (§4.7), or `null` while none is published. 
 - **`config`** intervals come from `Signora:Player` (`CheckInIntervalSeconds`, `InventoryIntervalSeconds`, `PlaybackUploadIntervalSeconds`; defaults as shown). `config.fallback` is the organization's fallback image as the rendition for the device's rotation: its `image_1080p` rendition for 0, its `ready` rotated rendition for 90, 180 and 270 (checksum with the `sha256:` prefix, and the rendition's MIME type). It is `null` without a fallback, and while that rotated rendition is not ready (sync-protocol.md §4). That rendition is queued by a fallback change or by an assignment for that rotation, so a device created or turned to 90° later gets `null` until one of them happens; a device without a deployment shows its idle screen meanwhile.
 - **`device`** carries the device's current `name` and `rotation` (0, 90, 180, 270), so the agent shows the claimed name on the idle screen and picks up a rename on the next check-in (sync-protocol.md §3.2). Rotation here only lays out the idle screen; playback follows the manifest's `display.rotation`.
 
@@ -738,9 +754,16 @@ Content-Length: ≤ 10 MiB
 → 201 { "logId": "0193..." }
 → 200 { "logId": "0193..." }   this command already has an upload: the existing logId (a retried upload is safe)
 → 404 not_found   commandId is not an upload_logs command delivered to this device
+→ 400 validation_failed   no commandId, or a body that does not start with the gzip magic number (1f 8b) or is empty
+→ 413 payload_too_large   more than 10 MiB
+→ 415 unsupported_media_type   a Content-Type other than application/gzip
 ```
 
-Each `upload_logs` command takes one upload, so a device cannot fill storage with logs nobody asked for (security.md DEV-4). `device_log_upload.command_id` is unique (database-schema.md §2.3).
+Each `upload_logs` command takes one upload, so a device cannot fill storage with logs nobody asked for (security.md DEV-4). `device_log_upload.command_id` is unique (database-schema.md §2.3). The checks run in this order, before the body is read where they can: the command must be this device's, of type `upload_logs`, and `delivered` and not expired (`404` otherwise, whoever owns it; a command that is already `succeeded` still answers `200` with its upload); an existing upload for it answers `200` with its `logId`; then the media type, then the size.
+
+- **Size** (DEV-7). The route raises Kestrel's 1 MB body limit to 10 MiB for itself only. The body is counted while it streams in: a `Content-Length` over 10 MiB is refused unread, and a chunked body is refused at the first byte over the cap, never buffered whole first. It is spooled to a temporary file of its own (the S3 client needs the length up front; deleted when the request ends) and then uploaded to `logs/<orgId>/<deviceId>/<logId>.jsonl.gz` (infrastructure.md §6; the bucket's lifecycle rule expires it after 30 days), and the row is written after the object. The API receives the body directly: 10 MiB is under Cloudflare's 100 MB cap on proxied bodies.
+- **Concurrent duplicates.** Two uploads for one command may both pass the checks. Each uploads its own object, and the unique `command_id` lets one row in: the other request deletes its surplus object (best effort; the lifecycle rule is the backstop) and answers `200` with the winner's `logId`, so a command ends with one stored log and one `logId` whoever asks. The first answers `201`.
+- **Content.** The bundle is not unpacked or parsed by the server, and the dashboard offers it only as a download (api-spec.md §4.2), so what is inside can do no harm to the API. It is device-supplied and may hold personal data; see §4.2 for who may fetch it.
 
 ## 9. Health endpoints
 
