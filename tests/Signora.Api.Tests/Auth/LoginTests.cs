@@ -62,6 +62,32 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
         Assert.Equal(me.User.Id, grant.TargetId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_reused_user_becomes_the_bootstrap_owner_and_a_platform_admin(bool alreadyAdmin)
+    {
+        var database = await postgres.CreateDatabaseAsync();
+        var email = Seed.UniqueEmail();
+        Guid userId;
+        await using (var seed = PostgresFixture.CreateContext(database, null, isPlatformAdmin: true))
+        {
+            var user = seed.Users.Add(new AppUser { Email = email, IsPlatformAdmin = alreadyAdmin }).Entity;
+            await seed.SaveChangesAsync(Ct);
+            userId = user.Id;
+        }
+
+        await using (var app = await StartAsync(database, bootstrap: ("Reuse AB", email.ToUpperInvariant())))
+        {
+        }
+
+        await using var db = PostgresFixture.CreateContext(database, Guid.CreateVersion7(), isPlatformAdmin: true);
+        var reused = await db.Users.SingleAsync(u => u.Email == email, Ct);
+        Assert.Equal(userId, reused.Id);
+        Assert.True(reused.IsPlatformAdmin);
+        Assert.Equal(alreadyAdmin ? 0 : 1, await db.AuditLog.CountAsync(a => a.Action == "user.platform_admin_granted" && a.TargetId == userId, Ct));
+    }
+
     [Fact]
     public async Task An_unknown_email_is_denied_and_audited()
     {

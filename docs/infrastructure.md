@@ -387,7 +387,7 @@ docker compose ps                 # all healthy, migrate exited 0
 
 ### Platform admin
 
-The bootstrap owner (`Bootstrap__OwnerEmail`) is created with `app_user.is_platform_admin = true` and sees the System page (player releases). In a self-hosted install that user is the platform operator. Nothing else sets the flag, and there is no endpoint or UI for it. An install bootstrapped before this change (or a second operator) is granted, or revoked, by SQL as the owner role:
+The bootstrap owner (`Bootstrap__OwnerEmail`) is created with `app_user.is_platform_admin = true` and sees the System page (player releases). In a self-hosted install that user is the platform operator. No other API code path sets the flag, and there is no endpoint or UI for it (security.md REL-7). An install bootstrapped before this change (or a second operator) is granted, or revoked, by SQL by an operator (as the owner role):
 
 ```sql
 UPDATE app_user SET is_platform_admin = true  WHERE lower(email) = lower('owner@example.com');  -- grant
