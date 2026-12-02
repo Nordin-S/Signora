@@ -23,6 +23,7 @@ from signora_agent.activation import Activator
 from signora_agent.api import DeviceApi
 from signora_agent.cache import Cache
 from signora_agent.checkin import CheckIn, show_idle
+from signora_agent.commands import Commands
 from signora_agent.config import (
     DEFAULT_CONFIG_FILE,
     ConfigError,
@@ -158,7 +159,7 @@ class Agent:
             follow_redirects=False,
             transport=self._media_transport,
         )
-        sync_task = upload_task = suspect_task = update_task = None
+        sync_task = upload_task = suspect_task = update_task = commands_task = None
         try:
             cache = Cache(self._data_dir, db, self._clock)
             await blocking("cache", cache.reconcile)
@@ -214,6 +215,8 @@ class Agent:
                 start_guard=self._start_guard,
             )
             update_task = asyncio.create_task(updater.run())
+            commands = Commands(self._api, tokens, self._clock, db)
+            commands_task = asyncio.create_task(commands.run())
             check_in = CheckIn(
                 self._api,
                 tokens,
@@ -226,6 +229,7 @@ class Agent:
                 deployments=deployments,
                 playback=proof,
                 updater=updater,
+                commands=commands,
             )
             await check_in.run()
         finally:
@@ -235,7 +239,7 @@ class Agent:
                 # Its own failure must not mask what check_in.run() raised (NeedsPairing, Revoked).
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await suspect_task
-            for task in (update_task, upload_task, sync_task):
+            for task in (commands_task, update_task, upload_task, sync_task):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

@@ -803,3 +803,39 @@ async def test_proof_of_play_is_persisted_uploaded_and_reported(
         assert last["lastPlaybackError"]["itemId"] == str(event.item_id)
         assert last["currentItem"] is None
         assert last["health"]["droppedPlaybackEvents"] == 0
+
+
+async def test_commands_are_run_once_and_their_results_ride_the_next_check_ins(
+    harness: Any, eventually: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reboot: the result goes up first, the reboot follows the check-in that returned 200, a
+    redelivery of the same command is ignored (sync-protocol.md §10)."""
+    from signora_agent import commands
+
+    reboots: list[int] = []
+    monkeypatch.setattr(commands, "_reboot", lambda: reboots.append(len(h.check_ins())))
+    reboot_id, unknown_id = str(uuid4()), str(uuid4())
+    async with harness() as h:
+        await paired(h, eventually)
+        h.server.commands = [
+            {"id": reboot_id, "type": "reboot", "payload": {}},
+            {"id": unknown_id, "type": "wipe", "payload": {}},
+        ]
+        await eventually(lambda: reboots)
+        assert h.server.command_results == [
+            {"commandId": reboot_id, "status": "succeeded", "result": {}},
+            {
+                "commandId": unknown_id,
+                "status": "failed",
+                "result": {"error": "unsupported_command"},
+            },
+        ]
+        # Reported in the check-in after the one that delivered the commands, then rebooted.
+        sent_in = next(i for i, b in enumerate(h.check_ins()) if b["commandResults"])
+        assert reboots == [sent_in + 1]
+        # Taken once: not repeated in later check-ins.
+        count = len(h.check_ins())
+        h.server.commands = [{"id": reboot_id, "type": "reboot", "payload": {}}]  # redelivered
+        await eventually(lambda: len(h.check_ins()) > count + 2)
+        assert all(not b["commandResults"] for b in h.check_ins()[sent_in + 1 :])
+        assert len(h.server.command_results) == 2

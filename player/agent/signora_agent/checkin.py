@@ -1,7 +1,7 @@
 """The check-in loop of `Running` (sync-protocol.md §4, M1 subset): health, status and inventory
 up; device name, rotation and config down. The active and previous deployment are reported from
-`Deployments`; the `release` block goes to the `Updater` (sync-protocol.md §12); commands are not
-handled yet (#50): the agent ignores them.
+`Deployments`; the `release` block goes to the `Updater` (sync-protocol.md §12); `commands` go to
+`Commands` (§10), and the results it holds ride in `commandResults` until a check-in returns 200.
 """
 
 import json
@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from signora_agent import system
 from signora_agent.api import CHECK_IN, ApiError, DeviceApi, Reply, Unreachable
+from signora_agent.commands import Commands
 from signora_agent.config import ServerState, intervals
 from signora_agent.deployments import Deployments
 from signora_agent.ipc import RendererLink
@@ -59,6 +60,7 @@ class CheckIn:
         deployments: Deployments | None = None,
         playback: ProofOfPlay | None = None,
         updater: Updater | None = None,
+        commands: Commands | None = None,
         network: Callable[[], Network] | None = None,
         health: Callable[[Path, dict[str, Any]], dict[str, Any]] | None = None,
         inventory: Callable[[str | None, str | None], dict[str, Any]] | None = None,
@@ -67,7 +69,7 @@ class CheckIn:
         self._api, self._tokens, self._clock, self._link = api, tokens, clock, link
         self._data_dir, self._state = data_dir, server_state
         self._sync, self._deployments, self._playback = sync, deployments, playback
-        self._updater = updater
+        self._updater, self._commands = updater, commands
         self._version = player_version or metadata.version("signora-agent")
         # Resolved here, not as defaults, so tests can replace the probes in `system`.
         self._network = network or system.network
@@ -104,6 +106,8 @@ class CheckIn:
             else:
                 backoff.reset()
                 await self._apply(reply)
+                if self._commands is not None:
+                    await self._commands.reboot_if_due()
                 delay = self._interval()
             await self._clock.sleep(delay)
 
@@ -126,6 +130,18 @@ class CheckIn:
             token = await self._tokens.get()
             payload["deviceTime"] = _utc(self._clock.now())
             reply = await self._api.post(CHECK_IN, payload, token=token)
+        if self._commands is not None:
+            # The server has them now (it applies a result once and ignores a repeat).
+            try:
+                await blocking(
+                    "commands",
+                    self._commands.sent,
+                    [result["commandId"] for result in payload["commandResults"]],
+                )
+            except sqlite3.Error as error:  # sent again next time; the server ignores repeats
+                log.warning(
+                    "could not clear the delivered command results: %s", type(error).__name__
+                )
         if inventory_due:
             self._next_inventory = self._clock.monotonic() + intervals(self._state.config).inventory
         return reply
@@ -145,6 +161,12 @@ class CheckIn:
             health = {**health, "droppedPlaybackEvents": self._dropped}
             current_item = await self._playback.current_item(status)
             last_error = self._playback.last_error_block()
+        results: list[dict[str, Any]] = []
+        if self._commands is not None:
+            try:
+                results = await blocking("commands", self._commands.results)
+            except sqlite3.Error as error:  # none this time; they stay for the next check-in
+                log.warning("could not read the command results: %s", type(error).__name__)
         inventory = None
         if with_inventory:
             inventory = await blocking(
@@ -169,7 +191,7 @@ class CheckIn:
                 "health": health,
                 "update": await self._update_block(),
                 "inventory": inventory,
-                "commandResults": [],
+                "commandResults": results,
             }
         )
 
@@ -207,6 +229,11 @@ class CheckIn:
                 self._sync.request(desired, parse_fallback(config.get("fallback")))
         if self._updater is not None:
             self._updater.on_check_in(body.get("release"))
+        if self._commands is not None:
+            try:
+                await self._commands.accept(body.get("commands"))
+            except sqlite3.Error as error:  # a lost delivery: the command expires on the server
+                log.error("could not store the delivered commands: %s", type(error).__name__)
         await self._show_idle()
 
     async def _show_idle(self) -> None:

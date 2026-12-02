@@ -1,8 +1,9 @@
 #!/bin/bash -e
 # Users, the bootstrap release, first boot and the boot splash (player-spec.md §2, §3, §9).
 getent group signora >/dev/null || groupadd --system signora
-# The agent reads throttling with vcgencmd, which needs /dev/vcio (root:video).
-id signora >/dev/null 2>&1 || useradd --system --gid signora --groups video \
+# The agent reads throttling with vcgencmd, which needs /dev/vcio (root:video), and the journal
+# (the upload_logs command; kernel and other units' entries need systemd-journal).
+id signora >/dev/null 2>&1 || useradd --system --gid signora --groups video,systemd-journal \
 	--home-dir /var/lib/signora --no-create-home --shell /usr/sbin/nologin signora
 id signora-renderer >/dev/null 2>&1 || useradd --system --gid signora --groups video,render,audio \
 	--home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin signora-renderer

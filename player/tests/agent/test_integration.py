@@ -30,6 +30,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from signora_agent import system
 from signora_agent.api import DeviceApi
 from signora_agent.config import Settings
 from signora_agent.db import Database
@@ -45,6 +46,11 @@ REPO = Path(__file__).resolve().parents[3]
 POSTGRES_IMAGE = (
     "postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc"
 )
+GARAGE_IMAGE = (
+    "dxflrs/garage:v2.5.0@sha256:677e5b758e4425a325b811c425c026bf35a4bf42f7ddbaa773de3f4fd779a5a5"
+)
+GARAGE_KEY_ID = "GK0a51b86f1a7e3af942524e45"  # docker-compose.dev.yml, with its secret file
+GARAGE_RPC_SECRET = "4f353832081150d06eab5451e67db0170ddb347328a4597d0e962b01289625d1"
 IDP_IMAGE = (
     "ghcr.io/navikt/mock-oauth2-server:6.1.5"
     "@sha256:d88e445d55c4ff6eed59b02d86adfece47d985233b1616fb712669b98328c8a2"
@@ -96,7 +102,7 @@ def secret(name: str) -> str:
 @pytest.fixture
 def stack() -> Iterator[dict[str, Any]]:
     tag = secrets.token_hex(4)
-    pg, idp, api, health = free_port(), free_port(), free_port(), free_port()
+    pg, idp, api, health, s3 = (free_port() for _ in range(5))
     containers: list[str] = []
     process: subprocess.Popen[bytes] | None = None
     try:
@@ -119,6 +125,19 @@ def stack() -> Iterator[dict[str, Any]]:
                 "-p", f"127.0.0.1:{idp}:8080", IDP_IMAGE,
             )
         )  # fmt: skip
+        # Garage for the log bundles (POST /logs stores them in the bucket).
+        containers.append(
+            docker(
+                "run", "-d", "--rm", "--name", f"signora-it-s3-{tag}",
+                "-e", f"GARAGE_RPC_SECRET={GARAGE_RPC_SECRET}",
+                "-e", f"GARAGE_DEFAULT_ACCESS_KEY={GARAGE_KEY_ID}",
+                "-e", f"GARAGE_DEFAULT_SECRET_KEY={secret('storage_secret_key')}",
+                "-e", "GARAGE_DEFAULT_BUCKET=signora-media",
+                "-p", f"127.0.0.1:{s3}:3900",
+                "-v", f"{REPO}/infrastructure/dev/garage.toml:/etc/garage.toml:ro",
+                GARAGE_IMAGE, "/garage", "server", "--single-node", "--default-bucket",
+            )
+        )  # fmt: skip
         wait_for(
             lambda: (
                 subprocess.run(
@@ -138,6 +157,10 @@ def stack() -> Iterator[dict[str, Any]]:
             ),
             "PostgreSQL",
         )
+        wait_for(
+            lambda: "signora-media" in docker("exec", containers[2], "/garage", "bucket", "list"),
+            "Garage",
+        )
         database = f"Host=localhost;Port={pg};Database=signora"
         owner = f"{database};Username=signora_owner;Password={secret('postgres_owner_password')}"
         app = f"{database};Username=signora_app;Password={secret('postgres_app_password')}"
@@ -154,6 +177,7 @@ def stack() -> Iterator[dict[str, Any]]:
                 "ASPNETCORE_ENVIRONMENT": "Development",
                 "Urls": f"{base};http://localhost:{health}",
                 "ConnectionStrings__Signora": app,
+                "Storage__ServiceUrl": f"http://localhost:{s3}",
                 "Signora__PublicAppUrl": base,
                 "Oidc__Authority": f"http://localhost:{idp}/default",
                 "Bootstrap__OrganizationName": "IT AB",
@@ -206,6 +230,9 @@ class Dashboard:
         callback = self._send("GET", signed_in.headers["Location"])
         assert callback.status_code == 302, callback.status_code
         assert self._send("GET", f"{self.base}/api/v1/me").status_code == 200
+
+    def get(self, path: str) -> httpx.Response:
+        return self._send("GET", f"{self.base}/api/v1{path}")
 
     def post(self, path: str, body: dict[str, Any]) -> httpx.Response:
         return self._send(
@@ -361,6 +388,107 @@ def test_pair_claim_check_in_revoke_and_pair_again(
             assert again.display_code != pairing.display_code
             assert not (data_dir / "cache").exists()
             assert load_or_create(data_dir / "identity")[0].fingerprint != first_key
+        finally:
+            agent.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await agent
+            await api.aclose()
+
+    asyncio.run(scenario())
+
+
+class FastClock(Clock):
+    """Real time, but check-ins every second, so the commands are seen quickly."""
+
+    def jittered(self, seconds: float) -> float:
+        return 1.0
+
+
+def test_reboot_and_upload_logs_commands_run_once_against_the_real_api(
+    stack: dict[str, Any],
+    tmp_path: Path,
+    run_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both commands from the dashboard (api-spec.md §4.2): the log bundle is stored by the real
+    `/logs` (security.md DEV-4: one per command) and listed with its size, the reboot is
+    reported `succeeded` to the server before the device reboots, and neither runs twice."""
+    from signora_agent import commands
+
+    base = stack["base"]
+    dashboard = Dashboard(base)
+    dashboard.sign_in()
+    data_dir = tmp_path / "data"
+    settings = Settings(base, "localhost", allow_insecure_http=True)
+    # Not this machine's journal, and never a real reboot.
+    journalctl = tmp_path / "journalctl"
+    journalctl.write_text(
+        "#!/bin/sh\n"
+        'echo \'{"__REALTIME_TIMESTAMP":"1000","MESSAGE":"hello from the test journal"}\'\n'
+    )
+    journalctl.chmod(0o755)
+    monkeypatch.setattr(commands, "JOURNALCTL", str(journalctl))
+    reboots: list[str] = []  # the command's status on the server when the device rebooted
+    device: dict[str, str] = {}
+
+    boot = {"n": 0}
+    monkeypatch.setattr(system, "boot_id", lambda: f"boot-{boot['n']}")
+
+    def reboot() -> None:
+        boot["n"] += 1  # the machine went down and came back
+        listed = dashboard.get(f"/devices/{device['id']}/commands").json()["items"]
+        reboots.append(next(c["status"] for c in listed if c["type"] == "reboot"))
+
+    monkeypatch.setattr(commands, "_reboot", reboot)
+
+    async def until(check: Any, what: str, timeout: float = 90.0) -> Any:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while asyncio.get_running_loop().time() < deadline:
+            if result := await asyncio.to_thread(check):
+                return result
+            await asyncio.sleep(0.2)
+        raise AssertionError(f"timed out waiting for {what}")
+
+    async def scenario() -> None:
+        link = RecordingLink(run_dir)
+        api = DeviceApi(base, "Signora-Player/0.1.0 (integration test)")
+        agent = asyncio.create_task(
+            Agent(settings, data_dir, api, link, FastClock(), player_version="0.1.0").run()
+        )
+        try:
+            pairing = await until(lambda: link.last(ShowPairing), "a pairing code")
+            claim = await asyncio.to_thread(
+                dashboard.post,
+                "/devices/claim",
+                {"code": pairing.display_code, "name": "Command TV", "rotation": 0},
+            )
+            assert claim.status_code == 201, claim.text
+            device["id"] = claim.json()["id"]
+            await until(lambda: link.last(ShowIdle), "the first check-in")
+
+            issued = []
+            for body in ({"type": "upload_logs", "payload": {"sinceHours": 2}}, {"type": "reboot"}):
+                answer = await asyncio.to_thread(
+                    dashboard.post, f"/devices/{device['id']}/commands", body
+                )
+                assert answer.status_code == 201, answer.text
+                issued.append(answer.json()["id"])
+
+            def done() -> list[dict[str, Any]] | None:
+                items = dashboard.get(f"/devices/{device['id']}/commands").json()["items"]
+                return items if all(c["status"] == "succeeded" for c in items) else None
+
+            items = await until(done, "both commands to succeed")
+            assert {c["id"] for c in items} == set(issued)
+            logged = next(c for c in items if c["type"] == "upload_logs")
+            uploads = dashboard.get(f"/devices/{device['id']}/log-uploads").json()["items"]
+            assert [(u["id"], u["commandId"]) for u in uploads] == [
+                (logged["result"]["logId"], logged["id"])
+            ]
+            assert uploads[0]["sizeBytes"] > 20  # a gzip file, not empty
+            await asyncio.sleep(5)  # a few more check-ins: nothing runs twice
+            assert reboots == ["succeeded"]
+            assert len(dashboard.get(f"/devices/{device['id']}/log-uploads").json()["items"]) == 1
         finally:
             agent.cancel()
             with contextlib.suppress(asyncio.CancelledError):
