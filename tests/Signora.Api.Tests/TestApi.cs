@@ -1,8 +1,10 @@
 using System.Net;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Signora.Api.Tests;
 
@@ -90,6 +92,12 @@ internal static class TestApi
         configure?.Invoke(builder);
 
         builder.AddSignoraApi();
+        if (connectionString is null)
+        {
+            // The key ring is in the database; with none, keep it in memory so antiforgery still works.
+            builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+        }
+
         if (testAuth || signedIn)
         {
             TestAuth.Add(builder.Services, signedIn ? (SignedInUser, SignedInOrganization) : null);

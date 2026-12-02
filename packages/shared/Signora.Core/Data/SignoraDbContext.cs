@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 using Signora.Core.Advertisements;
@@ -19,7 +20,7 @@ namespace Signora.Core.Data;
 /// conventions shared by every table are applied in <see cref="ApplyTableConventions"/>. Tenant
 /// isolation lives here and in <see cref="TenantInterceptor"/> only (database-schema.md §3).
 /// </summary>
-public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options, TenantContext tenant) : DbContext(options)
+public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options, TenantContext tenant) : DbContext(options), IDataProtectionKeyContext
 {
     /// <summary>The query filter name. Bypassing it is allowed only in <c>Signora.Core/CrossTenant/</c>.</summary>
     public const string TenantFilter = "tenant";
@@ -62,6 +63,9 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<DeviceDeployment> DeviceDeployments => Set<DeviceDeployment>();
     public DbSet<DevicePendingAssignment> DevicePendingAssignments => Set<DevicePendingAssignment>();
     public DbSet<PlayerRelease> PlayerReleases => Set<PlayerRelease>();
+
+    /// <summary>The API's Data Protection key ring (database-schema.md §2.10); a platform table.</summary>
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
 
     /// <summary>Read only: ingest writes the partitioned table with raw SQL (database-schema.md §2.7).</summary>
     public DbSet<PlaybackEvent> PlaybackEvents => Set<PlaybackEvent>();

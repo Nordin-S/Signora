@@ -15,7 +15,7 @@ A STRIDE pass over Signora's MVP design (technical-blueprint.md §8). It lists w
 | Device private keys | `/var/lib/signora/identity/device_key.pem`, one per device | Proves a device's identity; lets its holder fetch that device's content and report as it. |
 | Device access tokens | Agent memory; `sha256` in `device_access_token` | 15-minute bearer credential for the device API. |
 | Release signing keys | Primary: passphrase-encrypted file on the release machine. Recovery: offline only (D28) | Sign the code every device runs. |
-| Dashboard sessions | `__Host-signora` cookie | Act as a user: deploy content, claim and revoke devices. |
+| Dashboard sessions | `__Host-signora` cookie; the Data Protection key ring in `data_protection_key` (WEB-8) | Act as a user: deploy content, claim and revoke devices. |
 | Tenant data | PostgreSQL, R2 | Media, playlists, device inventory, proof of play, audit log. |
 | Server secrets | `./secrets/` on the host: database passwords, R2 key, OIDC client secret, tunnel token | Each opens a whole plane: the tunnel token alone lets its holder answer device requests (§4.7). |
 | Venue network credentials | Wi-Fi profiles on the device's data partition | Leak with a stolen device. |
@@ -159,6 +159,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | WEB-5 | E | Cross-tenant access through the management API | Global query filters in one place plus the cross-tenant suite; foreign-key IDs from a request are resolved through a tenant-filtered query before they are written (database-schema.md §3) | Covered |
 | WEB-6 | S | Open redirect through `returnUrl` | Local paths only (api-spec.md §3) | Covered |
 | WEB-7 | S | An unverified IdP email binds to a pre-created user | Only `email_verified` binds (infrastructure.md §7) | Covered |
+| WEB-8 | S, I | Whoever reads the **Data Protection key ring** (`data_protection_key`, database-schema.md §2.10), in the database or in an unencrypted dump, can forge a session or antiforgery cookie for any user | The keys are not encrypted at rest (no certificate to manage). The database has no published port (OPS-2), `signora_app` is the only application role, and backups are `age`-encrypted (OPS-3) | Accepted (R11) |
 | OPS-1 | T, S | The **tunnel token** leaks: its holder can run a connector, receive device traffic and serve manifests and media URLs of its choice | Token in a Docker secret file, not in `.env` or the environment; check the tunnel's connectors and rotate the token after a suspected leak | **Gap G14** |
 | OPS-2 | E | Database reachable from outside | Internal-only Docker network, no published ports (infrastructure.md §2) | Covered |
 | OPS-3 | I | Backups leak | `age`-encrypted to a public recipient, nothing written to disk in plaintext; the private identity is offline and only on the host for a restore, then shredded; separate bucket whose bucket lock rules stop a host compromise deleting or overwriting backups. The host token (R2 has no write-only token) can list and download ciphertext, which is unreadable without the identity (infrastructure.md §8) | Covered |
@@ -206,6 +207,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | R8 | **No certificate pinning on devices.** TLS relies on the system CA store and Cloudflare's certificates. | Pinning breaks on Cloudflare certificate rotation. | — |
 | R9 | **One R2 token** (read and write on the media bucket) is shared by the API and the worker. | Scoping per process adds operational cost for little gain at this size. | The worker gets its own host |
 | R10 | **The migration password is on the `efbundle` command line** inside the `migrate` container (`--connection` is its only input; no environment variable is read). | The container lives seconds, runs on an internal network, and anyone who can read its process list on the host already has the Docker socket, which is root-equivalent. The password is `signora_owner`'s, used only by migrations. | The host has other users, or the bundle accepts a connection from a file or the environment |
+| R11 | **The Data Protection keys are stored in the clear** in `data_protection_key`, so anyone who can read the database or an unencrypted dump can forge session cookies (WEB-8). | At-rest encryption needs a certificate or key whose own storage would sit next to the database anyway. The database is internal-only (OPS-2), and backups are `age`-encrypted (OPS-3). A forged cookie still goes through the role check on every request (WEB-4), and someone with database access already holds far more. | Key custody moves to a KMS, or the database is shared with other operators |
 
 ## 7. Test obligations
 

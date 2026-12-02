@@ -9,6 +9,8 @@
     <PackageReference Include="Hangfire.Core" />
     <!-- Direct reference only to lift Hangfire.Core's minimum (GHSA-5crp-9r3c-p9vr). -->
     <PackageReference Include="Newtonsoft.Json" />
+    <!-- The API's Data Protection key ring lives in the database (database-schema.md §2.10). -->
+    <PackageReference Include="Microsoft.AspNetCore.DataProtection.EntityFrameworkCore" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <!-- Lifts EF Core to the patch the Design package uses (Npgsql only requires 10.0.4). -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />

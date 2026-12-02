@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Signora.Api.Advertisements;
 using Signora.Api.Auth;
@@ -39,6 +40,13 @@ internal static class ApiSetup
         builder.Services.AddSingleton(ApiHosts.FromServices);
         builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = Problems.Customize);
         builder.Services.AddSignoraDatabase(builder.Configuration);
+        // The key ring behind the session, OIDC state and antiforgery cookies lives in the database
+        // (database-schema.md §2.10): the container's root is read-only, and a ring lost at every
+        // restart would sign everyone out. Same application name = same ring, so replicas share it.
+        // The keys are not encrypted at rest (security.md, accepted risk).
+        builder.Services.AddDataProtection()
+            .SetApplicationName("Signora")
+            .PersistKeysToDbContext<SignoraDbContext>();
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<IAuditActorSource, HttpAuditActorSource>();
         builder.Services.AddScoped<AuditTrail>();
