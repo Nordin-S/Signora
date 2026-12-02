@@ -273,11 +273,11 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 
 | What | How | Retention |
 | --- | --- | --- |
-| PostgreSQL | Nightly `pg_dump -Fc` by a systemd timer on the host (`infrastructure/backup/`), encrypted with `age` to a public recipient, uploaded to a **separate** bucket `signora-backups` with a token that can only write objects | 30 daily, 12 monthly (lifecycle rules) |
+| PostgreSQL | Nightly `pg_dump -Fc` by a systemd timer on the host (`infrastructure/backup/`), encrypted with `age` to a public recipient, uploaded to a **separate** bucket `signora-backups`, which bucket lock rules keep from being deleted or overwritten | 30 daily, 12 monthly (lock + lifecycle rules) |
 | Originals | Live in R2 (11 nines durability). Renditions and thumbnails can be regenerated with `reprocess`. | — |
 | Secrets, `.env`, compose | Password manager / ops vault | — |
 
-The dump covers everything the server needs in PostgreSQL, including the ASP.NET Core Data Protection key ring (#24 stores it in a table), so no file outside the database has to be backed up for the app to come back.
+The dump covers everything the server needs in PostgreSQL, including the ASP.NET Core Data Protection key ring once #24 lands (it keeps the key ring in the `data_protection_key` table), so no file outside the database has to be backed up for the app to come back.
 
 ### 8.1 How the backup works
 
@@ -285,8 +285,8 @@ The dump covers everything the server needs in PostgreSQL, including the ASP.NET
 
 1. `docker compose exec -T postgres pg_dump -Fc` as the `postgres` superuser over the container's local socket. `signora_owner` cannot read the `hangfire` schema (owned by `signora_app`), and the dump must be complete.
 2. The stream goes through `age -r <recipient>` into a staging file in `/var/lib/signora-backup/` (mode 0700). Only ciphertext touches the disk.
-3. Only if `pg_dump` succeeded (the script uses `pipefail`), the file is uploaded with `aws s3 cp` to `daily/signora-<UTC timestamp>.dump.age`, and on the 1st of the month also to `monthly/`. A failed dump leaves nothing in the bucket, because the host cannot delete a truncated object. The upload is a plain PutObject (multipart for big dumps): no list, head, get or delete.
-4. On success it writes `/var/lib/signora-backup/last-success`. On any failure the script exits non-zero and the unit is `failed`.
+3. Only if `pg_dump` succeeded (the script uses `pipefail`), the file is uploaded with `aws s3 cp` to `daily/signora-<UTC timestamp>.dump.age`, and the first successful backup of each UTC month (a `monthly-YYYY-MM` marker in the state directory) also to `monthly/`. A failed dump leaves nothing in the bucket, because a truncated object could not be removed during its lock period. The script only issues PutObject (multipart for big dumps): no list, head, get or delete. Before dumping it waits up to 5 min for postgres to be ready.
+4. On success it writes `/var/lib/signora-backup/last-success`. On any failure the script exits non-zero. The unit retries after 15 min (`Restart=on-failure`, at most 3 starts in 3 h) and stays `failed` once the retries are used up, so it shows in `systemctl --failed`.
 
 Host setup (once):
 
@@ -300,29 +300,29 @@ systemctl daemon-reload && systemctl enable --now signora-backup.timer
 systemctl start signora-backup.service && journalctl -u signora-backup.service -n 20   # first run by hand
 ```
 
-`/etc/signora/backup.env` (root, mode 0600; the script refuses any other mode) holds the write-only token and the **public** recipient. The private age identity never reaches the host: losing it makes every backup unreadable, so keep two copies offline. Without it nobody, not even someone with the bucket, can read a dump (OPS-3).
+`/etc/signora/backup.env` (owned by root, mode 0600 or 0400; the script refuses anything else) holds the bucket token and the **public** recipient. The private age identity does not stay on the host: it is copied there only for a restore or drill and removed afterwards with `shred -u` (the scripts remind you). Losing it makes every backup unreadable, so keep two copies offline. Without it nobody, not even someone with the bucket, can read a dump (OPS-3).
 
-Bucket and token (R2, created in #222): bucket `signora-backups`, separate from `signora-media`, with its own API token, permission **Object Write** (not Read) scoped to that bucket. Lifecycle rules (R2 dashboard → bucket → Settings → Object lifecycle rules): delete objects under `daily/` after 30 days and under `monthly/` after 366 days. The host has no delete permission, so expiry is the only deletion. Garage (dev) does not implement lifecycle rules, so a Garage bucket keeps everything; its "write" key permission also includes delete and cannot be narrowed to PutObject, so the "token cannot delete" check is R2 only.
+Bucket and token (R2, created in #222): bucket `signora-backups`, separate from `signora-media`, with its own API token. R2 has no write-only token: bucket-scoped tokens are Object Read & Write or Object Read only, so the host gets **Object Read & Write scoped to `signora-backups` only**, and deletion is prevented by **bucket lock rules**: prefix `daily/` locked for 30 days and `monthly/` for 366 days. Lifecycle rules (R2 dashboard → bucket → Settings) expire `daily/` after 30 days and `monthly/` after 366 days, so the lock never outlasts the expiry. What a host compromise can do: list and download the ciphertext (useless without the offline identity) and add objects; it cannot delete or overwrite a locked object during its lock period. It could still fill the bucket with junk (cost, not loss) and, after the lock, nothing more than the lifecycle rule does anyway. Garage (dev) implements neither lifecycle nor lock rules, so a Garage bucket keeps everything; its "write" key permission includes delete, so the delete check is R2 only (#222: a delete of a locked object is refused).
 
-Checking that backups are current (a write-only token cannot list the bucket): `systemctl list-timers signora-backup.timer` (next and last run), `systemctl --failed` (the unit is listed after a failed run), `journalctl -u signora-backup.service -n 20`, and `cat /var/lib/signora-backup/last-success` (timestamp, object name and size of the last upload). The owner, who holds a read token, can also `aws s3 ls s3://signora-backups/daily/ --endpoint-url <endpoint>`.
+Checking that backups are current (the timer's own record is enough; no bucket access needed): `systemctl list-timers signora-backup.timer` (next and last run), `systemctl --failed` (the unit is listed after a failed run), `journalctl -u signora-backup.service -n 20`, and `cat /var/lib/signora-backup/last-success` (timestamp, object name and size of the last upload). The bucket token can also `aws s3 ls s3://signora-backups/daily/ --endpoint-url <endpoint>`.
 
 ### 8.2 Restoring and the restore drill
 
-`infrastructure/backup/restore.sh <object-key> <age-identity> [project] [database]` downloads the object, decrypts it, creates the database (owned by `signora_owner`; it refuses an existing one) and `pg_restore`s into it as the superuser, so owners and grants come back as dumped. The **read** credential is given by the owner at restore time, as environment variables, and is never stored on the host:
+`infrastructure/backup/restore.sh <object-key> <age-identity> [project] [database]` downloads the object, decrypts it, creates the database (owned by `signora_owner`; it refuses an existing one) and `pg_restore`s into it as the superuser, so owners and grants come back as dumped. Run it on the host (it drives the host's compose project). The owner supplies a **read** credential at restore time as environment variables (it is not stored on the host; the host's own token would also work), and copies the age identity onto the host for the run only:
 
 ```bash
 export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... BACKUP_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com BACKUP_BUCKET=signora-backups
 aws s3 ls s3://signora-backups/daily/ --endpoint-url "$BACKUP_ENDPOINT"     # pick an object; needs AWS_DEFAULT_REGION=auto
 ```
 
-**Drill** (each quarter, and before go-live; needs `age`, `aws` and the offline identity on the machine running it, normally the host):
+**Drill** (each quarter, and before go-live; needs `age`, `aws` and the identity on the host. Copy the identity to a root-only file such as `/root/signora-backup.key` (`install -m 0600`), run, then `shred -u` it):
 
 1. Run a backup right before (`systemctl start signora-backup.service`) so the live counts can match.
-2. `infrastructure/backup/restore-drill.sh daily/signora-<timestamp>.dump.age /path/to/signora-backup.key`. It starts a throwaway compose project `signora-restoretest` (own volume, no published ports, never `signora-dev` or the live project), restores into it, prints a `diff` of row counts per table between the live database (`SOURCE_PROJECT`, default `signora`) and the restored one (the `hangfire` schema is skipped), and removes the project (`KEEP=1` keeps it for a look). Tables written continuously, such as `audit_log`, may differ by the rows added since the dump; anything else differing is a failed drill.
+2. `infrastructure/backup/restore-drill.sh daily/signora-<timestamp>.dump.age /root/signora-backup.key`. It starts a throwaway compose project `signora-restoretest` (own volume, no published ports, never `signora-dev` or the live project), restores into it, prints a `diff` of row counts per table between the live database (`SOURCE_PROJECT`, default `signora`) and the restored one (the `hangfire` schema is skipped), and removes the project (`KEEP=1` keeps it for a look). Tables written continuously, such as `audit_log`, may differ by the rows added since the dump; anything else differing is a failed drill.
 3. Optional, the full check: start the api and worker against the restored database in staging and confirm that devices reconnect.
-4. Write the date and result in the ops log.
+4. `shred -u /root/signora-backup.key`, then write the date and result in the ops log.
 
-**Disaster restore** (the live database is lost or corrupt): stop `api` and `worker` (`docker compose stop api worker`), `DROP DATABASE signora` in the live postgres (as `postgres`), run `infrastructure/backup/restore.sh <key> <identity> signora signora`, then `docker compose up -d`. If the whole host is lost, first redeploy per §10 with the saved `secrets/` and `.env` (a fresh `postgres` volume creates the roles and an empty `signora`, which the step above drops), then restore.
+**Disaster restore** (the live database is lost or corrupt): stop `api` and `worker` (`docker compose stop api worker`), `DROP DATABASE signora` in the live postgres (as `postgres`), run `infrastructure/backup/restore.sh <key> <identity> signora signora` (a failed restore drops the half-filled database again), `shred -u` the identity, then `docker compose up -d`. If the whole host is lost, first redeploy per §10 with the saved `secrets/` and `.env` (a fresh `postgres` volume creates the roles and an empty `signora`, which the step above drops), then restore.
 
 Devices have no server state to lose: if the database is lost entirely, they keep playing, and they are re-paired after a rebuild.
 

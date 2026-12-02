@@ -4,6 +4,7 @@
 #
 #   restore-drill.sh <object-key> <age-identity-file>
 #
+# The age identity is copied to the host only for the drill and removed afterwards (shred -u).
 # Takes the environment of restore.sh (read credential, BACKUP_ENDPOINT, BACKUP_BUCKET). Run it
 # right after a fresh backup so the counts can match: tables that change continuously (audit_log,
 # device check-ins) may differ by the rows written since the dump. The throwaway project
@@ -32,7 +33,7 @@ trap cleanup EXIT
 docker compose --project-directory "$dir" -p "$drill" up -d --wait postgres
 # The fresh project's init created an empty `signora` (with the hangfire schema); restore.sh makes its own.
 docker compose --project-directory "$dir" -p "$drill" exec -T postgres \
-  psql -q --username postgres --dbname postgres -v ON_ERROR_STOP=1 <<<'DROP DATABASE signora'
+  psql -q --username postgres --dbname postgres -v ON_ERROR_STOP=1 <<<'DROP DATABASE IF EXISTS signora'
 "$here/restore.sh" "$key" "$identity" "$drill" signora
 
 # One "schema.table count" line per user table (hangfire's job tables are transient and skipped).
