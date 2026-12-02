@@ -326,7 +326,7 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | `Signora__PublicAppUrl` | `https://app.example.com` | api (OIDC `redirect_uri` and post-logout redirect; required, https outside Development) |
 | `Signora__Player__CheckInIntervalSeconds` | `30` | api (check-in `config`; also `InventoryIntervalSeconds` `900`, `PlaybackUploadIntervalSeconds` `300`) |
 | `Bootstrap__OrganizationName` | `Example AB` | api (first start only) |
-| `Bootstrap__OwnerEmail` | `owner@example.com` | api (first start only) |
+| `Bootstrap__OwnerEmail` | `owner@example.com` | api (first start only; this user also becomes platform admin, §10) |
 | `Oidc__Authority` | `https://auth.example.com/application/o/signora/` | api |
 | `Oidc__ClientId` | `signora-dashboard` | api |
 | `Oidc__ClientSecretFile` | `/run/secrets/oidc_client_secret` | api (required outside Development; without it in Development the dashboard is a public client with PKCE only) |
@@ -384,6 +384,17 @@ docker compose ps                 # all healthy, migrate exited 0
 - Migrations must be **additive** within a release, so the old API version can still run during the restart. Destructive changes ship in a later release, after the code that stopped using the columns.
 - During an API restart (seconds), devices see connection errors and back off. Screens are unaffected.
 - Rollback: set the previous `SIGNORA_VERSION` and run `up -d`. Additive migrations make that safe. Restore from backup only for a bad destructive migration.
+
+### Platform admin
+
+The bootstrap owner (`Bootstrap__OwnerEmail`) is created with `app_user.is_platform_admin = true` and sees the System page (player releases). In a self-hosted install that user is the platform operator. No other API code path sets the flag, and there is no endpoint or UI for it (security.md REL-7). An install bootstrapped before this change (or a second operator) is granted, or revoked, by SQL by an operator (as the owner role):
+
+```sql
+UPDATE app_user SET is_platform_admin = true  WHERE lower(email) = lower('owner@example.com');  -- grant
+UPDATE app_user SET is_platform_admin = false WHERE lower(email) = lower('owner@example.com');  -- revoke
+```
+
+The API re-reads the flag with the membership at most every 60 s (api-spec.md §2), so a grant or revoke takes effect within a minute without a restart. Record a manual grant in the change log of the install: it is not audited.
 
 ## 11. Local development
 
