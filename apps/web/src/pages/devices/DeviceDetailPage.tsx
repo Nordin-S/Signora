@@ -19,6 +19,7 @@ import { DeploymentStatusBadge } from '@/pages/campaigns/DeploymentStatusBadge'
 import { errorLabel, progressLabel, reportedLabel } from '@/pages/campaigns/format'
 
 import { type DeviceDetail, useDevice, useRevokeDevice } from './deviceApi'
+import { DeviceCommands } from './DeviceCommands'
 import { DeviceStatusBadge } from './DeviceStatusBadge'
 import {
   fitLabels,
@@ -116,6 +117,8 @@ export function DeviceDetailPage() {
         {seen && <HealthCard health={device.health} />}
         {seen && <InventoryCard inventory={device.inventory} />}
       </div>
+
+      <DeviceCommands device={device} />
     </section>
   )
 }
