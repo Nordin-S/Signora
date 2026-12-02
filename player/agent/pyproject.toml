@@ -1,6 +1,6 @@
 [project]
 name = "signora-agent"
-version = "0.2.0"
+version = "0.2.1"
 description = "Signora player agent: pairing, check-in, sync, cache, updates (player-spec.md §6)"
 requires-python = "==3.13.*"
 dependencies = [
