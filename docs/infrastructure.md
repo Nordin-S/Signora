@@ -49,6 +49,7 @@ flowchart LR
 The file is `docker-compose.yml` at the repository root; read it there rather than a copy here. Its shape:
 
 - `x-app` (api, worker) and `x-hardened` (every container the project builds or runs except `postgres`): `read_only`, `tmpfs: [/tmp]`, `no-new-privileges`, `cap_drop: [ALL]`, `json-file` log rotation. The three images run as the non-root `app` user, `cloudflared` as its own non-root user.
+- The `api` keeps its ASP.NET Core Data Protection key ring in PostgreSQL (`data_protection_key`, database-schema.md §2.10), not on its read-only filesystem and not in a volume: sessions, OIDC login state and antiforgery tokens survive a restart or redeploy, and the nightly backup (§8) carries the ring. The keys are not encrypted at rest (security.md WEB-8, R11).
 - Images: `signora-<name>:${SIGNORA_VERSION}`, local names built by `infrastructure/deploy/build.sh` (§4). `postgres` and `cloudflared` are pinned by version and digest. Bump them deliberately, with a PR.
 - `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in) and has no health check yet: it has no port, and `restart: unless-stopped` covers a crash.
 - `worker` runs under CPU and memory limits (`deploy.resources.limits`; security.md MEDIA-1) and keeps its scratch space in a named volume.
@@ -277,7 +278,7 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | Originals | Live in R2 (11 nines durability). Renditions and thumbnails can be regenerated with `reprocess`. | — |
 | Secrets, `.env`, compose | Password manager / ops vault | — |
 
-The dump covers everything the server needs in PostgreSQL, including the ASP.NET Core Data Protection key ring once #24 lands (it keeps the key ring in the `data_protection_key` table), so no file outside the database has to be backed up for the app to come back.
+The dump covers everything the server needs in PostgreSQL, including the ASP.NET Core Data Protection key ring (the `data_protection_key` table), so no file outside the database has to be backed up for the app to come back.
 
 ### 8.1 How the backup works
 

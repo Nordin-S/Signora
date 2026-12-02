@@ -39,6 +39,8 @@ internal static class ApiSetup
         builder.Services.AddSingleton(ApiHosts.FromServices);
         builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = Problems.Customize);
         builder.Services.AddSignoraDatabase(builder.Configuration);
+        // The key ring behind the session, OIDC state and antiforgery cookies (database-schema.md §2.10).
+        builder.Services.AddSignoraDataProtection();
         builder.Services.AddHttpContextAccessor();
         builder.Services.AddScoped<IAuditActorSource, HttpAuditActorSource>();
         builder.Services.AddScoped<AuditTrail>();

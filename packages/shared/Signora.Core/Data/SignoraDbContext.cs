@@ -63,6 +63,9 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<DevicePendingAssignment> DevicePendingAssignments => Set<DevicePendingAssignment>();
     public DbSet<PlayerRelease> PlayerReleases => Set<PlayerRelease>();
 
+    /// <summary>The API's Data Protection key ring (database-schema.md §2.10); a platform table.</summary>
+    public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
+
     /// <summary>Read only: ingest writes the partitioned table with raw SQL (database-schema.md §2.7).</summary>
     public DbSet<PlaybackEvent> PlaybackEvents => Set<PlaybackEvent>();
 

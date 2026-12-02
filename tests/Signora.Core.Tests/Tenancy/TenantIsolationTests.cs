@@ -12,7 +12,7 @@ public sealed class TenantIsolationTests(PostgresFixture postgres)
 {
     /// <summary>Tables without organization_id, by design (database-schema.md §3).</summary>
     private static readonly string[] PlatformTables =
-        ["organization", "app_user", "device_pairing", "device_auth_challenge", "player_release"];
+        ["organization", "app_user", "device_pairing", "device_auth_challenge", "player_release", "data_protection_key"];
 
     /// <summary>Production code; tests may bypass filters to check them.</summary>
     private static readonly string[] SourceRoots = ["apps", "packages"];

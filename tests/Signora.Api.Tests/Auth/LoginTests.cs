@@ -62,6 +62,33 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
         Assert.Equal(me.User.Id, grant.TargetId);
     }
 
+    /// <summary>Issue #24: the key ring is in the database, so a restart (a new app on the same database) keeps sessions.</summary>
+    [Fact]
+    public async Task A_session_survives_an_api_restart()
+    {
+        var database = await postgres.CreateDatabaseAsync();
+        var bootstrap = ("Restart AB", "owner@example.com");
+        Cookie session;
+        await using (var first = await StartAsync(database, bootstrap))
+        {
+            using var browser = new Browser(first);
+            using var callback = await browser.LoginAsync("restart-owner", new { email = "owner@example.com", email_verified = true });
+            Assert.Equal(HttpStatusCode.Found, callback.StatusCode);
+            session = browser.Cookie(AuthSetup.SessionCookie)!;
+            Assert.NotNull(session);
+        }
+
+        await using var second = await StartAsync(database, bootstrap);
+        using var restarted = new Browser(second);
+        restarted.Cookies.Add(new Uri(TestApi.PublicAppUrl), new Cookie(session.Name, session.Value, "/"));
+
+        var me = await GetMeAsync(restarted);
+        Assert.Equal("owner@example.com", me.User.Email);
+
+        await using var db = PostgresFixture.CreateContext(database, null, isPlatformAdmin: true);
+        Assert.Equal(1, await db.DataProtectionKeys.CountAsync(Ct));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -1,8 +1,13 @@
 using System.Net;
+using System.Xml.Linq;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.DataProtection.Repositories;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Signora.Api.Tests;
 
@@ -90,6 +95,13 @@ internal static class TestApi
         configure?.Invoke(builder);
 
         builder.AddSignoraApi();
+        if (connectionString is null)
+        {
+            // The key ring is in the database; with none, keep it in memory so antiforgery still works
+            // and nothing connects to the unreachable one.
+            builder.Services.AddOptions<KeyManagementOptions>().Configure(o => o.XmlRepository = new InMemoryXmlRepository());
+        }
+
         if (testAuth || signedIn)
         {
             TestAuth.Add(builder.Services, signedIn ? (SignedInUser, SignedInOrganization) : null);
@@ -144,5 +156,26 @@ internal static class TestApi
     {
         context.Connection.LocalPort = context.Request.Host.Port ?? 80;
         return next(context);
+    }
+
+    private sealed class InMemoryXmlRepository : IXmlRepository
+    {
+        private readonly List<XElement> _elements = [];
+
+        public IReadOnlyCollection<XElement> GetAllElements()
+        {
+            lock (_elements)
+            {
+                return [.. _elements];
+            }
+        }
+
+        public void StoreElement(XElement element, string friendlyName)
+        {
+            lock (_elements)
+            {
+                _elements.Add(element);
+            }
+        }
     }
 }

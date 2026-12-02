@@ -564,9 +564,24 @@ A release that is still `uploaded` can be deleted (hard delete, under the row lo
 
 The server never holds the release signing key, so a compromised server cannot push code to devices.
 
+### 2.10 Data Protection keys (platform-level)
+
+The API's ASP.NET Core Data Protection key ring (application name `Signora`), so cookies survive a restart of the read-only `api` container (infrastructure.md §3). The API's own `IXmlRepository` (`DataProtectionKeyRepository`) reads all rows ordered by `created_at` and inserts one per key or revocation element; the `Microsoft.AspNetCore.DataProtection.EntityFrameworkCore` package is not used, so only the API carries Data Protection.
+
+```sql
+CREATE TABLE data_protection_key (
+  id            uuid PRIMARY KEY DEFAULT uuidv7(),
+  friendly_name text NULL,
+  xml           text NOT NULL,   -- the key element, unencrypted (security.md WEB-8, R11)
+  created_at    timestamptz NOT NULL DEFAULT now()
+);
+```
+
+No `organization_id` and no query filter. `signora_app` gets the default grants (§1); rows are only ever inserted (a new key, or the revocation of one). Keys last 90 days by default and a new one is created a few days before the old one expires, so the table stays tiny. The backup includes it. The worker connects as the same role and can therefore read the table (security.md WEB-8).
+
 ## 3. Tenant isolation
 
-**Platform tables**, which have no tenant and bypass the tenant filter by design: `organization`, `app_user`, `device_pairing`, `device_auth_challenge`, `player_release`. None has `organization_id` except `device_pairing`, whose nullable one only records the claim: the pairing and token endpoints read the row before there is a tenant. `audit_log` has a nullable `organization_id` and is filtered with `organization_id = current OR` (platform admins only) `IS NULL`.
+**Platform tables**, which have no tenant and bypass the tenant filter by design: `organization`, `app_user`, `device_pairing`, `device_auth_challenge`, `player_release`, `data_protection_key`. None has `organization_id` except `device_pairing`, whose nullable one only records the claim: the pairing and token endpoints read the row before there is a tenant. `audit_log` has a nullable `organization_id` and is filtered with `organization_id = current OR` (platform admins only) `IS NULL`.
 
 Implementation in `Signora.Core` (`Tenancy/`):
 
