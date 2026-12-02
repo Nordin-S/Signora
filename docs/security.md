@@ -63,7 +63,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | B1 | Browser → API | Cookie-authenticated management calls, including device management (`/api/v1/devices`: create, update, claim, revoke) | Server re-reads role and tenant on every request; antiforgery on unsafe methods; device changes need Admin, and claims are rate-limited per user (PAIR-1) |
 | B2 | Device → API | Unauthenticated pairing and token calls; token-authenticated device calls | Everything a device sends is untrusted input, including what a paired device sends |
-| B3 | Cloudflare → API | All public traffic, over the tunnel | The API takes the client IP from `CF-Connecting-IP` only on a connection from a configured trusted proxy network (the production compose trusts only `cloudflared`'s static `edge` address, as a /32); on any other connection the header is ignored (NET-1) |
+| B3 | Cloudflare → API | All public traffic, over the tunnel | The API takes the client IP from `CF-Connecting-IP` only on a connection from a configured trusted proxy network (the production compose trusts only `cloudflared`'s static `edge` address, as a /32); on any other connection the header is ignored (NET-1); the per-IP limits (PAIR-6, PAIR-7, `/auth/*`) are only as good as this configuration, so the API warns at startup when it is missing |
 | B4 | Clients → object storage | Presigned PUT (uploads) and GET (media, releases) | Short-lived, scoped URLs; devices verify every file's checksum |
 | B5 | Release machine → devices | Release bundles | Devices trust only the release signature, never the server |
 | B6 | Agent ↔ renderer | Local IPC | The renderer runs with fewer rights than the agent and writes only `screens/` |

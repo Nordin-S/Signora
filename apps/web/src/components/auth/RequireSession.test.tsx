@@ -64,4 +64,10 @@ describe('pages outside the session', () => {
     renderApp('/signed-out?error=sign_in_failed')
     expect(screen.getByRole('heading', { level: 1, name: 'Sign-in did not complete' })).toBeInTheDocument()
   })
+
+  it('says when sign-in is rate limited', () => {
+    stubMe(null, 401)
+    renderApp('/signed-out?error=rate_limited')
+    expect(screen.getByRole('heading', { level: 1, name: 'Too many sign-in attempts' })).toBeInTheDocument()
+  })
 })

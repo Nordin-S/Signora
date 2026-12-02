@@ -45,7 +45,7 @@ internal static class ApiSetup
         builder.Services.AddSignoraAuth(builder.Configuration, builder.Environment);
         builder.Services.AddDeviceTokenAuth();
         builder.Services.AddDeviceRateLimits();
-        builder.Services.AddAuthRateLimit();
+        builder.Services.AddAuthRateLimit(builder.Configuration, builder.Environment);
         builder.Services.AddDevices(builder.Configuration);
         builder.Services.AddCheckIn(builder.Configuration);
         builder.Services.AddMedia(builder.Configuration, builder.Environment);

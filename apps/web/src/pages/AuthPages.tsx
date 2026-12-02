@@ -30,15 +30,19 @@ export function NoAccessPage() {
   )
 }
 
-/** Where logout ends, and where a failed or cancelled sign-in lands (`?error=sign_in_failed`). */
+/** Where logout ends, and where a failed or cancelled sign-in lands (`?error=sign_in_failed`), or is turned away by the sign-in limit (`?error=rate_limited`). */
 export function SignedOutPage() {
   const [params] = useSearchParams()
-  const failed = params.get('error') === 'sign_in_failed'
+  const error = params.get('error')
+  const [title, message] =
+    error === 'sign_in_failed'
+      ? ['Sign-in did not complete', 'The sign-in was cancelled or took too long. Try again.']
+      : error === 'rate_limited'
+        ? ['Too many sign-in attempts', 'Wait a minute and try again.']
+        : ['Signed out', 'You have signed out of Signora.']
   return (
-    <AuthMessage title={failed ? 'Sign-in did not complete' : 'Signed out'}>
-      <p className="mt-2 text-muted-foreground">
-        {failed ? 'The sign-in was cancelled or took too long. Try again.' : 'You have signed out of Signora.'}
-      </p>
+    <AuthMessage title={title}>
+      <p className="mt-2 text-muted-foreground">{message}</p>
     </AuthMessage>
   )
 }
