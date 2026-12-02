@@ -1,0 +1,12 @@
+[Unit]
+Description=Signora encrypted database backup
+Documentation=file:///opt/signora/docs/infrastructure.md
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# A non-zero exit leaves the unit failed: `systemctl --failed` shows it.
+ExecStart=/opt/signora/infrastructure/backup/backup.sh /etc/signora/backup.env
+TimeoutStartSec=1h
