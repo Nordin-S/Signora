@@ -120,7 +120,7 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
   "createdAt": "...", "createdBy": "0193...", "expiresAt": "...", "deliveredAt": null, "completedAt": null }
 ```
 
-A `pending` or `delivered` command whose `expiresAt` has passed is listed as `expired` at once; the hourly `ExpireCommands` job (database-schema.md §4.1) then stores that. `result.logId` of a succeeded `upload_logs` is the `logId` of an entry in `log-uploads`. Log bundles can hold personal data (IP addresses, device names), which is why listing and downloading them takes the Administrator role and every download is audited; Viewers see only the command and its status. The download URL is a credential: it is never stored, audited or logged, and the response is `Cache-Control: no-store`.
+A `pending` or `delivered` command whose `expiresAt` has passed is listed as `expired` at once; the hourly `ExpireCommands` job (database-schema.md §4.1) then stores that. `result.logId` of a succeeded `upload_logs` is the `logId` of an entry in `log-uploads`. Log bundles can hold personal data (IP addresses, device names), which is why listing and downloading them takes the Administrator role and every download is audited; Viewers see each command's status and result (the `error` text and the `logId`), and nothing of the bundles: only Administrators can list or download them. A bundle is offered for 30 days (`DeviceLogUpload.Retention`, the `logs/` lifecycle rule of infrastructure.md §6): the list and the download leave out older ones (`404`), and `ExpireCommands` deletes their rows. The download URL is a credential: it is never stored, audited or logged, and the response is `Cache-Control: no-store`.
 
 **Claim**
 
@@ -493,15 +493,16 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 
 | Status | Codes |
 | --- | --- |
-| 400 | `validation_failed`, `unsupported_media_type`, `file_too_large`, `antiforgery_failed` (mgmt) |
+| 400 | `validation_failed`, `file_too_large`, `antiforgery_failed` (mgmt) |
 | 401 | `unauthenticated` (mgmt) · `token_invalid`, `token_expired`, `unknown_key`, `challenge_invalid` (device) |
 | 403 | `forbidden` · `device_revoked`, `asset_not_allowed` (device) |
 | 404 | `not_found`, `pairing_code_invalid` · `deployment_not_assigned` (device) |
 | 405 | `method_not_allowed` |
-| 409 | `in_use`, `deploy_blocked`, `media_purged`, `device_has_credential`, `upload_incomplete`, `version_exists`, `already_current`, `not_deletable` · `pairing_pending` (device) |
+| 409 | `in_use`, `deploy_blocked`, `media_purged`, `device_has_credential`, `device_revoked`, `device_not_activated`, `too_many_commands` (issuing a command), `upload_incomplete`, `version_exists`, `already_current`, `not_deletable` · `pairing_pending`, `upload_in_progress` (device) |
 | 410 | `pairing_expired` (device) |
 | 412 / 428 | `precondition_failed` / `precondition_required` |
 | 413 | `payload_too_large` |
+| 415 | `unsupported_media_type` (device `/logs`) |
 | 429 | `rate_limited` (includes `Retry-After`) |
 | 500 | `internal_error` (no exception details in the response; the `traceId` finds the log entry) |
 | 503 | `unavailable` (includes `Retry-After`; devices back off, sync-protocol.md §2) |
@@ -755,14 +756,15 @@ Content-Length: ≤ 10 MiB
 → 200 { "logId": "0193..." }   this command already has an upload: the existing logId (a retried upload is safe)
 → 404 not_found   commandId is not an upload_logs command delivered to this device
 → 400 validation_failed   no commandId, or a body that does not start with the gzip magic number (1f 8b) or is empty
+→ 409 upload_in_progress   another upload for this command is running right now; retry later (the body is not read)
 → 413 payload_too_large   more than 10 MiB
 → 415 unsupported_media_type   a Content-Type other than application/gzip
 ```
 
-Each `upload_logs` command takes one upload, so a device cannot fill storage with logs nobody asked for (security.md DEV-4). `device_log_upload.command_id` is unique (database-schema.md §2.3). The checks run in this order, before the body is read where they can: the command must be this device's, of type `upload_logs`, and `delivered` and not expired (`404` otherwise, whoever owns it; a command that is already `succeeded` still answers `200` with its upload); an existing upload for it answers `200` with its `logId`; then the media type, then the size.
+Each `upload_logs` command takes one upload, so a device cannot fill storage with logs nobody asked for (security.md DEV-4). `device_log_upload.command_id` is unique (database-schema.md §2.3). The checks run in this order, before the body is read where they can: the command must be this device's, of type `upload_logs`, and `delivered` and not expired (`404` otherwise, whoever owns it; a command that is already `succeeded` still answers `200` with its upload); an existing upload for it answers `200` with its `logId`; then the media type, then the size. Then the request takes a transaction-level advisory lock on the command (`pg_try_advisory_xact_lock`) that it holds until it has stored its upload: when another upload for the command holds it the answer is `409 upload_in_progress` without reading the body, and under the lock an existing upload is checked again and answers `200` without reading the body.
 
 - **Size** (DEV-7). The route raises Kestrel's 1 MB body limit to 10 MiB for itself only. The body is counted while it streams in: a `Content-Length` over 10 MiB is refused unread, and a chunked body is refused at the first byte over the cap, never buffered whole first. It is spooled to a temporary file of its own (the S3 client needs the length up front; deleted when the request ends) and then uploaded to `logs/<orgId>/<deviceId>/<logId>.jsonl.gz` (infrastructure.md §6; the bucket's lifecycle rule expires it after 30 days), and the row is written after the object. The API receives the body directly: 10 MiB is under Cloudflare's 100 MB cap on proxied bodies.
-- **Concurrent duplicates.** Two uploads for one command may both pass the checks. Each uploads its own object, and the unique `command_id` lets one row in: the other request deletes its surplus object (best effort; the lifecycle rule is the backstop) and answers `200` with the winner's `logId`, so a command ends with one stored log and one `logId` whoever asks. The first answers `201`.
+- **Concurrent duplicates.** The advisory lock above lets one upload per command run at a time, so a duplicate neither reads its body nor writes an object: it answers `409 upload_in_progress` while the first runs and `200` with its `logId` afterwards. The unique `command_id` stays as a backstop: a request that still loses to it deletes its surplus object (best effort; the lifecycle rule is the backstop) and answers `200` with the winner's `logId`. A command therefore ends with one stored log and one `logId` whoever asks; the first answers `201`.
 - **Content.** The bundle is not unpacked or parsed by the server, and the dashboard offers it only as a download (api-spec.md §4.2), so what is inside can do no harm to the API. It is device-supplied and may hold personal data; see §4.2 for who may fetch it.
 
 ## 9. Health endpoints

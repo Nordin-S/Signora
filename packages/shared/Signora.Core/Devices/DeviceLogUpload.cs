@@ -22,6 +22,12 @@ public sealed class DeviceLogUpload : Entity, IHasCreatedAt, ITenantOwned
     public long SizeBytes { get; init; }
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>
+    /// How long a bundle is kept: the bucket's <c>logs/</c> lifecycle rule (infrastructure.md §6) expires the object after
+    /// this long. <c>ExpireCommands</c> prunes older rows, and the list and download endpoints offer none.
+    /// </summary>
+    public static readonly TimeSpan Retention = TimeSpan.FromDays(30);
+
     /// <summary>Under <c>logs/</c>, which the bucket's lifecycle rule expires after 30 days (infrastructure.md §6).</summary>
     public static string KeyFor(Guid organizationId, Guid deviceId, Guid id) => $"logs/{organizationId}/{deviceId}/{id}.jsonl.gz";
 }

@@ -355,6 +355,52 @@ public sealed class DeviceCommandsTests(PostgresFixture postgres)
     }
 
     [Fact]
+    public async Task A_result_for_a_delivered_command_past_its_expiry_is_ignored()
+    {
+        await using var world = await World.StartAsync(postgres);
+        var (device, token) = await world.PairedDeviceAsync();
+        var late = await world.IssueIdAsync(device.Id, new { type = "reboot" });
+        await world.CheckInAsync(token);
+        await world.SetExpiryAsync(late, DateTimeOffset.UtcNow.AddMinutes(-1));
+
+        using (var response = await world.CheckInRawAsync(token, Results(late, "succeeded")))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        await using var db = world.Db();
+        Assert.Equal(DeviceCommandStatus.Delivered, (await db.DeviceCommands.SingleAsync(Ct)).Status);
+    }
+
+    [Fact]
+    public async Task Check_ins_racing_a_revoke_never_deadlock()
+    {
+        // One lock order (device, then its commands): a deadlock would surface as a 500 (40P01) from either side.
+        for (var round = 0; round < 6; round++)
+        {
+            await using var world = await World.StartAsync(postgres);
+            var (device, token) = await world.PairedDeviceAsync();
+            var id = await world.IssueIdAsync(device.Id, new { type = "reboot" });
+            await world.IssueIdAsync(device.Id, new { type = "upload_logs" });
+            await world.CheckInAsync(token);
+            await world.IssueIdAsync(device.Id, new { type = "reboot" });
+
+            var checkIns = Enumerable.Range(0, 4).Select(_ => world.CheckInRawAsync(token, Results(id, "succeeded")));
+            var revoke = world.AsAsync("administrator", HttpMethod.Post, $"/api/v1/devices/{device.Id}/revoke");
+            var responses = await Task.WhenAll(checkIns.Append(revoke));
+
+            Assert.All(responses.Take(4), r => Assert.Contains(r.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.Unauthorized }));
+            Assert.Equal(HttpStatusCode.OK, responses[4].StatusCode);
+            await using var db = world.Db();
+            Assert.All(await db.DeviceCommands.ToListAsync(Ct), c => Assert.NotEqual(DeviceCommandStatus.Pending, c.Status));
+            foreach (var r in responses)
+            {
+                r.Dispose();
+            }
+        }
+    }
+
+    [Fact]
     public async Task A_succeeded_upload_logs_carries_the_servers_logId_and_without_an_upload_it_failed()
     {
         await using var world = await World.StartAsync(postgres);

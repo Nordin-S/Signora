@@ -79,13 +79,18 @@ public sealed class DeviceLogsTests(PostgresFixture postgres, GarageFixture gara
 
         var responses = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => world.UploadAsync(token, command, Gzip(5000))));
 
-        var statuses = responses.Select(r => r.StatusCode).Order().ToList();
+        // One runs; the others get 409 while it does and 200 once it is done.
+        var statuses = responses.Select(r => r.StatusCode).ToList();
         Assert.Equal(1, statuses.Count(s => s == HttpStatusCode.Created));
-        Assert.Equal(5, statuses.Count(s => s == HttpStatusCode.OK));
+        Assert.All(statuses, s => Assert.Contains(s, new[] { HttpStatusCode.Created, HttpStatusCode.OK, HttpStatusCode.Conflict }));
         var ids = new List<Guid>();
         foreach (var response in responses)
         {
-            ids.Add((await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("logId").GetGuid());
+            if (response.StatusCode != HttpStatusCode.Conflict)
+            {
+                ids.Add((await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("logId").GetGuid());
+            }
+
             response.Dispose();
         }
 
@@ -94,6 +99,9 @@ public sealed class DeviceLogsTests(PostgresFixture postgres, GarageFixture gara
         var row = await db.DeviceLogUploads.SingleAsync(Ct);
         Assert.Equal(ids[0], row.Id);
         Assert.Equal(5000L, await garage.Storage.GetSizeAsync(row.StorageKey, Ct));
+        using var retry = await world.UploadAsync(token, command, Gzip(5000));
+        Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
+        Assert.Equal(row.Id, (await retry.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("logId").GetGuid());
     }
 
     [Fact]
@@ -156,6 +164,8 @@ public sealed class DeviceLogsTests(PostgresFixture postgres, GarageFixture gara
         Assert.Equal(HttpStatusCode.BadRequest, empty.StatusCode);
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, wrongType.StatusCode);
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, noType.StatusCode);
+        Assert.Equal("unsupported_media_type", (await wrongType.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("code").GetString());
+        Assert.Equal("unsupported_media_type", (await noType.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("code").GetString());
         await using var db = world.Db();
         Assert.False(await db.DeviceLogUploads.AnyAsync(Ct));
         // The command is still open: the device may try again with a good bundle.
@@ -253,6 +263,59 @@ public sealed class DeviceLogsTests(PostgresFixture postgres, GarageFixture gara
         Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
         await using var db = world.Db();
         Assert.False(await db.AuditLog.AnyAsync(a => a.Action == "device.log_downloaded", Ct));
+    }
+
+    [Fact]
+    public async Task While_another_upload_holds_the_commands_lock_a_second_gets_409_without_its_body_being_read()
+    {
+        await using var world = await World.StartAsync(postgres, garage);
+        var (device, token) = await world.PairedDeviceAsync();
+        var command = await world.DeliveredCommandAsync(device, token);
+
+        // Another session holds the lock, as a running upload would.
+        await using var holder = new Npgsql.NpgsqlConnection(postgres.AppConnectionString);
+        await holder.OpenAsync(Ct);
+        await using (var lockCommand = new Npgsql.NpgsqlCommand("SELECT pg_advisory_lock(hashtextextended($1, 0))", holder) { Parameters = { new() { Value = command.ToString() } } })
+        {
+            await lockCommand.ExecuteNonQueryAsync(Ct);
+        }
+
+        var body = new GeneratedStream(TenMiB);
+        var content = new StreamContent(body);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/gzip");
+        using var busy = await world.SendAsync(token, $"/device/v1/logs?commandId={command}", content);
+
+        Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+        Assert.Equal("upload_in_progress", (await busy.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("code").GetString());
+        // The body was not consumed (the transport may have read a first chunk ahead).
+        Assert.True(body.Position < TenMiB / 2, $"read {body.Position} bytes");
+        await using (var unlock = new Npgsql.NpgsqlCommand("SELECT pg_advisory_unlock(hashtextextended($1, 0))", holder) { Parameters = { new() { Value = command.ToString() } } })
+        {
+            await unlock.ExecuteNonQueryAsync(Ct);
+        }
+
+        using var free = await world.UploadAsync(token, command, Gzip());
+        Assert.Equal(HttpStatusCode.Created, free.StatusCode);
+    }
+
+    [Fact]
+    public async Task Bundles_older_than_30_days_are_not_listed_or_downloaded()
+    {
+        await using var world = await World.StartAsync(postgres, garage);
+        var (device, token) = await world.PairedDeviceAsync();
+        var command = await world.DeliveredCommandAsync(device, token);
+        using var upload = await world.UploadAsync(token, command, Gzip());
+        var logId = (await upload.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("logId").GetGuid();
+        await using (var db = world.Db())
+        {
+            await db.Database.ExecuteSqlAsync($"UPDATE device_log_upload SET created_at = now() - interval '31 days' WHERE id = {logId}", Ct);
+        }
+
+        using var list = await world.AsAsync("administrator", HttpMethod.Get, $"/api/v1/devices/{device.Id}/log-uploads");
+        using var download = await world.AsAsync("administrator", HttpMethod.Get, $"/api/v1/devices/{device.Id}/log-uploads/{logId}/download");
+
+        Assert.Empty((await list.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("items").EnumerateArray());
+        Assert.Equal(HttpStatusCode.NotFound, download.StatusCode);
     }
 
     /// <summary>A delivered <c>upload_logs</c> command of another organization's device.</summary>

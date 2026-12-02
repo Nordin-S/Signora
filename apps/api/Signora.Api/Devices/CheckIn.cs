@@ -98,6 +98,10 @@ internal static partial class CheckIn
         for (var attempt = 1; ; attempt++)
         {
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            // The device row first, shared (revoke and issue take it FOR UPDATE, other check-ins do not conflict):
+            // the one lock order is device, then its rows, then commands by id (database-schema.md §4.2).
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT 1 FROM device WHERE id = {deviceId} AND organization_id = {db.Tenant.OrganizationId} FOR SHARE", ct);
             var row = await db.Devices
                 .Where(d => d.Id == deviceId)
                 .LeftJoin(db.DeviceStates, d => d.Id, s => s.DeviceId, (d, s) => new { d.Name, d.Rotation, State = s })

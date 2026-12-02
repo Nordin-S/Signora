@@ -3935,14 +3935,18 @@ export interface paths {
         put?: never;
         post: {
             parameters: {
-                query?: {
-                    commandId?: string;
+                query: {
+                    commandId: string;
                 };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/gzip": components["schemas"]["Stream"];
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -3982,6 +3986,15 @@ export interface paths {
                 };
                 /** @description Not Found */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/problem+json": components["schemas"]["ProblemDetails"];
+                    };
+                };
+                /** @description Conflict */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -5097,6 +5110,8 @@ export interface components {
             asset: components["schemas"]["MediaAssetDetail"];
             upload: components["schemas"]["UploadTarget"];
         };
+        /** Format: binary */
+        Stream: string;
         SyncReport: {
             state: null | string;
             /** Format: uuid */

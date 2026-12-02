@@ -152,15 +152,16 @@ internal static class DeviceCommands
     }
 
     private static async Task<Results<Ok<LogUploadList>, ProblemHttpResult>> ListLogUploadsAsync(
-        Guid id, SignoraDbContext db, CancellationToken ct)
+        Guid id, SignoraDbContext db, TimeProvider time, CancellationToken ct)
     {
         if (!await db.Devices.AnyAsync(d => d.Id == id, ct))
         {
             return TypedResults.Problem(statusCode: StatusCodes.Status404NotFound);
         }
 
+        var cutoff = time.GetUtcNow() - DeviceLogUpload.Retention;
         var items = await db.DeviceLogUploads.AsNoTracking()
-            .Where(u => u.DeviceId == id)
+            .Where(u => u.DeviceId == id && u.CreatedAt > cutoff)
             .OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.Id)
             .Take(ListSize)
             .Select(u => new LogUploadView(u.Id, u.CommandId, u.SizeBytes, u.CreatedAt))
@@ -173,10 +174,12 @@ internal static class DeviceCommands
     /// personal data, so the role is Administrator and every download is audited as <c>device.log_downloaded</c>.
     /// </summary>
     private static async Task<Results<PresignedRedirect, ProblemHttpResult>> DownloadLogAsync(
-        Guid id, Guid logId, SignoraDbContext db, ObjectStorage storage, AuditTrail audit, CancellationToken ct)
+        Guid id, Guid logId, SignoraDbContext db, ObjectStorage storage, AuditTrail audit, TimeProvider time, CancellationToken ct)
     {
+        // Past the retention the object is gone or going (bucket lifecycle), so it is not offered.
+        var cutoff = time.GetUtcNow() - DeviceLogUpload.Retention;
         var storageKey = await db.DeviceLogUploads.AsNoTracking()
-            .Where(u => u.Id == logId && u.DeviceId == id)
+            .Where(u => u.Id == logId && u.DeviceId == id && u.CreatedAt > cutoff)
             .Select(u => u.StorageKey)
             .SingleOrDefaultAsync(ct);
         if (storageKey is null)
@@ -244,7 +247,7 @@ internal static class DeviceCommands
             .FromSql($"""
                 SELECT * FROM device_command
                 WHERE id = ANY({ids}) AND device_id = {deviceId} AND organization_id = {db.Tenant.OrganizationId}
-                  AND status = 'delivered'
+                  AND status = 'delivered' AND expires_at > {now}
                 ORDER BY id
                 FOR UPDATE
                 """)

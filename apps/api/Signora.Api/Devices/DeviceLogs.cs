@@ -29,6 +29,8 @@ internal static partial class DeviceLogs
     public static RouteGroupBuilder MapDeviceLogsEndpoint(this RouteGroupBuilder device)
     {
         device.MapPost("/logs", UploadAsync)
+            .Accepts<Stream>(isOptional: true, ContentType)
+            .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status413PayloadTooLarge)
             .ProducesProblem(StatusCodes.Status415UnsupportedMediaType);
@@ -36,7 +38,7 @@ internal static partial class DeviceLogs
     }
 
     private static async Task<Results<Created<LogUploadResponse>, Ok<LogUploadResponse>, ValidationProblem, ProblemHttpResult>> UploadAsync(
-        Guid? commandId,
+        Guid commandId,
         SignoraDbContext db,
         ObjectStorage storage,
         TimeProvider time,
@@ -44,11 +46,7 @@ internal static partial class DeviceLogs
         ILoggerFactory loggers,
         CancellationToken ct)
     {
-        if (commandId is not { } command)
-        {
-            return TypedResults.ValidationProblem(new Dictionary<string, string[]> { ["commandId"] = ["Required."] });
-        }
-
+        var command = commandId;
         var deviceId = Guid.Parse(http.User.FindFirstValue(SignoraClaimTypes.DeviceId)!);
         var organizationId = db.Tenant.OrganizationId ?? throw new InvalidOperationException("A device request has a tenant.");
         // Before the body is read: a command that is not this device's to answer costs nothing.
@@ -89,6 +87,26 @@ internal static partial class DeviceLogs
             limit.MaxRequestBodySize = MaxBytes;
         }
 
+        // One upload per command at a time, held for the request: a transaction-level advisory lock on the command id.
+        // A second request does not read its body (409, the agent retries later); once the first has committed, the
+        // re-check below answers it with the existing logId.
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var locked = await db.Database
+            .SqlQuery<bool>($"SELECT pg_try_advisory_xact_lock(hashtextextended({command.ToString()}, 0)) AS \"Value\"")
+            .SingleAsync(ct);
+        if (!locked)
+        {
+            return TypedResults.Problem(
+                statusCode: StatusCodes.Status409Conflict,
+                detail: "Another upload for this command is in progress.",
+                extensions: new Dictionary<string, object?> { ["code"] = "upload_in_progress" });
+        }
+
+        if (await ExistingAsync(db, command, ct) is { } already)
+        {
+            return TypedResults.Ok(new LogUploadResponse(already));
+        }
+
         var id = Guid.CreateVersion7();
         var key = DeviceLogUpload.KeyFor(organizationId, deviceId, id);
         // Per request: a unique name that is gone when the stream closes, even after a crash of this request.
@@ -117,10 +135,13 @@ internal static partial class DeviceLogs
         try
         {
             await db.SaveChangesAsync(ct);
+            await transaction.CommitAsync(ct);
         }
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: CommandKey })
         {
-            // A concurrent upload for this command won: its logId is the answer, and this object is surplus.
+            // Backstop (the advisory lock should make this unreachable): an upload for this command exists, so its
+            // logId is the answer and this object is surplus.
+            await transaction.RollbackAsync(ct);
             db.ChangeTracker.Clear();
             await DeleteSurplusAsync(storage, key, loggers.CreateLogger(typeof(DeviceLogs)));
             return await ExistingAsync(db, command, ct) is { } winner ? TypedResults.Ok(new LogUploadResponse(winner)) : NotFound();

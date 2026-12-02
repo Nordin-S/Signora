@@ -120,6 +120,27 @@ public sealed class MaintenanceJobTests(PostgresFixture postgres) : IAsyncLifeti
         Assert.Equal(DeviceCommandStatus.Expired, (await asB.DeviceCommands.SingleAsync(c => c.Id == lateB, Ct)).Status);
     }
 
+    [Fact]
+    public async Task ExpireCommands_prunes_log_bundle_rows_older_than_30_days()
+    {
+        var a = await OrganizationAsync();
+        var (device, _) = await PairedDeviceAsync(a);
+        var old = new DeviceLogUpload { DeviceId = device.Id, StorageKey = "logs/a/old.jsonl.gz", SizeBytes = 1 };
+        var recent = new DeviceLogUpload { DeviceId = device.Id, StorageKey = "logs/a/recent.jsonl.gz", SizeBytes = 1 };
+        await using (var db = Db(a))
+        {
+            db.DeviceLogUploads.AddRange(old, recent);
+            await db.SaveChangesAsync(Ct);
+            await db.Database.ExecuteSqlAsync($"UPDATE device_log_upload SET created_at = now() - interval '31 days' WHERE id = {old.Id}", Ct);
+            await db.Database.ExecuteSqlAsync($"UPDATE device_log_upload SET created_at = now() - interval '29 days' WHERE id = {recent.Id}", Ct);
+        }
+
+        await RunAsync(db => new ExpireCommands(db, TimeProvider.System, NullLogger<ExpireCommands>.Instance).RunAsync(Ct));
+
+        await using var check = Db(a);
+        Assert.Equal([recent.Id], await check.DeviceLogUploads.Select(u => u.Id).ToListAsync(Ct));
+    }
+
     private async Task<Guid> CommandAsync(Guid organizationId, DeviceCommandStatus status, DateTimeOffset expiresAt)
     {
         var (device, _) = await PairedDeviceAsync(organizationId);
