@@ -35,6 +35,7 @@ internal static class ApiSetup
     public static WebApplicationBuilder AddSignoraApi(this WebApplicationBuilder builder)
     {
         builder.AddOpenApiContract();
+        builder.Services.AddClientIp(builder.Configuration);
         builder.Services.AddSingleton(ApiHosts.FromServices);
         builder.Services.AddProblemDetails(options => options.CustomizeProblemDetails = Problems.Customize);
         builder.Services.AddSignoraDatabase(builder.Configuration);
@@ -70,6 +71,8 @@ internal static class ApiSetup
         // Resolve now so a missing host name fails at startup, not on the first request.
         var hosts = app.Services.GetRequiredService<ApiHosts>();
 
+        // First: everything below reads the client IP from Connection.RemoteIpAddress.
+        app.UseForwardedHeaders();
         app.UseSecurityHeaders();
         app.UseExceptionHandler(new ExceptionHandlerOptions
         {

@@ -40,7 +40,7 @@ public sealed class DeviceRateLimitTests(PostgresFixture postgres)
     [Fact]
     public async Task Addresses_in_one_IPv6_64_share_a_limit_and_an_audit_window()
     {
-        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString);
+        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString, behindProxy: true);
         var prefix = NewPrefix();
 
         // Rotating through the /64: 30 hosts use up the burst, the 31st and 32nd are limited.
@@ -79,7 +79,7 @@ public sealed class DeviceRateLimitTests(PostgresFixture postgres)
     {
         await using var app = await TestApi.StartAsync(
             map: a => a.MapDeviceApi().RequireDeviceToken().MapGet("/probe", () => "ok"),
-            connectionString: postgres.AppConnectionString);
+            connectionString: postgres.AppConnectionString, behindProxy: true);
         var (client, _) = ClientFrom(app);
         using var _client = client;
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
@@ -103,7 +103,7 @@ public sealed class DeviceRateLimitTests(PostgresFixture postgres)
     [Fact]
     public async Task Twenty_five_unclaimed_screens_behind_one_IP_are_not_limited()
     {
-        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString);
+        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString, behindProxy: true);
         var (client, _) = ClientFrom(app);
         using var _client = client;
         var devices = Enumerable.Range(0, 25).Select(_ => new TestDevice()).ToList();
@@ -129,7 +129,7 @@ public sealed class DeviceRateLimitTests(PostgresFixture postgres)
     [Fact]
     public async Task Pairing_beyond_the_burst_is_429_and_audited_once()
     {
-        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString);
+        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString, behindProxy: true);
         var (client, ip) = ClientFrom(app);
         using var _client = client;
 
@@ -159,7 +159,7 @@ public sealed class DeviceRateLimitTests(PostgresFixture postgres)
     [Fact]
     public async Task Token_requests_are_limited_per_key_fingerprint()
     {
-        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString);
+        await using var app = await TestApi.StartAsync(connectionString: postgres.AppConnectionString, behindProxy: true);
         var (client, _) = ClientFrom(app);
         using var _client = client;
         var device = new TestDevice();
@@ -193,7 +193,7 @@ public sealed class DeviceRateLimitTests(PostgresFixture postgres)
         var tenant = await postgres.TenantAsync();
         await using var app = await TestApi.StartAsync(
             map: a => a.MapDeviceApi().RequireDeviceToken().MapGet("/probe", () => "ok"),
-            connectionString: postgres.AppConnectionString,
+            connectionString: postgres.AppConnectionString, behindProxy: true,
             configure: b =>
             {
                 b.Logging.AddProvider(logs);

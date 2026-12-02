@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -13,6 +14,10 @@ internal static class TestApi
 {
     public const string AppHost = "http://app.example.com";
     public const string DeviceHost = "http://device.example.com";
+
+    /// <summary>The trusted proxy of <c>behindProxy</c> tests: the address its requests come from, and its network.</summary>
+    public const string ProxyAddress = "10.0.0.2";
+    public const string ProxyNetwork = "10.0.0.0/24";
 
     public static readonly Guid SignedInUser = Guid.CreateVersion7();
     public static readonly Guid SignedInOrganization = Guid.CreateVersion7();
@@ -35,6 +40,11 @@ internal static class TestApi
     /// Every request without test headers acts as <see cref="SignedInOrganization"/>: for tests of
     /// /api/v1 behaviour that is not about authentication. Implies <paramref name="testAuth"/>.
     /// </param>
+    /// <param name="behindProxy">
+    /// Requests come from <see cref="ProxyAddress"/>, and <see cref="ProxyNetwork"/> is the trusted
+    /// proxy network, so a <c>CF-Connecting-IP</c> header is honoured. Without it, the connection
+    /// has no address and no network is trusted.
+    /// </param>
     /// <param name="configure">Runs before the API is added: settings and service overrides.</param>
     /// <param name="webRoot">The SPA build to serve; none by default, as under <c>dotnet run</c>.</param>
     public static async Task<WebApplication> StartAsync(
@@ -45,7 +55,9 @@ internal static class TestApi
         bool testAuth = false,
         bool signedIn = false,
         Action<WebApplicationBuilder>? configure = null,
-        string? webRoot = null)
+        string? webRoot = null,
+        bool behindProxy = false,
+        string? connectionIp = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = environment, WebRootPath = webRoot });
         builder.WebHost.UseTestServer();
@@ -69,6 +81,12 @@ internal static class TestApi
         // appsettings.Development.json is copied next to the tests; bootstrap only where a test asks.
         builder.Configuration["Bootstrap:OrganizationName"] = "";
         builder.Configuration["Bootstrap:OwnerEmail"] = "";
+        if (behindProxy)
+        {
+            builder.Configuration["Signora:ForwardedHeaders:KnownNetworks:0"] = ProxyNetwork;
+            connectionIp ??= ProxyAddress;
+        }
+
         configure?.Invoke(builder);
 
         builder.AddSignoraApi();
@@ -81,6 +99,16 @@ internal static class TestApi
         try
         {
             app.Use(SimulateLocalPort);
+            if (connectionIp is not null)
+            {
+                var address = IPAddress.Parse(connectionIp);
+                app.Use((context, next) =>
+                {
+                    context.Connection.RemoteIpAddress = address;
+                    return next(context);
+                });
+            }
+
             app.UseSignoraApi();
             map?.Invoke(app);
 

@@ -35,13 +35,10 @@ internal sealed class HttpAuditActorSource(IHttpContextAccessor accessor) : IAud
     }
 
     /// <summary>
-    /// <c>CF-Connecting-IP</c>, trusted because only cloudflared reaches the API (api-spec.md §2).
-    /// Without it (local development), the connection's address.
+    /// The connection's address, which the forwarded-headers middleware has already replaced by the
+    /// proxy's client header when the connection came from a trusted proxy (<see cref="ClientIpSetup"/>).
     /// </summary>
-    internal static IPAddress? ClientIp(HttpContext context) =>
-        IPAddress.TryParse(context.Request.Headers["CF-Connecting-IP"].ToString(), out var ip)
-            ? ip
-            : context.Connection.RemoteIpAddress;
+    internal static IPAddress? ClientIp(HttpContext context) => context.Connection.RemoteIpAddress;
 
     private static Guid? GuidClaim(System.Security.Claims.ClaimsPrincipal user, string type) =>
         Guid.TryParse(user.FindFirst(type)?.Value, out var id) ? id : null;

@@ -56,16 +56,14 @@ public sealed class AuditActorTests
         Assert.Null(actor.DeviceId);
     }
 
-    [Theory]
-    [InlineData("203.0.113.7", "203.0.113.7")]
-    [InlineData("2001:db8::1", "2001:db8::1")]
-    [InlineData("not an ip", "10.0.0.2")] // falls back to the connection
-    public void The_ip_comes_from_cf_connecting_ip(string header, string expected)
+    /// <summary>The header is the forwarded-headers middleware's business (<see cref="ClientIpTests"/>); the actor only reads the connection.</summary>
+    [Fact]
+    public void The_ip_is_the_connection_address_and_never_a_header()
     {
         var context = Request("/api/v1/me");
-        context.Request.Headers["CF-Connecting-IP"] = header;
+        context.Request.Headers["CF-Connecting-IP"] = "203.0.113.7";
 
-        Assert.Equal(IPAddress.Parse(expected), HttpAuditActorSource.FromRequest(context).Ip);
+        Assert.Equal(IPAddress.Parse("10.0.0.2"), HttpAuditActorSource.FromRequest(context).Ip);
     }
 
     [Fact]
