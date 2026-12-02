@@ -63,7 +63,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | B1 | Browser → API | Cookie-authenticated management calls, including device management (`/api/v1/devices`: create, update, claim, revoke) | Server re-reads role and tenant on every request; antiforgery on unsafe methods; device changes need Admin, and claims are rate-limited per user (PAIR-1) |
 | B2 | Device → API | Unauthenticated pairing and token calls; token-authenticated device calls | Everything a device sends is untrusted input, including what a paired device sends |
-| B3 | Cloudflare → API | All public traffic, over the tunnel | The API takes the client IP from `CF-Connecting-IP` only on a connection from a configured trusted proxy network (the production compose trusts only the `edge` network shared by `cloudflared` and `api`); on any other connection the header is ignored (NET-1) |
+| B3 | Cloudflare → API | All public traffic, over the tunnel | The API takes the client IP from `CF-Connecting-IP` only on a connection from a configured trusted proxy network (the production compose trusts only `cloudflared`'s static `edge` address, as a /32); on any other connection the header is ignored (NET-1) |
 | B4 | Clients → object storage | Presigned PUT (uploads) and GET (media, releases) | Short-lived, scoped URLs; devices verify every file's checksum |
 | B5 | Release machine → devices | Release bundles | Devices trust only the release signature, never the server |
 | B6 | Agent ↔ renderer | Local IPC | The renderer runs with fewer rights than the agent and writes only `screens/` |
@@ -169,7 +169,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 
 | ID | STRIDE | Threat | Countermeasure | Status |
 | --- | --- | --- | --- | --- |
-| NET-1 | S, D, R | A client names any IP in `CF-Connecting-IP`, through another proxy or by reaching the API port directly: it gets around the per-IP limits (PAIR-6, PAIR-7) and writes false IPs into the audit log | The header is honoured only on a connection from a configured trusted proxy network, otherwise the connection address is the client IP; one place computes it (api-spec.md §2). Tests: `ClientIpTests` | Covered by #192 |
+| NET-1 | S, D, R | A client names any IP in `CF-Connecting-IP`, through another proxy or by reaching the API port directly: it gets around the per-IP limits (PAIR-6, PAIR-7) and writes false IPs into the audit log | The header is honoured only on a connection from a configured trusted proxy network, otherwise the connection address is the client IP; one place computes it (api-spec.md §2). Tests: `ClientIpTests` | Covered by #192 (the middleware) and #217 (the production compose that configures it) |
 
 ## 5. Gaps and where they were fixed
 

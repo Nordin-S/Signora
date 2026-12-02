@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.Extensions.Options;
 
 namespace Signora.Api.Hosting;
 
@@ -8,7 +9,7 @@ namespace Signora.Api.Hosting;
 /// connection from a trusted network; everything else reads <c>RemoteIpAddress</c> and nothing
 /// reads the header itself.
 /// </summary>
-internal static class ClientIpSetup
+internal static partial class ClientIpSetup
 {
     public const string DefaultHeader = "CF-Connecting-IP";
 
@@ -16,8 +17,8 @@ internal static class ClientIpSetup
     {
         var section = configuration.GetSection("Signora:ForwardedHeaders");
         var header = section["Header"] is { Length: > 0 } name ? name : DefaultHeader;
-        // An invalid CIDR fails at startup: a silently ignored proxy would key every client by the proxy.
-        var networks = section.GetSection("KnownNetworks").Get<string[]>()?.Select(System.Net.IPNetwork.Parse).ToList() ?? [];
+        // A blank entry (an empty environment value) is no entry. A non-blank invalid CIDR fails at startup: a silently ignored proxy would key every client by the proxy.
+        var networks = section.GetSection("KnownNetworks").Get<string[]>()?.Where(n => !string.IsNullOrWhiteSpace(n)).Select(System.Net.IPNetwork.Parse).ToList() ?? [];
 
         services.Configure<ForwardedHeadersOptions>(options =>
         {
@@ -34,4 +35,21 @@ internal static class ClientIpSetup
         });
         return services;
     }
+
+    /// <summary>
+    /// Without a trusted network every request is keyed by the proxy's own address, so all clients share
+    /// one rate-limit partition and the audit log records the proxy. Not fatal: Development and a
+    /// deployment that is reached directly have no proxy.
+    /// </summary>
+    public static void WarnWithoutTrustedNetwork(this WebApplication app)
+    {
+        if (!app.Environment.IsDevelopment()
+            && app.Services.GetRequiredService<IOptions<ForwardedHeadersOptions>>().Value.ForwardedHeaders == ForwardedHeaders.None)
+        {
+            NoTrustedNetwork(app.Logger);
+        }
+    }
+
+    [LoggerMessage(LogLevel.Warning, "No trusted proxy network is configured (Signora:ForwardedHeaders:KnownNetworks): the client IP is the connection address. Behind a proxy, every client then shares one rate-limit partition.")]
+    private static partial void NoTrustedNetwork(ILogger logger);
 }

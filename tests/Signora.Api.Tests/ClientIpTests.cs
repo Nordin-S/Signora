@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Logging;
 using Signora.Api.Devices;
 using Signora.Api.Hosting;
 
@@ -72,6 +73,61 @@ public sealed class ClientIpTests
         await using var app = await StartAsync("10.0.0.2", "10.0.0.0/24");
 
         Assert.Equal("10.0.0.2|10.0.0.2", await GetAsync(app, "203.0.113.7", "X-Forwarded-For"));
+    }
+
+    [Fact]
+    public async Task Blank_networks_are_ignored_and_an_invalid_one_fails_startup()
+    {
+        await using var blank = await StartAsync("198.51.100.9", "", " ");
+        Assert.Equal("198.51.100.9|198.51.100.9", await GetAsync(blank, "203.0.113.7"));
+
+        await Assert.ThrowsAnyAsync<Exception>(() => StartAsync("198.51.100.9", "not a cidr"));
+    }
+
+    [Theory]
+    [InlineData("Production", false, true)]
+    [InlineData("Production", true, false)]
+    [InlineData("Development", false, false)]
+    public async Task Production_without_a_trusted_network_warns_at_startup(string environment, bool trusted, bool warns)
+    {
+        var logs = new List<string>();
+        await using var app = await TestApi.StartAsync(
+            environment: environment,
+            configure: b =>
+            {
+                b.Logging.AddProvider(new ListLoggerProvider(logs));
+                if (trusted)
+                {
+                    b.Configuration["Signora:ForwardedHeaders:KnownNetworks:0"] = "10.0.0.0/24";
+                }
+            });
+
+        Assert.Equal(warns, logs.Any(m => m.Contains("No trusted proxy network", StringComparison.Ordinal)));
+    }
+
+    private sealed class ListLoggerProvider(List<string> messages) : ILoggerProvider
+    {
+        public ILogger CreateLogger(string categoryName) => new Logger(messages);
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Logger(List<string> messages) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                lock (messages)
+                {
+                    messages.Add(formatter(state, exception));
+                }
+            }
+        }
     }
 
     [Fact]

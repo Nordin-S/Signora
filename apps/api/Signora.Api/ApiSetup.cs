@@ -73,6 +73,7 @@ internal static class ApiSetup
 
         // First: everything below reads the client IP from Connection.RemoteIpAddress.
         app.UseForwardedHeaders();
+        app.WarnWithoutTrustedNetwork();
         app.UseSecurityHeaders();
         app.UseExceptionHandler(new ExceptionHandlerOptions
         {
