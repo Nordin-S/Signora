@@ -68,6 +68,10 @@ internal static partial class AuthSetup
                 options.ResponseMode = OpenIdConnectResponseMode.Query;
                 options.UsePkce = true;
                 options.CallbackPath = CallbackPath;
+                // Under /auth, so the per-IP limit covers them (api-spec.md §7). The handler's own
+                // sign-out redirects are not used (OnRedirectToIdentityProviderForSignOut).
+                options.RemoteSignOutPath = "/auth/signout-oidc";
+                options.SignedOutCallbackPath = "/auth/signout-callback-oidc";
                 options.SignInScheme = SessionScheme;
                 options.Scope.Clear();
                 options.Scope.Add("openid");

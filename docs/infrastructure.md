@@ -238,6 +238,7 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | `Signora__Hosts__Device` | `device.example.com` | api |
 | `Signora__ForwardedHeaders__Header` | `CF-Connecting-IP` | api (the request header that carries the client IP) |
 | `Signora__ForwardedHeaders__KnownNetworks__0` | `172.30.42.10/32` | api (CIDRs of proxies whose header is trusted; indexed list, `__1`, ...). Unset or empty: the header is ignored and the connection address is the client IP, as in Development. The production compose trusts only `cloudflared`'s static address on the `edge` network, as a /32 (`${SIGNORA_CLOUDFLARED_IP:-172.30.42.10}/32`), not the whole subnet, which also holds the bridge gateway (the host). Outside Development the API logs a warning at startup when the list is empty; behind another proxy, list its network (api-spec.md §2, security.md NET-1) |
+| `Signora__RateLimits__AuthPerMinute` | `30` | api (`/auth/*` per client IP, api-spec.md §7; Development only, ignored elsewhere, where it is always 30: the end-to-end tests raise it; must be a positive integer or startup fails) |
 | `Signora__PublicAppUrl` | `https://app.example.com` | api (OIDC `redirect_uri` and post-logout redirect; required, https outside Development) |
 | `Signora__Player__CheckInIntervalSeconds` | `30` | api (check-in `config`; also `InventoryIntervalSeconds` `900`, `PlaybackUploadIntervalSeconds` `300`) |
 | `Bootstrap__OrganizationName` | `Example AB` | api (first start only) |
