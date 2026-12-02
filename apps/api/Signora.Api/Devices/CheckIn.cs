@@ -98,6 +98,10 @@ internal static partial class CheckIn
         for (var attempt = 1; ; attempt++)
         {
             await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            // The device row first, shared (revoke and issue take it FOR UPDATE, other check-ins do not conflict):
+            // the one lock order is device, then its rows, then commands by id (database-schema.md §4.2).
+            await db.Database.ExecuteSqlAsync(
+                $"SELECT 1 FROM device WHERE id = {deviceId} AND organization_id = {db.Tenant.OrganizationId} FOR SHARE", ct);
             var row = await db.Devices
                 .Where(d => d.Id == deviceId)
                 .LeftJoin(db.DeviceStates, d => d.Id, s => s.DeviceId, (d, s) => new { d.Name, d.Rotation, State = s })
@@ -126,6 +130,10 @@ internal static partial class CheckIn
                 // A no-op confirmation: the device plays what it should (database-schema.md §2.3).
                 state.LastSyncAt = now;
             }
+
+            // The device's answers first, then the commands it takes now (api-spec.md §8.2, D17): one transaction.
+            await DeviceCommands.ApplyResultsAsync(db, deviceId, request.CommandResults, now, ct);
+            var commands = await DeviceCommands.DeliverAsync(db, deviceId, now, ct);
 
             var due = lastSample is not { } last || now - last > HeartbeatSampleInterval || previousStatus != state.PlayerStatus;
             // Concurrent check-ins sample once: only the one that moves last_heartbeat_at from the
@@ -178,8 +186,7 @@ internal static partial class CheckIn
                     .Where(r => r.Status == PlayerReleaseStatus.Current)
                     .Select(r => new CheckInRelease(r.Version))
                     .SingleOrDefaultAsync(ct),
-                // Commands arrive with D17.
-                Commands: [],
+                commands,
                 new CheckInConfig(
                     player.CheckInIntervalSeconds,
                     player.InventoryIntervalSeconds,
@@ -380,6 +387,7 @@ internal static partial class CheckIn
             DeviceInfo.Text(errors, "update.failedVersion", update.FailedVersion, MaxTextLength);
         }
 
+        ValidateResults(errors, r.CommandResults);
         if (r.Inventory is not { } inventory)
         {
             return null;
@@ -440,6 +448,36 @@ internal static partial class CheckIn
         }
 
         return stored;
+    }
+
+    /// <summary>The device's answers (security.md DEV-3, DEV-7): few, and every string bounded plain text.</summary>
+    private static void ValidateResults(Dictionary<string, string[]> errors, IReadOnlyList<CommandResultReport?>? results)
+    {
+        if (results is null)
+        {
+            return;
+        }
+
+        if (results.Count > DeviceCommands.MaxResultsPerCheckIn)
+        {
+            errors["commandResults"] = [$"At most {DeviceCommands.MaxResultsPerCheckIn} entries."];
+            return;
+        }
+
+        for (var i = 0; i < results.Count; i++)
+        {
+            var field = $"commandResults[{i}]";
+            if (results[i] is not { } result)
+            {
+                errors[field] = ["Entries are objects."];
+                continue;
+            }
+
+            Required(errors, field + ".commandId", result.CommandId);
+            Required(errors, field + ".status", result.Status);
+            DeviceInfo.Text(errors, field + ".status", result.Status, MaxTextLength);
+            DeviceInfo.Text(errors, field + ".result.error", result.Result?.Error, MaxTextLength);
+        }
     }
 
     private static void TextList(Dictionary<string, string[]> errors, string field, IReadOnlyList<string>? values, int maxCount)
@@ -525,7 +563,7 @@ internal sealed class PlayerSettings
 }
 
 // Shapes of api-spec.md §8.2. Unknown fields are dropped while reading (Clients ignore unknown
-// fields, §1); commandResults is one of them until commands exist (D17).
+// fields, §1).
 
 internal sealed record CheckInRequest(
     string? PlayerVersion,
@@ -541,7 +579,16 @@ internal sealed record CheckInRequest(
     PlaybackErrorReport? LastPlaybackError,
     HealthReport? Health,
     PlayerUpdateState? Update,
-    DeviceInventory? Inventory);
+    DeviceInventory? Inventory,
+    IReadOnlyList<CommandResultReport?>? CommandResults);
+
+/// <summary>
+/// One answer to a delivered command (api-spec.md §8.2): <c>succeeded</c> or <c>failed</c>, with the device's
+/// <c>result</c>. Only <c>error</c> (a bounded string) and <c>logId</c> are read; anything else is dropped.
+/// </summary>
+internal sealed record CommandResultReport(Guid? CommandId, string? Status, CommandResultBody? Result);
+
+internal sealed record CommandResultBody(Guid? LogId, string? Error);
 
 /// <summary>A deployment by id and manifest hash (<c>sha256:&lt;hex&gt;</c>).</summary>
 internal sealed record DeploymentRef(Guid DeploymentId, string ManifestHash);
@@ -584,7 +631,8 @@ internal sealed record CheckInResponse(
 
 internal sealed record CheckInRelease(string Version);
 
-internal sealed record DeviceCommandItem(Guid Id, string Type, JsonElement Payload);
+/// <summary>A command in a check-in's answer (api-spec.md §8.2).</summary>
+internal sealed record DeviceCommandItem(Guid Id, DeviceCommandType Type, JsonElement Payload);
 
 internal sealed record CheckInConfig(
     int CheckInIntervalSeconds,

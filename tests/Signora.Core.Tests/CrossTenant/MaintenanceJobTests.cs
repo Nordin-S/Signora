@@ -97,6 +97,67 @@ public sealed class MaintenanceJobTests(PostgresFixture postgres) : IAsyncLifeti
         Assert.False(await asB.DeviceHeartbeats.AnyAsync(h => h.Id == oldB, Ct));
     }
 
+    [Fact]
+    public async Task ExpireCommands_expires_open_commands_past_their_expiry_in_every_organization_and_keeps_answers()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var a = await OrganizationAsync();
+        var b = await OrganizationAsync();
+        var lateA = await CommandAsync(a, DeviceCommandStatus.Pending, now.AddMinutes(-1));
+        var lateB = await CommandAsync(b, DeviceCommandStatus.Delivered, now.AddMinutes(-1));
+        var live = await CommandAsync(a, DeviceCommandStatus.Pending, now.AddHours(1));
+        var answered = await CommandAsync(a, DeviceCommandStatus.Succeeded, now.AddMinutes(-1));
+
+        await RunAsync(db => new ExpireCommands(db, TimeProvider.System, NullLogger<ExpireCommands>.Instance).RunAsync(Ct));
+
+        await using var asA = Db(a);
+        await using var asB = Db(b);
+        var rows = (await asA.DeviceCommands.ToListAsync(Ct)).ToDictionary(c => c.Id);
+        Assert.Equal(DeviceCommandStatus.Expired, rows[lateA].Status);
+        Assert.NotNull(rows[lateA].CompletedAt);
+        Assert.Equal(DeviceCommandStatus.Pending, rows[live].Status);
+        Assert.Equal(DeviceCommandStatus.Succeeded, rows[answered].Status);
+        Assert.Equal(DeviceCommandStatus.Expired, (await asB.DeviceCommands.SingleAsync(c => c.Id == lateB, Ct)).Status);
+    }
+
+    [Fact]
+    public async Task ExpireCommands_prunes_log_bundle_rows_older_than_30_days()
+    {
+        var a = await OrganizationAsync();
+        var (device, _) = await PairedDeviceAsync(a);
+        var old = new DeviceLogUpload { DeviceId = device.Id, StorageKey = "logs/a/old.jsonl.gz", SizeBytes = 1 };
+        var recent = new DeviceLogUpload { DeviceId = device.Id, StorageKey = "logs/a/recent.jsonl.gz", SizeBytes = 1 };
+        await using (var db = Db(a))
+        {
+            db.DeviceLogUploads.AddRange(old, recent);
+            await db.SaveChangesAsync(Ct);
+            await db.Database.ExecuteSqlAsync($"UPDATE device_log_upload SET created_at = now() - interval '31 days' WHERE id = {old.Id}", Ct);
+            await db.Database.ExecuteSqlAsync($"UPDATE device_log_upload SET created_at = now() - interval '29 days' WHERE id = {recent.Id}", Ct);
+        }
+
+        await RunAsync(db => new ExpireCommands(db, TimeProvider.System, NullLogger<ExpireCommands>.Instance).RunAsync(Ct));
+
+        await using var check = Db(a);
+        Assert.Equal([recent.Id], await check.DeviceLogUploads.Select(u => u.Id).ToListAsync(Ct));
+    }
+
+    private async Task<Guid> CommandAsync(Guid organizationId, DeviceCommandStatus status, DateTimeOffset expiresAt)
+    {
+        var (device, _) = await PairedDeviceAsync(organizationId);
+        var command = new DeviceCommand
+        {
+            DeviceId = device.Id,
+            Type = DeviceCommandType.Reboot,
+            Payload = "{}",
+            Status = status,
+            ExpiresAt = expiresAt,
+        };
+        await using var db = Db(organizationId);
+        db.DeviceCommands.Add(command);
+        await db.SaveChangesAsync(Ct);
+        return command.Id;
+    }
+
     private SignoraDbContext Db(Guid? organizationId = null, TimeProvider? time = null) =>
         PostgresFixture.CreateContext(_database, organizationId, time);
 

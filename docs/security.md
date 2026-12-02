@@ -109,10 +109,10 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | DEV-1 | I | A device reads another device's or tenant's manifests or media | The tenant comes from the token; manifests resolve through the device's own `device_deployment` (`404` otherwise); media URLs only for checksums its manifests reference (D20): the open deployment, the ones it reports as active or previous and its `config.fallback`; any other checksum is `denied` without saying whether it exists | Covered |
 | DEV-2 | E | Device routes reached through the app hostname, or the reverse | `RequireHost` per route group, plus WAF rules as an outer layer (D1, infrastructure.md §5.4) | Covered |
 | DEV-3 | T, I | Check-in inventory (hostname, EDID, SSID) carries markup or huge strings into the dashboard | Bounded fields; rendered as text, never as HTML | **Gap G3** |
-| DEV-4 | D | Log upload abuse: a compromised device uploads 10 MiB repeatedly into R2 | `/logs` takes one upload per `upload_logs` command delivered to that device (unique `command_id`); a retry gets the existing `logId` | **Gap G7** |
+| DEV-4 | D | Log upload abuse: a compromised device uploads 10 MiB repeatedly into R2 | `/logs` takes one upload per `upload_logs` command delivered to that device (unique `command_id`); a retry, also a concurrent one, gets the existing `logId`, and the loser's object is deleted. Only an Administrator can issue commands (at most 5 open per device), so an upload needs a command someone issued (api-spec.md §8.7) | Covered (G7) |
 | DEV-5 | T | Proof-of-play events pointing at another device's deployment, or at ads the device was never given | An event's deployment must have been assigned to the device, and its item, ad and checksum must be one item of that deployment; others are rejected and counted | **Gap G8** |
 | DEV-6 | T | A device lies about its own plays or health | Device reports are self-asserted by design | Accepted (R5) |
-| DEV-7 | D | Unbounded request bodies | 1 MB JSON limit, 10 MiB logs, batch caps (api-spec.md §2, §8) | Covered |
+| DEV-7 | D | Unbounded request bodies | 1 MB JSON limit, 10 MiB logs (counted while the body streams in, so a body over the cap is refused at the first byte over it and never buffered whole: api-spec.md §8.7), batch caps, at most 20 `commandResults` with bounded `error` strings (api-spec.md §2, §8) | Covered |
 
 ### 4.4 Media plane (M2, M4)
 
@@ -153,7 +153,7 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | ID | STRIDE | Threat | Countermeasure | Status |
 | --- | --- | --- | --- | --- |
 | WEB-1 | S | Session theft or fixation | `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Lax`, new session on login (api-spec.md §3) | Covered |
-| WEB-2 | T | CSRF on claim, revoke or deploy | Antiforgery header on every unsafe `/api/v1` method | Covered |
+| WEB-2 | T | CSRF on claim, revoke, deploy or a device command | Antiforgery header on every unsafe `/api/v1` method, `POST /devices/{id}/commands` among them | Covered |
 | WEB-3 | T, I | XSS (which would also read the pairing code in `sessionStorage`) or clickjacking of claim and revoke buttons | React escaping, and security headers: a strict CSP, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy` | Covered (G13) |
 | WEB-4 | E | Privilege retained after demotion | Role re-read every request, cached 60 s | Covered |
 | WEB-5 | E | Cross-tenant access through the management API | Global query filters in one place plus the cross-tenant suite; foreign-key IDs from a request are resolved through a tenant-filtered query before they are written (database-schema.md §3) | Covered |
@@ -184,7 +184,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | G4 | PAIR-12, TOK-8 | `device.pairing_rejected` at most once per client IP per hour; `device.token_denied` at most once per credential per hour | api-spec.md §6 | M1 |
 | G5 | TOK-3 | Strict Ed25519 verification through a vetted library; public keys that are not valid, non-low-order points are rejected at pairing (`400`) | api-spec.md §8.1 | M1 |
 | G6 | TOK-5 | The agent keeps access tokens in memory only | sync-protocol.md §3.3 | M1 (#46) |
-| G7 | DEV-4 | `/logs` requires an `upload_logs` command delivered to the calling device; one upload each, retries idempotent | api-spec.md §8.7; database-schema.md §2.3 | With commands (D17; not yet in a milestone) |
+| G7 | DEV-4 | `/logs` requires an `upload_logs` command delivered to the calling device; one upload each, retries idempotent | api-spec.md §8.7; database-schema.md §2.3 | M7 (#50: fixed) |
 | G8 | DEV-5 | Playback events must match an item of a deployment assigned to the device; others are rejected and counted | api-spec.md §8.6 | M4 (#117) |
 | G9 | MEDIA-1 | `ffprobe`/`ffmpeg` with `-protocol_whitelist file` and `-format_whitelist` (the allowed upload formats); only the JPEG, PNG and WebP libvips loaders, untrusted ones blocked; CPU and memory limits on the worker, a timeout on every run (`processing_timeout`, not retried) | infrastructure.md §4.1 | M2 |
 | G10 | MEDIA-5 | Device-side validation of every manifest value used in a path or an mpv option | sync-protocol.md §6.2; player-spec.md §7.3 | M1 (agent paths), M4 (renderer, #121: closed) |

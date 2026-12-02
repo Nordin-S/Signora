@@ -59,6 +59,11 @@ internal static class CrossTenantEndpoints
         // B's pending device with a valid open code: the device is not found, the code stays open.
         new("POST", "/api/v1/devices/claim", _ => "/api/v1/devices/claim", Body: w => new { code = w.PairingCode, deviceId = w.B.DeviceId }),
         new("POST", "/api/v1/devices/{id:guid}/revoke", w => $"/api/v1/devices/{w.B.DeviceId}/revoke"),
+        // B's device takes no command from A, and its commands and log bundles are not listed or downloaded.
+        new("POST", "/api/v1/devices/{id:guid}/commands", w => $"/api/v1/devices/{w.B.DeviceId}/commands", Body: _ => new { type = "reboot" }),
+        new("GET", "/api/v1/devices/{id:guid}/commands", w => $"/api/v1/devices/{w.B.DeviceId}/commands"),
+        new("GET", "/api/v1/devices/{id:guid}/log-uploads", w => $"/api/v1/devices/{w.B.DeviceId}/log-uploads"),
+        new("GET", "/api/v1/devices/{id:guid}/log-uploads/{logId:guid}/download", w => $"/api/v1/devices/{w.B.DeviceId}/log-uploads/{w.B.LogUploadId}/download"),
         new("GET", "/api/v1/advertisements", _ => "/api/v1/advertisements", async (response, world, ct) =>
         {
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -218,5 +223,6 @@ internal sealed record CrossTenantWorld(CrossTenantWorld.Tenant A, CrossTenantWo
         Guid AdvertisementId,
         Guid PlaylistId,
         Guid CampaignId,
-        Guid DeploymentId);
+        Guid DeploymentId,
+        Guid LogUploadId);
 }

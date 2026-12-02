@@ -49,6 +49,8 @@ public sealed class SignoraDbContext(DbContextOptions<SignoraDbContext> options,
     public DbSet<DeviceAccessToken> DeviceAccessTokens => Set<DeviceAccessToken>();
     public DbSet<DeviceState> DeviceStates => Set<DeviceState>();
     public DbSet<DeviceHeartbeat> DeviceHeartbeats => Set<DeviceHeartbeat>();
+    public DbSet<DeviceCommand> DeviceCommands => Set<DeviceCommand>();
+    public DbSet<DeviceLogUpload> DeviceLogUploads => Set<DeviceLogUpload>();
     public DbSet<MediaAsset> MediaAssets => Set<MediaAsset>();
     public DbSet<MediaRendition> MediaRenditions => Set<MediaRendition>();
     public DbSet<RotatedRendition> RotatedRenditions => Set<RotatedRendition>();

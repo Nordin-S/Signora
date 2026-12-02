@@ -77,20 +77,33 @@ public sealed class ObjectStorage : IDisposable
     /// <summary>Streams a local file to <paramref name="key"/>, replacing any object there.</summary>
     public async Task UploadAsync(string key, string filePath, string contentType, CancellationToken cancellationToken)
     {
-        await _client.PutObjectAsync(
-            new PutObjectRequest
-            {
-                BucketName = _bucket,
-                Key = key,
-                FilePath = filePath,
-                ContentType = contentType,
-                // R2 does not support the streaming SigV4 payload signature, so over HTTPS the body
-                // is sent unsigned and TLS protects it. The SDK refuses that over plain HTTP (the dev
-                // Garage), where it signs the payload in chunks, which Garage supports.
-                DisablePayloadSigning = _protocol == Protocol.HTTPS,
-            },
-            cancellationToken);
+        await _client.PutObjectAsync(PutRequest(key, contentType, filePath: filePath), cancellationToken);
     }
+
+    /// <summary>
+    /// Uploads <paramref name="content"/> (seekable, read from its current position to its end) to
+    /// <paramref name="key"/>, replacing any object there. The caller disposes the stream.
+    /// </summary>
+    public async Task UploadAsync(string key, Stream content, string contentType, CancellationToken cancellationToken)
+    {
+        await _client.PutObjectAsync(PutRequest(key, contentType, content: content), cancellationToken);
+    }
+
+    private PutObjectRequest PutRequest(string key, string contentType, string? filePath = null, Stream? content = null) =>
+        new()
+        {
+            BucketName = _bucket,
+            Key = key,
+            FilePath = filePath,
+            InputStream = content,
+            // The stream is the caller's: it stays open for it to dispose.
+            AutoCloseStream = false,
+            ContentType = contentType,
+            // R2 does not support the streaming SigV4 payload signature, so over HTTPS the body
+            // is sent unsigned and TLS protects it. The SDK refuses that over plain HTTP (the dev
+            // Garage), where it signs the payload in chunks, which Garage supports.
+            DisablePayloadSigning = _protocol == Protocol.HTTPS,
+        };
 
     /// <summary>
     /// Downloads <paramref name="key"/> to a local file, replacing it. The bytes go to a temporary

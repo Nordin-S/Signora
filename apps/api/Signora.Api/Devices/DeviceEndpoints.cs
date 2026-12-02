@@ -677,6 +677,14 @@ internal static class DeviceEndpoints
                 .Where(dd => dd.DeviceId == id && dd.SupersededAt == null)
                 .ExecuteUpdateAsync(s => s.SetProperty(dd => dd.SupersededAt, now.ToUniversalTime()), ct);
             var pendingDeleted = await db.DevicePendingAssignments.Where(p => p.DeviceId == id).ExecuteDeleteAsync(ct);
+            // Open commands end with the device's credential: a device claimed again must not run an old reboot.
+            // No row-by-row ordering needed: the device lock above excludes check-ins (FOR SHARE) and issues (FOR UPDATE),
+            // the only other writers that wait on command rows, and ExpireCommands skips locked rows.
+            var commandsExpired = await db.DeviceCommands
+                .Where(c => c.DeviceId == id && (c.Status == DeviceCommandStatus.Pending || c.Status == DeviceCommandStatus.Delivered))
+                .ExecuteUpdateAsync(
+                    s => s.SetProperty(c => c.Status, DeviceCommandStatus.Expired).SetProperty(c => c.CompletedAt, now.ToUniversalTime()),
+                    ct);
 
             var details = new Dictionary<string, object?>();
             if (campaignIds.Count > 0)
@@ -692,6 +700,11 @@ internal static class DeviceEndpoints
             if (pendingDeleted > 0)
             {
                 details["removedPendingAssignment"] = true;
+            }
+
+            if (commandsExpired > 0)
+            {
+                details["expiredCommands"] = commandsExpired;
             }
 
             audit.Record("device.revoked", device, details.Count == 0 ? null : details);

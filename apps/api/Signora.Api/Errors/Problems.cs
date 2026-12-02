@@ -22,6 +22,7 @@ internal static class Problems
         [StatusCodes.Status405MethodNotAllowed] = "method_not_allowed",
         [StatusCodes.Status412PreconditionFailed] = "precondition_failed",
         [StatusCodes.Status413PayloadTooLarge] = "payload_too_large",
+        [StatusCodes.Status415UnsupportedMediaType] = "unsupported_media_type",
         [StatusCodes.Status428PreconditionRequired] = "precondition_required",
         [StatusCodes.Status429TooManyRequests] = "rate_limited",
         [StatusCodes.Status500InternalServerError] = "internal_error",
