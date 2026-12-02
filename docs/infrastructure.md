@@ -285,7 +285,7 @@ originals/<orgId>/<assetId>                 uploaded files (kept for re-processi
 renditions/<orgId>/<sha256>.<ext>           device-facing files
 thumbnails/<orgId>/<assetId>.webp
 logs/<orgId>/<deviceId>/<logId>.jsonl.gz    device log bundles
-releases/signora-player-<version>-linux-aarch64.tar.zst
+releases/<releaseId>/signora-player-<version>-linux-aarch64.tar.zst
 ```
 
 CORS, so the browser can upload directly:

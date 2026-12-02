@@ -546,7 +546,7 @@ REVOKE UPDATE, DELETE, TRUNCATE ON audit_log FROM signora_app;
 CREATE TABLE player_release (
   id               uuid PRIMARY KEY DEFAULT uuidv7(),
   version          text NOT NULL UNIQUE CHECK (version ~ '^\d+\.\d+\.\d+$'),
-  storage_key      text NOT NULL,                -- releases/signora-player-{version}-linux-aarch64.tar.zst
+  storage_key      text NOT NULL,                -- releases/{id}/signora-player-{version}-linux-aarch64.tar.zst
   sha256           text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
   size_bytes       bigint NOT NULL,
   signature        text NOT NULL,                -- base64 Ed25519, signed offline (D28, sync-protocol.md §12)

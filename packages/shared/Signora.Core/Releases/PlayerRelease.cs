@@ -22,7 +22,7 @@ public sealed class PlayerRelease : Entity, IHasCreatedAt
     /// <summary><c>major.minor.patch</c>, unique.</summary>
     public required string Version { get; init; }
 
-    /// <summary><c>releases/signora-player-{version}-linux-aarch64.tar.zst</c>.</summary>
+    /// <summary><see cref="KeyFor"/>, stored so that the key never has to be derived again.</summary>
     public required string StorageKey { get; init; }
 
     public required string Sha256 { get; init; }
@@ -41,7 +41,12 @@ public sealed class PlayerRelease : Entity, IHasCreatedAt
     /// <summary>PostgreSQL <c>xmin</c>, the ETag of a response about this row.</summary>
     public uint RowVersion { get; private set; }
 
-    public static string KeyFor(string version) => $"releases/signora-player-{version}-linux-aarch64.tar.zst";
+    /// <summary>
+    /// Unique per release, so a presigned PUT of a deleted release cannot overwrite the bundle of a
+    /// later one that reuses its version (security.md REL-1). Releases created before this kept
+    /// <c>releases/signora-player-{version}-linux-aarch64.tar.zst</c> in their stored key.
+    /// </summary>
+    public static string KeyFor(Guid id, string version) => $"releases/{id}/signora-player-{version}-linux-aarch64.tar.zst";
 }
 
 internal sealed class PlayerReleaseConfiguration : IEntityTypeConfiguration<PlayerRelease>

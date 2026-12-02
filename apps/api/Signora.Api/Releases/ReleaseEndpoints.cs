@@ -91,7 +91,7 @@ internal static partial class ReleaseEndpoints
 
     /// <summary>
     /// Records the release as <c>uploaded</c> and returns the presigned PUT for the bundle. The
-    /// storage key is derived from the version, never taken from the request. A version that exists
+    /// storage key is derived from the release id and version, never taken from the request. A version that exists
     /// is <c>409 version_exists</c>, whether the check or the unique index catches it.
     /// </summary>
     private static async Task<Results<Created<CreatePlayerReleaseResponse>, ValidationProblem, ProblemHttpResult>> CreateAsync(
@@ -114,10 +114,12 @@ internal static partial class ReleaseEndpoints
             return VersionExists();
         }
 
+        var id = Guid.CreateVersion7();
         var release = new PlayerRelease
         {
+            Id = id,
             Version = request.Version!,
-            StorageKey = PlayerRelease.KeyFor(request.Version!),
+            StorageKey = PlayerRelease.KeyFor(id, request.Version!),
             Sha256 = request.Sha256!,
             SizeBytes = request.SizeBytes!.Value,
             Signature = request.Signature!,
