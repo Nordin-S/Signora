@@ -524,6 +524,8 @@ ASP.NET Core rate limiting middleware, with partitions by the key shown. A Cloud
 | Other `/api/v1/*` | user | 600 / min |
 | `/auth/*` | client IP | 30 / min |
 
+`/auth/*` is limited by middleware ahead of authentication, because the OIDC handler answers `/auth/callback` itself; it answers the same `429 rate_limited` with `Retry-After` (a browser navigation shows the problem JSON).
+
 A client IP is the IPv4 address, or the IPv6 /64 (one client usually holds a whole /64 and could otherwise rotate through it). The audit windows in §6 use the same key.
 
 `/token` reads the key fingerprint from the body, so the endpoint applies that limit itself, and only once the signature verifies: the fingerprint is no secret, so counting failed attempts would let anyone lock a device out of its tokens. Failed attempts count against the per-IP limit.

@@ -46,6 +46,8 @@ export default defineConfig({
         Signora__PublicAppUrl: appUrl,
         // The dev bucket (docker-compose.dev.yml), so the CSP allows what its CORS allows.
         Storage__ServiceUrl: 'http://localhost:9000',
+        // One address signs in for every test: far above the production 30 / min.
+        Signora__RateLimits__AuthPerMinute: '100000',
         Bootstrap__OrganizationName: owner.organization,
         Bootstrap__OwnerEmail: owner.email,
       },

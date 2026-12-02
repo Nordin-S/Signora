@@ -45,6 +45,7 @@ internal static class ApiSetup
         builder.Services.AddSignoraAuth(builder.Configuration, builder.Environment);
         builder.Services.AddDeviceTokenAuth();
         builder.Services.AddDeviceRateLimits();
+        builder.Services.AddAuthRateLimit();
         builder.Services.AddDevices(builder.Configuration);
         builder.Services.AddCheckIn(builder.Configuration);
         builder.Services.AddMedia(builder.Configuration, builder.Environment);
@@ -128,6 +129,7 @@ internal static class ApiSetup
 
         // Before authentication, so bogus device tokens are limited before they cost a lookup.
         app.UseDeviceHostRateLimit();
+        app.UseAuthRateLimit();
         app.UseAuthentication();
         app.UseTenant();
         app.RequireTenantForAppApi();
