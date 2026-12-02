@@ -83,13 +83,16 @@ Usage: $0 --app HOST --device HOST [options]
   --media-url URL     an EXPIRED presigned GET URL: it must answer $EXPECT_MEDIA_EXPIRED
   --rate-limit        also check pairing's 429 + Retry-After. Opt-in: it locks this IP out for a
                       short while and makes the API audit one device.pairing_rejected row
+  --self-test         check the Cloudflare range matching offline, then exit
   --nmap-ports SPEC   ports for the origin scan (default $NMAP_PORTS)
 Test options (against a local stub, see infrastructure/checks/test/):
+  --health-port N     (test only) the port expected closed instead of 8081
   --connect-ip IP --port N --insecure   reach both hostnames at IP:N and accept a self-signed
                                          certificate; DNS, legacy-TLS and origin checks are SKIPped
 USAGE
 }
 
+SELF_TEST=0
 APP="" DEVICE="" MEDIA_URL="" RATE_LIMIT=0 CONNECT_IP="" PORT=443 INSECURE=0
 ORIGIN_IPS=()
 while (($#)); do
@@ -102,12 +105,14 @@ while (($#)); do
     --nmap-ports) NMAP_PORTS="${2:?}"; shift 2 ;;
     --connect-ip) CONNECT_IP="${2:?}"; shift 2 ;;
     --port) PORT="${2:?}"; shift 2 ;;
+    --health-port) HEALTH_PORT="${2:?}"; shift 2 ;;
     --insecure) INSECURE=1; shift ;;
+    --self-test) SELF_TEST=1; shift ;;
     -h | --help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
-if [[ -z "$APP" || -z "$DEVICE" ]]; then usage >&2; exit 2; fi
+if ((!SELF_TEST)) && [[ -z "$APP" || -z "$DEVICE" ]]; then usage >&2; exit 2; fi
 TEST_MODE=0
 if [[ -n "$CONNECT_IP" ]]; then TEST_MODE=1; fi
 
@@ -136,6 +141,8 @@ CODE="" HDR="$WORK/headers" BODY="$WORK/body"
 req() {
   local method="$1" host="$2" path="$3"
   shift 3
+  : >"$HDR"
+  : >"$BODY"
   local args=(-sS --max-time "$CURL_TIMEOUT" -o "$BODY" -D "$HDR" -w '%{http_code}' -X "$method")
   if ((INSECURE)); then args+=(-k); fi
   if [[ -n "$CONNECT_IP" ]]; then args+=(--resolve "$host:$PORT:$CONNECT_IP"); fi
@@ -144,6 +151,22 @@ req() {
   : >>"$BODY"
 }
 header() { grep -i "^$1:" "$HDR" | tail -n1 | sed -e 's/^[^:]*:[[:space:]]*//' -e 's/\r$//' || true; }
+
+# probe CURL_ARGS... URL: classifies a TCP/HTTP probe as "open" (an HTTP answer, or a TLS-level failure
+# after connecting), "closed" (connection refused or timed out) or "error" (anything else: bad URL,
+# DNS, missing curl). Sets PROBE_CODE to the HTTP status (000 when none).
+PROBE_CODE=000
+probe() {
+  local rc=0
+  PROBE_CODE="$(curl -sS -k --max-time 8 --connect-timeout 5 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null)" || rc=$?
+  if [[ "$PROBE_CODE" != 000 ]]; then echo open; return; fi
+  case "$rc" in
+    0) echo open ;;
+    7 | 28) echo closed ;;
+    35 | 52 | 56 | 58 | 60 | 66 | 77 | 83 | 90) echo open ;;
+    *) echo error ;;
+  esac
+}
 
 # --- DNS ---------------------------------------------------------------------------------------
 ip4_to_int() {
@@ -154,7 +177,7 @@ ip4_to_int() {
 in_cidr() { # IP CIDR
   local ip="$1" net="${2%/*}" bits="${2#*/}" mask
   mask=$(((0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF))
-  (($(ip4_to_int "$ip") & mask == $(ip4_to_int "$net") & mask))
+  ((($(ip4_to_int "$ip") & mask) == ($(ip4_to_int "$net") & mask)))
 }
 is_cloudflare() {
   local ip="$1" c p
@@ -187,27 +210,30 @@ check_dns() { # ID HOST
 
 # --- TLS ---------------------------------------------------------------------------------------
 check_tls() { # ID HOST
-  local id="$1" host="$2" v out refused=() unknown=()
+  local id="$1" host="$2" v out rc refused=() unknown=()
   if ((TEST_MODE)); then skip "$id" "test mode: not Cloudflare's edge"; return; fi
   if ! need openssl; then skip "$id" "openssl is not installed"; return; fi
+  if ! need timeout; then skip "$id" "timeout (coreutils) is not installed"; return; fi
   for v in tls1 tls1_1; do
-    out="$(timeout 12 openssl s_client -connect "$host:443" -servername "$host" "-$v" </dev/null 2>&1 || true)"
-    if grep -qE 'alert protocol version|alert handshake failure|wrong version number' <<<"$out"; then
-      refused+=("$v")
-    elif grep -qiE 'unknown option|no protocols available|unsupported protocol|invalid command' <<<"$out"; then
-      unknown+=("$v")
-    elif grep -qE 'Cipher is [A-Za-z0-9_-]+|Cipher +: [A-Za-z0-9_-]+' <<<"$out" \
+    rc=0
+    out="$(timeout 12 openssl s_client -connect "$host:443" -servername "$host" "-$v" </dev/null 2>&1)" || rc=$?
+    if grep -qE 'Cipher is [A-Za-z0-9_-]+|Cipher +: [A-Za-z0-9_-]+' <<<"$out" \
       && ! grep -qE 'Cipher is \(NONE\)|Cipher +: 0000' <<<"$out"; then
       fail "$id" "$host accepted a $v handshake"
       return
-    else
+    elif grep -qE 'alert protocol version|alert handshake failure|tlsv1 alert|wrong version number' <<<"$out"; then
       refused+=("$v")
+    elif grep -qiE 'unknown option|no protocols available|unsupported protocol|invalid command' <<<"$out"; then
+      unknown+=("$v")
+    else
+      skip "$id" "$host: no verdict for $v (openssl exit $rc, no protocol alert; network problem or timeout?)"
+      return
     fi
   done
   if ((${#unknown[@]})); then
     skip "$id" "this openssl cannot offer ${unknown[*]} (refused: ${refused[*]:-none}); use a build with legacy TLS"
   else
-    pass "$id" "$host refuses TLS 1.0 and 1.1"
+    pass "$id" "$host refuses TLS 1.0 and 1.1 (protocol alert)"
   fi
 }
 
@@ -226,7 +252,7 @@ behind_access() { # ID: records a SKIP and succeeds when Access answers instead 
 }
 
 check_app() {
-  local d missing=() h v p bad=() code=000 args
+  local d missing=() h v p bad=() args state
 
   if ! behind_access APP-HSTS; then
     req GET "$APP" /
@@ -291,12 +317,14 @@ check_app() {
   fi
 
   # Cloudflare does not proxy port 8081, and the tunnel routes to the API's port 8080 only.
-  args=(-sS --max-time 8 -o /dev/null -w '%{http_code}')
-  if ((INSECURE)); then args+=(-k); fi
+  args=()
   if [[ -n "$CONNECT_IP" ]]; then args+=(--resolve "$APP:$HEALTH_PORT:$CONNECT_IP"); fi
-  code="$(curl "${args[@]}" "https://$APP:$HEALTH_PORT/health/ready" 2>/dev/null)" || code=000
-  if [[ "$code" =~ ^2 ]]; then fail APP-HEALTH-PORT "port $HEALTH_PORT on $APP answered $code"
-  else pass APP-HEALTH-PORT "port $HEALTH_PORT on $APP is not reachable (got $code)"; fi
+  state="$(probe "${args[@]}" "https://$APP:$HEALTH_PORT/health/ready")"
+  case "$state" in
+    open) fail APP-HEALTH-PORT "port $HEALTH_PORT on $APP is reachable (HTTP $PROBE_CODE)" ;;
+    closed) pass APP-HEALTH-PORT "port $HEALTH_PORT on $APP is not reachable (refused or timed out)" ;;
+    *) skip APP-HEALTH-PORT "port $HEALTH_PORT on $APP: no verdict (curl error, not a refusal or timeout)" ;;
+  esac
 }
 
 # --- device ------------------------------------------------------------------------------------
@@ -349,7 +377,8 @@ check_rate_limit() {
 
 # --- origin ------------------------------------------------------------------------------------
 check_origin() {
-  local ip url code any out open
+  local ip url state any errs host out open
+  local nmap6=()
   if ((${#ORIGIN_IPS[@]} == 0)); then
     skip ORIGIN-HTTP "no --origin-ip given"
     skip ORIGIN-PORTS "no --origin-ip given"
@@ -361,20 +390,28 @@ check_origin() {
     return
   fi
   for ip in "${ORIGIN_IPS[@]}"; do
-    any=""
-    for url in "http://$ip/" "https://$ip/"; do
-      code="$(curl -sSk --max-time 8 --connect-timeout 5 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)" || code=000
-      if [[ "$code" != 000 ]]; then any+=" $url=$code"; fi
+    host="$ip"
+    nmap6=()
+    if [[ "$ip" == *:* ]]; then host="[$ip]"; nmap6=(-6); fi
+    any="" errs=""
+    for url in "http://$host/" "https://$host/"; do
+      state="$(probe "$url")"
+      case "$state" in
+        open) any+=" $url" ;;
+        error) errs+=" $url" ;;
+      esac
     done
-    if [[ -n "$any" ]]; then fail ORIGIN-HTTP "$ip answers HTTP(S) directly:$any"
-    else pass ORIGIN-HTTP "$ip does not answer on ports 80 or 443"; fi
+    if [[ -n "$any" ]]; then fail ORIGIN-HTTP "$ip answers directly:$any"
+    elif [[ -n "$errs" ]]; then skip ORIGIN-HTTP "$ip: no verdict for$errs (curl error, not a refusal or timeout)"
+    else pass ORIGIN-HTTP "$ip refuses or drops ports 80 and 443"; fi
 
     if ! need nmap; then skip ORIGIN-PORTS "nmap is not installed (apt install nmap); $ip not scanned"; continue; fi
-    out="$(nmap -Pn -n -T4 --max-retries 1 --host-timeout 25m -p "$NMAP_PORTS" --open -oG - "$ip" 2>/dev/null || true)"
+    out="$(nmap "${nmap6[@]}" -Pn -n -T4 --max-retries 1 --host-timeout 25m -p "$NMAP_PORTS" --open -oG - "$ip" 2>/dev/null || true)"
     open="$(grep -o '[0-9]*/open/tcp' <<<"$out" | cut -d/ -f1 | tr '\n' ' ' || true)"
-    if ! grep -q '^# Nmap done' <<<"$out"; then fail ORIGIN-PORTS "nmap produced no result for $ip"
-    elif [[ -n "${open// /}" ]]; then fail ORIGIN-PORTS "$ip has open TCP ports: $open"
-    else pass ORIGIN-PORTS "no open TCP port on $ip (ports $NMAP_PORTS, which include 5432, 8080 and 8081)"; fi
+    if [[ -n "${open// /}" ]]; then fail ORIGIN-PORTS "$ip has open TCP ports: $open"
+    elif grep -qE '^Host: .*Status: Up|^Host: .*Ports:|1 host up' <<<"$out"; then
+      pass ORIGIN-PORTS "no open TCP port on $ip (ports $NMAP_PORTS, which include 5432, 8080 and 8081)"
+    else skip ORIGIN-PORTS "nmap did not report $ip as scanned (host timeout or error); no verdict"; fi
   done
 }
 
@@ -398,6 +435,21 @@ check_media() {
   if [[ "$code" == "$EXPECT_MEDIA_EXPIRED" ]]; then pass MEDIA-EXPIRED "expired presigned GET answers $code"
   else fail MEDIA-EXPIRED "expired presigned GET answered $code, want $EXPECT_MEDIA_EXPIRED"; fi
 }
+
+# --- self-test ---------------------------------------------------------------------------------
+self_test() {
+  local ip wrong=0
+  for ip in 104.21.0.1 172.67.1.1 188.114.97.3 2606:4700::1111; do
+    is_cloudflare "$ip" || { echo "self-test: $ip should be Cloudflare"; wrong=1; }
+  done
+  for ip in 8.8.8.8 192.168.1.1 93.184.216.34 2001:4860:4860::8888; do
+    ! is_cloudflare "$ip" || { echo "self-test: $ip should not be Cloudflare"; wrong=1; }
+  done
+  if ((wrong)); then exit 1; fi
+  echo "self-test OK"
+  exit 0
+}
+if ((SELF_TEST)); then self_test; fi
 
 # --- run ---------------------------------------------------------------------------------------
 if ! need curl; then echo "curl is required" >&2; exit 2; fi
