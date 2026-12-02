@@ -1,6 +1,6 @@
 [project]
 name = "signora-renderer"
-version = "0.1.3"
+version = "0.2.0"
 description = "Signora player renderer: supervises mpv and plays the active deployment (player-spec.md §7)"
 requires-python = "==3.13.*"
 dependencies = [
