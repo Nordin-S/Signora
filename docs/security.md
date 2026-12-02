@@ -184,7 +184,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | G11 | REL-2, REL-3 | Safe tar extraction (done, #195); offline signing with an encrypted primary key and an offline recovery key (D28) | player-spec.md §9; sync-protocol.md §12 | M6 (REL-3 with #197) |
 | G12 | PHYS-3 | Production images: no getty on any VT or serial console, `NAutoVTs=0`, every account locked | player-spec.md §2.1 | M5 (#147 builds it; closed when #149 proves it on the Pi) |
 | G13 | WEB-3 | Security headers on every response, CSP on the SPA | api-spec.md §2 | M1 (#34) |
-| G14 | OPS-1 | `cloudflared` reads the tunnel token from a Docker secret (`TUNNEL_TOKEN_FILE`) | infrastructure.md §3 | M7 |
+| G14 | OPS-1 | `cloudflared` reads the tunnel token from a Docker secret (`TUNNEL_TOKEN_FILE`) | infrastructure.md §3 | M7 (#217: in `docker-compose.yml`; verified from outside with the production deployment) |
 
 ## 6. Accepted risks
 

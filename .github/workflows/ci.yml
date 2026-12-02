@@ -59,7 +59,7 @@ jobs:
                 packages/contracts/*) dotnet=true web=true e2e=true ;;
                 apps/api/*|apps/worker/*|packages/*|tests/*|infrastructure/*) dotnet=true e2e=true ;;
                 Signora.slnx|Directory.*.props|global.json|dotnet-tools.json|.editorconfig) dotnet=true e2e=true ;;
-                docker-compose.dev.yml|.env.example) dotnet=true e2e=true ;;
+                docker-compose.dev.yml|docker-compose.yml|.env.example|.env.production.example|.dockerignore) dotnet=true e2e=true ;;
                 *) dotnet=true web=true player=true e2e=true ;;  # incl. .github/: run everything
               esac
             done <<< "$files"
@@ -116,6 +116,19 @@ jobs:
           version=$(vips --version | sed -E 's/^vips-([0-9]+\.[0-9]+).*/\1/')
           echo "libvips $version"
           [ "$(printf '8.15\n%s\n' "$version" | sort -V | head -n1)" = "8.15" ]
+
+      # Production compose (infrastructure.md §3): valid, and nothing published to the host (OPS-2).
+      # Dummy secrets and settings; the images are built on the host, not here.
+      - name: Production compose file is valid
+        run: |
+          cp .env.production.example .env
+          mkdir secrets
+          for s in postgres_superuser_password postgres_owner_password postgres_app_password storage_secret_key oidc_client_secret cloudflare_tunnel_token; do echo dummy > "secrets/$s"; done
+          docker compose -f docker-compose.yml config -q
+          if docker compose -f docker-compose.yml config | grep -q 'published:'; then
+            echo "::error::docker-compose.yml publishes a port"
+            exit 1
+          fi
 
       # Database tests start PostgreSQL with Testcontainers on the runner's Docker daemon.
       - name: Test

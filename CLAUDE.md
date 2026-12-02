@@ -58,6 +58,8 @@ git checkout packages/shared/Signora.Core/packages.lock.json   # the bundle re-r
 
 Migrations always run as `signora_owner` (the first migration refuses any other role, because the grants to `signora_app` are `signora_owner`'s default privileges), and the apps always connect as `signora_app` (`/health/ready` is 503 until migrations are applied). Hand-written SQL in a migration (grants, expression indexes) goes through `migrationBuilder.Sql`. After adding a migration, check that the generated DDL still matches `docs/database-schema.md`. Database tests use Testcontainers (`tests/Signora.Core.Tests/Database/PostgresFixture.cs`) and need Docker.
 
+**Production images** (infrastructure.md §3, §4, §10; built on the host, no registry): `infrastructure/deploy/build.sh vX.Y.Z` from a clean checkout of the tag builds `signora-{api,worker,migrate}:vX.Y.Z`; `SIGNORA_VERSION=vX.Y.Z docker compose up -d` runs them with `.env` (from `.env.production.example`) and `secrets/`. To try it locally use another project name (`docker compose -p signora-prodtest …`), never the `signora-dev` project, and `down -v` afterwards.
+
 **Media tools**: the worker and the media tests (`tests/Signora.Core.Tests/Media/`) run the real `ffmpeg`/`ffprobe` (with libx264, libx265 and the `zscale` filter) and `vips`/`vipsheader` (≥ 8.15) from the PATH. Install them locally (Debian/Ubuntu: `apt install ffmpeg libvips-tools`; Arch: `pacman -S ffmpeg libvips`); without them the media tests fail. CI installs the same packages in the `.NET` job.
 
 **.NET** (repo root, .NET 10 SDK; `global.json` pins the 10.0.1xx SDK band (`latestPatch`, so CI and local use the same band) and opts `dotnet test` into Microsoft Testing Platform):
