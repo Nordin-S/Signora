@@ -63,7 +63,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | B1 | Browser → API | Cookie-authenticated management calls, including device management (`/api/v1/devices`: create, update, claim, revoke) | Server re-reads role and tenant on every request; antiforgery on unsafe methods; device changes need Admin, and claims are rate-limited per user (PAIR-1) |
 | B2 | Device → API | Unauthenticated pairing and token calls; token-authenticated device calls | Everything a device sends is untrusted input, including what a paired device sends |
-| B3 | Cloudflare → API | All public traffic, over the tunnel | The API trusts `CF-Connecting-IP` because only `cloudflared` reaches it |
+| B3 | Cloudflare → API | All public traffic, over the tunnel | The API takes the client IP from `CF-Connecting-IP` only on a connection from a configured trusted proxy network (the production compose trusts only `cloudflared`'s static `edge` address, as a /32); on any other connection the header is ignored (NET-1) |
 | B4 | Clients → object storage | Presigned PUT (uploads) and GET (media, releases) | Short-lived, scoped URLs; devices verify every file's checksum |
 | B5 | Release machine → devices | Release bundles | Devices trust only the release signature, never the server |
 | B6 | Agent ↔ renderer | Local IPC | The renderer runs with fewer rights than the agent and writes only `screens/` |
@@ -165,6 +165,12 @@ Status: **Covered** (the design handles it; the reference is the spec to impleme
 | OPS-4 | T | A compromised server or Cloudflare account changes screen content | Content is not signed end to end; the server is the authority for content | Accepted (R2) |
 | OPS-5 | R | Audit rows altered or deleted | `signora_app` has `SELECT, INSERT` only on `audit_log` (database-schema.md §1) | Covered |
 
+### 4.8 Network (M7)
+
+| ID | STRIDE | Threat | Countermeasure | Status |
+| --- | --- | --- | --- | --- |
+| NET-1 | S, D, R | A client names any IP in `CF-Connecting-IP`, through another proxy or by reaching the API port directly: it gets around the per-IP limits (PAIR-6, PAIR-7) and writes false IPs into the audit log | The header is honoured only on a connection from a configured trusted proxy network, otherwise the connection address is the client IP; one place computes it (api-spec.md §2). Tests: `ClientIpTests` | Covered by #192 (the middleware) and #217 (the production compose that configures it) |
+
 ## 5. Gaps and where they were fixed
 
 Each gap's design change is in the named doc as of this document's PR. The code lands with the milestone shown; the issue that builds that feature cites the threat IDs.
@@ -213,4 +219,4 @@ What each milestone's issues must prove, by threat ID. "Test" means an automated
 | M4 | DEV-1, DEV-7 and MEDIA-2 for the media URLs (another device's, another tenant's and unknown checksums are `denied` alike, the fallback is allowed, 101 checksums are `400`, the URL is not logged), DEV-1 and DEV-7 for the manifest fetch and the sync status (another device's or tenant's manifest is `404 deployment_not_assigned`, a report never changes another device's or a superseded row, bounded strings), DEV-5 (an event naming another deployment's item is rejected), MEDIA-4, MEDIA-5 (a manifest with `,`-bearing colours or traversal checksums is `manifest_invalid`), DEV-3 and WEB-5 for the dashboard and the device list (`GET /dashboard` and the list `desired`: device names, error codes and sync messages are rendered as text only, covered by the web test "renders device-supplied text as text, never as markup" in `dashboard.test.tsx`; another tenant's data never counts, with a cross-tenant case); MEDIA-7 (a malformed or unreferenced `suspect_file` checksum is ignored, a bad file stays until a verified download replaces it, repeats cost no re-hash or second download, a transient read error keeps the file; `tests/agent/test_sync.py`) |
 | M5 | PHYS-3 (on the Pi: keyboard, VT switching and serial give no prompt) |
 | M6 | REL-1 (bad signature, wrong key ID, unsafe key ID: `tests/agent/test_updater.py`; the API only stores the signature: `/api/v1/system/player-releases` answers `403` to anyone without the platform-admin claim, with cross-tenant cases, a publish checks the stored object's size, `DELETE` is refused for a published release and a recreated version gets its own key; `PlayerReleaseTests`), REL-2 (traversal, absolute, link, device and below-symlink entries refused; a kill at any point of an install leaves a bootable `current`: `test_updater.py`, `test_updater_crash.py`), REL-6 |
-| M7 | OPS-1, OPS-2 and §19 "Security", verified from outside the network |
+| M7 | NET-1 (a request from an untrusted address with `CF-Connecting-IP` is keyed and audited by its connection address; from a trusted proxy network the header is used), OPS-1, OPS-2 and §19 "Security", verified from outside the network |

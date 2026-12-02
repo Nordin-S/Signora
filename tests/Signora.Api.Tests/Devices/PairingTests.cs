@@ -14,7 +14,7 @@ public sealed class PairingTests(PostgresFixture postgres)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private Task<WebApplication> StartAsync() => TestApi.StartAsync(connectionString: postgres.AppConnectionString);
+    private Task<WebApplication> StartAsync() => TestApi.StartAsync(connectionString: postgres.AppConnectionString, behindProxy: true);
 
     [Fact]
     public async Task A_new_key_gets_a_code_and_the_pairing_is_stored()
