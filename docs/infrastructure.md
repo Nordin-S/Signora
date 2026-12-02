@@ -8,7 +8,7 @@ Server-side runtime: containers, networks, secrets, configuration, Cloudflare, o
 | --- | --- | --- | --- | --- |
 | `dev` | Developer machine | `localhost` (API on host via `dotnet watch`, Vite dev server) | Local S3 container | `mock-oauth2-server` container |
 | `staging` | Same shape as production, separate host or VM | Its own tunnel and hostnames (`app.staging.example.com`, `device.staging.example.com`) | Separate R2 bucket | Real IdP, separate client |
-| `production` | Private host (VM or bare metal), Docker Engine + Compose v2 | Cloudflare Tunnel only | R2 | Real IdP |
+| `production` | A VM on a private hypervisor (or bare metal), Docker Engine + Compose v2. Admin goes over a VPN, and the tunnel runs inside the VM. | Cloudflare Tunnel only | R2 | Real IdP |
 
 Production host minimums for hundreds of devices: 4 vCPU, 8 GB RAM, 100 GB SSD for PostgreSQL (proof-of-play dominates, database-schema.md §6), and 50 GB scratch for transcoding. Video transcoding is the main CPU consumer. One worker transcodes one file at a time by default.
 
@@ -16,16 +16,16 @@ Production host minimums for hundreds of devices: 4 vCPU, 8 GB RAM, 100 GB SSD f
 
 ```mermaid
 flowchart LR
-  subgraph egress[network: egress]
+  subgraph edge[network: edge]
     CFD[cloudflared]
-  end
-  subgraph both[egress + internal]
     API[api :8080 public, :8081 health]
-    WK[worker]
   end
   subgraph internal[network: internal, internal: true]
     PG[(postgres)]
     MIG[migrate - one-shot]
+  end
+  subgraph egress[network: egress]
+    WK[worker]
   end
   CFD -->|http://api:8080| API
   API --> PG
@@ -36,129 +36,42 @@ flowchart LR
   API -.->|HTTPS| IDP[OIDC provider]
 ```
 
-- **No `ports:` in production compose.** The host publishes nothing. Only `cloudflared` dials out.
-- `internal` is `internal: true` and has no route to the internet. PostgreSQL sits only on it.
-- `api` and `worker` also join `egress`, because they need R2 and the IdP. `cloudflared` joins `egress` and reaches `api` there.
-- Host firewall: default deny inbound. Admin SSH to the host goes through a separate Access-protected tunnel route or a VPN, never a public port.
+`api` is on `internal` and `edge`, `worker` on `internal` and `egress`, `cloudflared` on `edge` only, and `postgres` and `migrate` on `internal` only.
+
+- **No `ports:` in production compose.** The host publishes nothing. Only `cloudflared` dials out. CI fails when the file publishes a port.
+- `internal` is `internal: true` and has no route to the internet. PostgreSQL sits only on it (OPS-2).
+- `edge` holds only `cloudflared` and `api`, with a fixed private subnet (`SIGNORA_EDGE_SUBNET`, default `172.30.42.0/24`) and a fixed address for `cloudflared` in it (`SIGNORA_CLOUDFLARED_IP`, default `172.30.42.10`); change both in `.env` together if they clash with another network on the host. `cloudflared` reaches `api` on it, and `api` reaches R2 and the IdP through it. The client address header (`CF-Connecting-IP`) is trusted from `cloudflared`'s address alone, set as a /32 in `Signora__ForwardedHeaders__KnownNetworks__0` on `api`: the subnet also holds the bridge gateway, which is the host, so trusting the whole subnet would trust the host. The settings take effect with #192, which implements them.
+- `worker` also joins `egress`, because it needs R2.
+- Host firewall: default deny inbound. Admin SSH to the host goes over the VPN (or a separate Access-protected tunnel route), never a public port.
 
 ## 3. `docker-compose.yml` (production)
 
-```yaml
-name: signora
+The file is `docker-compose.yml` at the repository root; read it there rather than a copy here. Its shape:
 
-x-app: &app
-  restart: unless-stopped
-  read_only: true
-  tmpfs: [/tmp]
-  security_opt: ["no-new-privileges:true"]
-  cap_drop: [ALL]
-  logging:
-    driver: json-file
-    options: { max-size: "10m", max-file: "5" }
-  env_file: .env
-  environment: &app-env
-    ConnectionStrings__Signora: "Host=postgres;Database=signora;Username=signora_app"
-    Database__PasswordFile: /run/secrets/postgres_app_password
-    Storage__SecretAccessKeyFile: /run/secrets/storage_secret_key
-    Oidc__ClientSecretFile: /run/secrets/oidc_client_secret
-  secrets: [postgres_app_password, storage_secret_key, oidc_client_secret]
+- `x-app` (api, worker) and `x-hardened` (every container the project builds or runs except `postgres`): `read_only`, `tmpfs: [/tmp]`, `no-new-privileges`, `cap_drop: [ALL]`, `json-file` log rotation. The three images run as the non-root `app` user, `cloudflared` as its own non-root user.
+- Images: `signora-<name>:${SIGNORA_VERSION}`, local names built by `infrastructure/deploy/build.sh` (§4). `postgres` and `cloudflared` are pinned by version and digest. Bump them deliberately, with a PR.
+- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in) and has no health check yet: it has no port, and `restart: unless-stopped` covers a crash.
+- `worker` runs under CPU and memory limits (`deploy.resources.limits`; security.md MEDIA-1) and keeps its scratch space in a named volume.
+- Settings (host names, IdP, bucket) come from `.env` (`.env.production.example` lists them); secrets come from `secrets:`.
 
-services:
-  postgres:
-    image: postgres:18                      # pin exact minor + digest at implementation time
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
-    secrets: [postgres_superuser_password, postgres_owner_password, postgres_app_password]
-    volumes:
-      - pgdata:/var/lib/postgresql          # PG 18 images keep PGDATA under /var/lib/postgresql/18/docker
-      - ./infrastructure/database/init:/docker-entrypoint-initdb.d:ro
-    networks: [internal]
-    shm_size: 256mb
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d signora"]   # TCP: the init-time server listens on the socket only
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
-  migrate:
-    image: ghcr.io/${GITHUB_OWNER}/signora-migrate:${SIGNORA_VERSION}
-    restart: "no"
-    environment:
-      MIGRATE_CONNECTION: "Host=postgres;Database=signora;Username=signora_owner"
-      MIGRATE_PASSWORD_FILE: /run/secrets/postgres_owner_password
-    secrets: [postgres_owner_password]
-    networks: [internal]
-    depends_on:
-      postgres: { condition: service_healthy }
-
-  api:
-    <<: *app
-    image: ghcr.io/${GITHUB_OWNER}/signora-api:${SIGNORA_VERSION}
-    networks: [internal, egress]
-    depends_on:
-      migrate: { condition: service_completed_successfully }
-
-  worker:
-    <<: *app
-    image: ghcr.io/${GITHUB_OWNER}/signora-worker:${SIGNORA_VERSION}
-    tmpfs: ["/tmp:size=1g"]
-    volumes:
-      - worker-scratch:/scratch             # originals + renditions during processing
-    environment:
-      <<: *app-env
-      Media__ScratchPath: /scratch
-    networks: [internal, egress]
-    depends_on:
-      migrate: { condition: service_completed_successfully }
-
-  cloudflared:
-    image: cloudflare/cloudflared:2025.11.1  # example; pin a current release + digest
-    restart: unless-stopped
-    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 run
-    environment:
-      TUNNEL_TOKEN_FILE: /run/secrets/cloudflare_tunnel_token   # cloudflared ≥ 2025.4.0
-    secrets: [cloudflare_tunnel_token]
-    networks: [egress]
-    read_only: true
-    security_opt: ["no-new-privileges:true"]
-    cap_drop: [ALL]
-    depends_on: [api]
-
-networks:
-  internal:
-    internal: true
-  egress: {}
-
-volumes:
-  pgdata: {}
-  worker-scratch: {}
-
-secrets:
-  postgres_superuser_password: { file: ./secrets/postgres_superuser_password }
-  postgres_owner_password:     { file: ./secrets/postgres_owner_password }
-  postgres_app_password:       { file: ./secrets/postgres_app_password }
-  storage_secret_key:          { file: ./secrets/storage_secret_key }
-  oidc_client_secret:          { file: ./secrets/oidc_client_secret }
-  cloudflare_tunnel_token:     { file: ./secrets/cloudflare_tunnel_token }
-```
 
 Notes:
-- **Secrets** are files in `./secrets/` (mode `0600`, owned by the deploy user, git-ignored). `Signora.Core` reads every `*File` setting from its file at startup. For example, `Database__PasswordFile` is added to the connection string as `Password`. No secret ever sits in an environment variable, the tunnel token included: `cloudflared` reads it from its secret file. The tunnel token deserves the same care as the database password: whoever holds it can run a connector for the tunnel and answer device requests (security.md OPS-1). Check the tunnel's connector list after any suspected leak, and rotate the token.
+- **Secrets** are files in `./secrets/` (git-ignored). Compose bind-mounts them with their host owner and mode, and the containers run as other users (`app`, `postgres`, `cloudflared`), so the directory is `0700` and the files are `0444`: only the deploy user can reach them on the host. `Signora.Core` reads every `*File` setting from its file at startup. For example, `Database__PasswordFile` is added to the connection string as `Password`. No secret ever sits in an environment variable, the tunnel token included: `cloudflared` reads it from its secret file. The tunnel token deserves the same care as the database password: whoever holds it can run a connector for the tunnel and answer device requests (security.md OPS-1). Check the tunnel's connector list after any suspected leak, and rotate the token.
 - **Migrations** run once per deploy in `migrate`, an EF Core migration bundle (`efbundle`) image, as `signora_owner`. `api` and `worker` start only after it exits 0, and they run as `signora_app`, which cannot change the schema.
 - `infrastructure/database/init/01-roles.sh` runs on the first database init only. It creates `signora_owner` and `signora_app` with passwords read from `/run/secrets/*`, creates the `signora` database owned by `signora_owner`, and creates the `hangfire` schema owned by `signora_app`. The worker installs and upgrades Hangfire's tables there at startup, and the API does the same on its first enqueue if it starts first (Hangfire.PostgreSql installs under a lock and is idempotent; database-schema.md §1). The end-to-end database (`signora_e2e`) gets the same schema from `apps/web/e2e/prepare.ts`. The first migration grants `signora_app` its table privileges.
-- The `migrate` image is the EF Core bundle: `dotnet ef migrations bundle --project packages/shared/Signora.Core`, run as `efbundle --connection "<signora_owner connection string>"`. Its image build arrives with the release pipeline.
+- The `migrate` image is the EF Core bundle: `dotnet ef migrations bundle --project packages/shared/Signora.Core`, run as `efbundle --connection "<signora_owner connection string>"`. `infrastructure/docker/migrate-entrypoint.sh` reads the password from `MIGRATE_PASSWORD_FILE` and passes it to the bundle.
 
 ## 4. Images
 
 | Image | Base | Contents |
 | --- | --- | --- |
-| `signora-api` | `mcr.microsoft.com/dotnet/aspnet:10.0` (Debian) | Published `Signora.Api` + SPA build in `wwwroot`. Runs as the non-root `app` user. |
-| `signora-worker` | `mcr.microsoft.com/dotnet/runtime:10.0` (Debian) + `ffmpeg`, `libvips-tools` | Published `Signora.Worker`. Build-time check: `ffmpeg -filters` includes `zscale` (HDR tonemapping) and `vips --version` ≥ 8.15. |
-| `signora-migrate` | `mcr.microsoft.com/dotnet/runtime-deps:10.0` | `efbundle` + entrypoint script |
+| `signora-api` | `mcr.microsoft.com/dotnet/aspnet:10.0` (Ubuntu 24.04) | Published `Signora.Api` + SPA build in `wwwroot`. Runs as the non-root `app` user. |
+| `signora-worker` | `mcr.microsoft.com/dotnet/runtime:10.0` (Ubuntu 24.04) + `ffmpeg`, `libvips-tools` | Published `Signora.Worker`. Build-time check: `ffmpeg -filters` includes `zscale` (HDR tonemapping) and `vips --version` ≥ 8.15. |
+| `signora-migrate` | `mcr.microsoft.com/dotnet/runtime-deps:10.0` | Self-contained `efbundle` + entrypoint script |
 
-All are built by GitHub Actions on tags `v*`, pushed to GHCR, and tagged `vX.Y.Z` plus the commit SHA. Production pins `SIGNORA_VERSION`.
+The Dockerfiles are `infrastructure/docker/{api,worker,migrate}.Dockerfile`. Base images are pinned by version and digest (the `10.0.x` runtime tags match the SDK image's). The SDK image is newer than `global.json`'s `10.0.1xx` band, which Microsoft no longer publishes, so the Dockerfiles relax the roll-forward to `latestFeature` inside the build. The worker's build fails when the distribution's `ffmpeg` and `libvips` fall short of the checks in the table.
+
+**Images are built on the production host** from a `v*` tag, with no registry and no image build in GitHub Actions (blueprint D30): `infrastructure/deploy/build.sh vX.Y.Z` refuses a tag that is not `v*`, a checkout that is not at the tag and a dirty tree, builds from `git archive` of the tag, and tags each image `vX.Y.Z` and with the commit SHA. Production pins `SIGNORA_VERSION`. CI checks only that `docker-compose.yml` is valid; a build check on the self-hosted runner could be added later.
 
 ### 4.1 Media pipeline (worker job `ProcessMediaAsset`)
 
@@ -374,16 +287,20 @@ Recovery point and time objectives for the MVP: RPO 24 h, RTO 4 h. Screens are u
 ## 10. Deploy and upgrade
 
 ```bash
-# on the host, in the deploy directory (compose file, .env, secrets/)
-export SIGNORA_VERSION=v1.3.0
-docker compose pull
-docker compose up -d              # migrate runs first; api/worker restart after it succeeds
-docker compose ps                 # all healthy, migrate exited 0
+# on the host, in a clone of the repository with .env and secrets/ in place
+git fetch --tags
+git checkout v1.3.0
+infrastructure/deploy/build.sh v1.3.0
+sed -i '/^#\?SIGNORA_VERSION=/d' .env && echo SIGNORA_VERSION=v1.3.0 >> .env   # a later plain `up -d` must not change the version
+docker compose up -d                          # migrate runs first; api/worker restart after it succeeds
+docker compose ps                             # api healthy, migrate exited 0
 ```
+
+`SIGNORA_VERSION` is deliberately unset in the example `.env`: compose refuses to start without it. The three images have `pull_policy: never`, so a missing tag fails instead of reaching for a registry.
 
 - Migrations must be **additive** within a release, so the old API version can still run during the restart. Destructive changes ship in a later release, after the code that stopped using the columns.
 - During an API restart (seconds), devices see connection errors and back off. Screens are unaffected.
-- Rollback: set the previous `SIGNORA_VERSION` and run `up -d`. Additive migrations make that safe. Restore from backup only for a bad destructive migration.
+- Rollback: set the previous `SIGNORA_VERSION` in `.env` and run `up -d`. The previous tag's images are still on the host (do not `docker image prune` them away), so nothing is rebuilt. Additive migrations make that safe. Restore from backup only for a bad destructive migration.
 
 ### Platform admin
 

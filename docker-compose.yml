@@ -1,0 +1,142 @@
+# Production (docs/infrastructure.md §2-§3). Images are built on this host from a tag:
+#   infrastructure/deploy/build.sh vX.Y.Z && SIGNORA_VERSION=vX.Y.Z docker compose up -d
+# Settings are in .env (see .env.production.example), secrets are files in ./secrets/.
+name: signora
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+x-app: &app
+  <<: *hardened
+  env_file: .env
+  environment: &app-env
+    ConnectionStrings__Signora: "Host=postgres;Database=signora;Username=signora_app"
+    Database__PasswordFile: /run/secrets/postgres_app_password
+    Storage__SecretAccessKeyFile: /run/secrets/storage_secret_key
+    Oidc__ClientSecretFile: /run/secrets/oidc_client_secret
+  secrets: [postgres_app_password, storage_secret_key, oidc_client_secret]
+
+services:
+  postgres:
+    image: postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+    secrets: [postgres_superuser_password, postgres_owner_password, postgres_app_password]
+    volumes:
+      - pgdata:/var/lib/postgresql          # PG 18 images keep PGDATA under /var/lib/postgresql/18/docker
+      - ./infrastructure/database/init:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    shm_size: 256mb
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d signora"]   # TCP: the init-time server listens on the socket only
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *hardened
+    image: signora-migrate:${SIGNORA_VERSION:?set SIGNORA_VERSION to the built tag}
+    pull_policy: never
+    restart: "no"
+    environment:
+      MIGRATE_CONNECTION: "Host=postgres;Database=signora;Username=signora_owner"
+      MIGRATE_PASSWORD_FILE: /run/secrets/postgres_owner_password
+    secrets: [postgres_owner_password]
+    networks: [internal]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *app
+    image: signora-api:${SIGNORA_VERSION:?set SIGNORA_VERSION to the built tag}
+    pull_policy: never
+    environment:
+      <<: *app-env
+      # Only cloudflared may set the client address header (#192): its fixed address on the edge network, as a /32.
+      # The subnet also holds the bridge gateway, which is the host, so it is not trusted as a whole.
+      Signora__ForwardedHeaders__Header: CF-Connecting-IP
+      Signora__ForwardedHeaders__KnownNetworks__0: ${SIGNORA_CLOUDFLARED_IP:-172.30.42.10}/32
+    networks: [internal, edge]
+    healthcheck:
+      # /health/ready on the internal health port. The image has no curl: bash's /dev/tcp does it.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8081 && printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3 && head -n 1 <&3 | grep -q ' 200 '"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  worker:
+    <<: *app
+    image: signora-worker:${SIGNORA_VERSION:?set SIGNORA_VERSION to the built tag}
+    pull_policy: never
+    tmpfs: ["/tmp:size=1g"]
+    volumes:
+      - worker-scratch:/scratch             # originals + renditions during processing
+    environment:
+      ConnectionStrings__Signora: "Host=postgres;Database=signora;Username=signora_app"
+      Database__PasswordFile: /run/secrets/postgres_app_password
+      Storage__SecretAccessKeyFile: /run/secrets/storage_secret_key
+      Media__ScratchPath: /scratch
+    # No OIDC client secret: the worker never signs anyone in.
+    secrets: [postgres_app_password, storage_secret_key]
+    networks: [internal, egress]
+    # security.md MEDIA-1: external tools run on untrusted files under CPU and memory limits.
+    deploy:
+      resources:
+        limits: { cpus: "3", memory: 4G }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  cloudflared:
+    <<: *hardened
+    image: cloudflare/cloudflared:2026.11.2@sha256:55c7e3e8d89d5e8d20b75a82f3602cbf98e06db406e73e282073cfdc5a9a3af6
+    command: tunnel --no-autoupdate --metrics 127.0.0.1:2000 run
+    environment:
+      TUNNEL_TOKEN_FILE: /run/secrets/cloudflare_tunnel_token   # cloudflared >= 2025.4.0
+    secrets: [cloudflare_tunnel_token]
+    networks:
+      edge:
+        ipv4_address: ${SIGNORA_CLOUDFLARED_IP:-172.30.42.10}   # inside SIGNORA_EDGE_SUBNET; api trusts this address only
+    healthcheck:
+      test: ["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:2000", "ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+    depends_on:
+      api: { condition: service_healthy }
+
+networks:
+  # No route to the internet: PostgreSQL sits only here (security.md OPS-2).
+  internal:
+    internal: true
+  # The worker's way out, to R2.
+  egress: {}
+  # cloudflared and api only. A fixed subnet, so the API can trust the client address header from
+  # this network alone. Change it with SIGNORA_EDGE_SUBNET in .env if it clashes with another network.
+  edge:
+    ipam:
+      config:
+        - subnet: ${SIGNORA_EDGE_SUBNET:-172.30.42.0/24}
+
+volumes:
+  pgdata: {}
+  worker-scratch: {}
+
+secrets:
+  postgres_superuser_password: { file: ./secrets/postgres_superuser_password }
+  postgres_owner_password:     { file: ./secrets/postgres_owner_password }
+  postgres_app_password:       { file: ./secrets/postgres_app_password }
+  storage_secret_key:          { file: ./secrets/storage_secret_key }
+  oidc_client_secret:          { file: ./secrets/oidc_client_secret }
+  cloudflare_tunnel_token:     { file: ./secrets/cloudflare_tunnel_token }
