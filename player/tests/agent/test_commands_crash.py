@@ -25,9 +25,16 @@ RUNS = int(os.environ.get("SIGNORA_CRASH_RUNS", "8"))
 REBOOT_EXIT = 75
 
 
-def start(root: Path, seed: int, command_id: str) -> subprocess.Popen[str]:
+def start(root: Path, seed: int, command_id: str, upload_id: str) -> subprocess.Popen[str]:
     return subprocess.Popen(
-        [sys.executable, str(HERE / "crash_commands.py"), str(root), str(seed), command_id],
+        [
+            sys.executable,
+            str(HERE / "crash_commands.py"),
+            str(root),
+            str(seed),
+            command_id,
+            upload_id,
+        ],
         stdout=subprocess.PIPE,
         text=True,
     )
@@ -37,10 +44,10 @@ def start(root: Path, seed: int, command_id: str) -> subprocess.Popen[str]:
 def test_a_killed_reboot_sequence_reboots_once_and_reports_first(run: int, tmp_path: Path) -> None:
     rng = random.Random(run)
     (tmp_path / "boot").write_text("0")
-    command_id = str(uuid4())
+    command_id, upload_id = str(uuid4()), str(uuid4())
 
     for attempt in range(rng.randint(1, 4)):
-        child = start(tmp_path, run * 100 + attempt, command_id)
+        child = start(tmp_path, run * 100 + attempt, command_id, upload_id)
         assert child.stdout is not None and child.stdout.readline().strip() == "ready"
         time.sleep(rng.uniform(0.0, 0.25))
         child.kill()
@@ -48,7 +55,7 @@ def test_a_killed_reboot_sequence_reboots_once_and_reports_first(run: int, tmp_p
 
     # Now it is left alone: it runs to the end, starting again after a reboot.
     for attempt in range(4):
-        child = start(tmp_path, run * 100 + 50 + attempt, command_id)
+        child = start(tmp_path, run * 100 + 50 + attempt, command_id, upload_id)
         assert child.stdout is not None
         output = child.stdout.read()
         code = child.wait(timeout=60)
@@ -61,12 +68,20 @@ def test_a_killed_reboot_sequence_reboots_once_and_reports_first(run: int, tmp_p
 
     assert (tmp_path / "boot").read_text() == "1"  # one reboot, not none and not two
     received = [json.loads(line) for line in (tmp_path / "received.jsonl").read_text().splitlines()]
-    assert {r["commandId"] for r in received} == {command_id}
-    assert all(r["status"] == "succeeded" for r in received)
-    assert any(r["boot"] == "0" for r in received)  # the result went up before the reboot
+    reboot_results = [r for r in received if r["commandId"] == command_id]
+    upload_results = [r for r in received if r["commandId"] == upload_id]
+    assert {r["commandId"] for r in received} <= {command_id, upload_id}
+    assert all(r["status"] == "succeeded" for r in reboot_results)
+    assert any(r["boot"] == "0" for r in reboot_results)  # the result went up before the reboot
+    # The upload never ran: whatever the server heard of it is that the reboot stopped it.
+    assert all(
+        (r["status"], r["result"]) == ("failed", {"error": "interrupted_by_reboot"})
+        for r in upload_results
+    )
     with sqlite3.connect(tmp_path / "state" / "agent.db") as connection:
         assert connection.execute("SELECT COUNT(*) FROM command_result").fetchone() == (0,)
-        assert connection.execute("SELECT id FROM executed_command").fetchall() == [(command_id,)]
+        executed = {row[0] for row in connection.execute("SELECT id FROM executed_command")}
+        assert executed == {command_id, upload_id}
         assert connection.execute(
             "SELECT COUNT(*) FROM kv WHERE key LIKE 'pending%'"
         ).fetchone() == (0,)

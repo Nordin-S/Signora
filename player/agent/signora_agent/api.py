@@ -5,8 +5,10 @@ module only maps transport failures to `Unreachable` and non-2xx responses to `A
 bearer token goes into one header and nowhere else: not into exceptions, not into logs (TOK-5).
 """
 
+import contextlib
 import json
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -29,6 +31,14 @@ LOGS = "/device/v1/logs"
 RETRYABLE = frozenset({429, 502, 503, 504})
 # A Retry-After is honoured, up to an hour.
 MAX_RETRY_AFTER = 3600.0
+
+
+UPLOAD_CHUNK = 64 * 1024
+
+
+async def _chunks(content: bytes) -> AsyncIterator[bytes]:
+    for start in range(0, len(content), UPLOAD_CHUNK):
+        yield content[start : start + UPLOAD_CHUNK]
 
 
 class Unreachable(Exception):
@@ -102,21 +112,27 @@ class DeviceApi:
     async def post_gzip(
         self, path: str, content: bytes, *, params: dict[str, str], token: str
     ) -> Reply:
-        """A gzip body, as `POST /logs` takes it (api-spec.md §8.7)."""
-        return await self._post(path, content, {"Content-Type": "application/gzip"}, params, token)
+        """A gzip body, as `POST /logs` takes it (api-spec.md §8.7). The body goes out in chunks
+        with a `Content-Length`, so httpx's write timeout applies to each chunk (a stalled
+        connection fails; a slow one that keeps moving does not). The caller sets the overall
+        limit, and the request is not counted by the watchdog (it can legitimately take minutes)."""
+        headers = {"Content-Type": "application/gzip", "Content-Length": str(len(content))}
+        return await self._post(path, _chunks(content), headers, params, token, watched=False)
 
     async def _post(
         self,
         path: str,
-        content: bytes | None,
+        content: "bytes | AsyncIterator[bytes] | None",
         headers: dict[str, str],
         params: dict[str, str] | None,
         token: str | None,
+        *,
+        watched: bool = True,
     ) -> Reply:
         if token is not None:
             headers["Authorization"] = f"Bearer {token}"
         try:
-            with busy(path):
+            with busy(path) if watched else contextlib.nullcontext():
                 response = await self._client.post(
                     path, content=content, headers=headers, params=params
                 )

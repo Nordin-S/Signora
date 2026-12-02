@@ -1047,7 +1047,9 @@ async def test_the_last_report_survives_a_restart(world: Any, eventually: Any) -
         w.engine.request(desired, None)
         await eventually(lambda: any(r["state"] == "failed" for r in w.reports()))
         await asyncio.sleep(0.05)  # the report is written in a thread
-        assert w.db.run("SELECT key FROM kv") == [("last_sync_report",)]
+        assert w.db.run("SELECT key FROM kv WHERE key != 'schema_compat'") == [
+            ("last_sync_report",)
+        ]
         w.engine.report = type(w.engine.report)("idle")
         w.engine.load()
         assert w.engine.check_in_block()["state"] == "failed"
@@ -1237,7 +1239,7 @@ async def test_a_storage_url_with_a_foreign_scheme_is_refused(world: Any, eventu
 async def test_the_database_is_wal_with_a_schema_version(world: Any) -> None:
     async with world(run=False) as w:
         assert w.db.run("PRAGMA journal_mode") == [("wal",)]
-        assert w.db.run("PRAGMA user_version") == [(4,)]
+        assert w.db.run("PRAGMA user_version") == [(3,)]
         tables = {r[0] for r in w.db.run("SELECT name FROM sqlite_master WHERE type = 'table'")}
         assert {"kv", "cache_entry", "manifest_attempt", "playback_event"} <= tables
 
@@ -1247,7 +1249,7 @@ async def test_a_corrupt_database_file_is_replaced(tmp_path: Path) -> None:
     path.parent.mkdir()
     path.write_bytes(b"this is not a database" * 100)
     db = Database(path)
-    assert db.run("PRAGMA user_version") == [(4,)]
+    assert db.run("PRAGMA user_version") == [(3,)]
     db.close()
     sqlite3.connect(path).close()
 

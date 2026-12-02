@@ -132,11 +132,16 @@ class CheckIn:
             reply = await self._api.post(CHECK_IN, payload, token=token)
         if self._commands is not None:
             # The server has them now (it applies a result once and ignores a repeat).
-            await blocking(
-                "commands",
-                self._commands.sent,
-                [result["commandId"] for result in payload["commandResults"]],
-            )
+            try:
+                await blocking(
+                    "commands",
+                    self._commands.sent,
+                    [result["commandId"] for result in payload["commandResults"]],
+                )
+            except sqlite3.Error as error:  # sent again next time; the server ignores repeats
+                log.warning(
+                    "could not clear the delivered command results: %s", type(error).__name__
+                )
         if inventory_due:
             self._next_inventory = self._clock.monotonic() + intervals(self._state.config).inventory
         return reply
@@ -156,7 +161,12 @@ class CheckIn:
             health = {**health, "droppedPlaybackEvents": self._dropped}
             current_item = await self._playback.current_item(status)
             last_error = self._playback.last_error_block()
-        results = await blocking("commands", self._commands.results) if self._commands else []
+        results: list[dict[str, Any]] = []
+        if self._commands is not None:
+            try:
+                results = await blocking("commands", self._commands.results)
+            except sqlite3.Error as error:  # none this time; they stay for the next check-in
+                log.warning("could not read the command results: %s", type(error).__name__)
         inventory = None
         if with_inventory:
             inventory = await blocking(

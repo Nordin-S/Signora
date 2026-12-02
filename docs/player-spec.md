@@ -104,7 +104,7 @@ SSH is disabled in production images (`openssh-server` is removed). Development 
 
 | User | Groups | Runs | Can |
 | --- | --- | --- | --- |
-| `signora` | `signora`, `video`, `systemd-journal` | `signora-agent` | Read/write `/var/lib/signora`. Read throttling with `vcgencmd` (`/dev/vcio` is `root:video`, #63). Read the whole journal for the `upload_logs` command (kernel entries and other units' need `systemd-journal`, #220; the journal holds nothing secret: the agent logs no tokens, and the image has no other service that does). Use polkit for `reboot`, and for restarting `signora-agent`, `signora-renderer`, and `signora-update-guard`. |
+| `signora` | `signora`, `video`, `systemd-journal` | `signora-agent` | Read/write `/var/lib/signora`. Read throttling with `vcgencmd` (`/dev/vcio` is `root:video`, #63). Read the whole journal for the `upload_logs` command (kernel entries and other units' need `systemd-journal`, #220; the journal holds nothing secret: the agent logs no tokens, and the image has no other service that does; a device flashed from an image before #220 lacks the group, cannot be fixed by a release because the units and `/etc/group` sit on the read-only root, and answers `upload_logs` with `journal_forbidden` until it is reflashed). Use polkit for `reboot`, and for restarting `signora-agent`, `signora-renderer`, and `signora-update-guard`. |
 | `signora-renderer` | `signora`, `video`, `render`, `audio` | `signora-renderer` + mpv | Read `/var/lib/signora/{active,previous,deployments,cache,releases}`; own the DRM device |
 | root | — | `signora-update-guard`, `signora-firstboot` | Image-provided scripts only |
 
@@ -325,8 +325,9 @@ PRAGMA synchronous = NORMAL;    -- per connection
 PRAGMA user_version = 1;
 
 CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
--- keys: last_sync_report, last_checkin_at, dropped_playback_events,
---       pending_reboot_command = {"id": <command id>, "bootId": <boot it was asked in>}
+-- keys: last_sync_report, last_checkin_at, dropped_playback_events, schema_compat,
+--       pending_reboot_command = {"id": <command id>, "bootId": <boot it was asked in>,
+--                                 "at": <wall clock>, "mono": <monotonic seconds, that boot>}
 
 CREATE TABLE cache_entry (
   checksum     TEXT PRIMARY KEY,        -- hex
@@ -361,7 +362,9 @@ CREATE TABLE command_result (   -- results not yet taken by a check-in that retu
 );
 ```
 
-Only the tables a milestone needs exist, each added by its own migration step (`db.MIGRATIONS`, `PRAGMA user_version`): `kv`, `cache_entry`, `manifest_attempt`, `playback_event`, `executed_command` and `command_result` so far. A file that is not a database (SQLITE_NOTADB or SQLITE_CORRUPT) is deleted and recreated, because nearly everything in it can be rebuilt (only proof-of-play events not uploaded yet are lost); any other error (busy, full, I/O) fails startup and systemd restarts the agent. SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files (or with a file of the wrong size), indexes files named `<64 hex>.<ext>` that have no row (they were verified before the rename, so a lost index never costs the cache), deletes other files, and deletes `tmp/` parts older than 7 days.
+Only the tables a milestone needs exist, each added by its own migration step (`db.MIGRATIONS`, `PRAGMA user_version`): `kv`, `cache_entry`, `manifest_attempt` and `playback_event` so far; `executed_command` and `command_result` are created by `CREATE TABLE IF NOT EXISTS` on every open (`db.ADDITIVE`) and leave `user_version` at 3, because an agent that sees a newer version than its own refuses to start, which would brick every shipped agent after a rollback (#220).
+
+**Rolling back across schema versions.** Migrations are additive by default (new tables and columns that an older agent never reads or writes), and an agent opens a database with a newer `user_version` instead of refusing it, unless the `kv` row `schema_compat` (the oldest schema version that can still use the database; `db.COMPAT_FLOOR` is what this code writes, it only rises) is above its own version. A migration that breaks older readers (drops or renames something they use, changes the meaning of a column) must raise `COMPAT_FLOOR` to its own step number; rolling back past it is then refused, and that is the price of the change, so it belongs in the issue and the release notes. A file that is not a database (SQLITE_NOTADB or SQLITE_CORRUPT) is deleted and recreated, because nearly everything in it can be rebuilt (only proof-of-play events not uploaded yet are lost); any other error (busy, full, I/O) fails startup and systemd restarts the agent. SQLite holds no media metadata beyond the cache index. The filesystem is the source of truth for what is cached. At startup the agent reconciles `cache_entry` with `cache/sha256/`: it drops rows without files (or with a file of the wrong size), indexes files named `<64 hex>.<ext>` that have no row (they were verified before the rename, so a lost index never costs the cache), deletes other files, and deletes `tmp/` parts older than 7 days.
 
 ### 6.5 Cache eviction
 

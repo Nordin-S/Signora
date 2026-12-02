@@ -3,11 +3,14 @@
 It runs the check-in steps that matter for a `reboot` command with the real `Commands` and the real
 agent database, in the agent's order, with a random pause between any two steps so that a SIGKILL
 lands everywhere: take the results, deliver them to the "server" (a file), mark them sent, receive
-the commands of the answer (the same `reboot` every time: the server redelivering as hard as it
-can) and reboot when due. A "reboot" here is a new boot id and the end of the process (exit 75,
-which the test answers by starting it again, as systemd starts the agent after a boot).
+the commands of the answer (the same `reboot` and `upload_logs` every time: the server redelivering
+as hard as it can) and reboot when due. The upload is queued and never runs, so the reboot has to
+stop it (UPLOAD_HOLD, shortened here) and report it `interrupted_by_reboot`.
 
-    crash_commands.py <root> <seed> <command id>
+A "reboot" here is a new boot id and the end of the process (exit 75, which the test answers by
+starting it again, as systemd starts the agent after a boot).
+
+    crash_commands.py <root> <seed> <reboot command id> <upload_logs command id>
 """
 
 import asyncio
@@ -23,7 +26,8 @@ from signora_agent.commands import Commands
 from signora_agent.db import Database
 from signora_agent.timing import Clock
 
-root, seed, command_id = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+root, seed = Path(sys.argv[1]), int(sys.argv[2])
+command_id, upload_id = sys.argv[3], sys.argv[4]
 BOOT = root / "boot"
 RECEIVED = root / "received.jsonl"
 rng = random.Random(seed)
@@ -48,7 +52,7 @@ async def main() -> None:
     database = Database(root / "state" / "agent.db")
     c = Commands(None, None, Clock(), database)  # type: ignore[arg-type]
     print("ready", flush=True)
-    for _ in range(30):
+    for _ in range(120):
         results = c.results()
         pause()
         for result in results:
@@ -59,13 +63,21 @@ async def main() -> None:
         pause()
         c.sent([r["commandId"] for r in results])
         pause()
-        c.receive([{"id": command_id, "type": "reboot", "payload": {}}])
+        await c.accept(
+            [
+                {"id": command_id, "type": "reboot", "payload": {}},
+                {"id": upload_id, "type": "upload_logs", "payload": {}},
+            ]
+        )
         pause()
         await c.reboot_if_due()
         pause()
+        await asyncio.sleep(0.003)
     print("done", flush=True)
 
 
 system.boot_id = boot_id
 commands._reboot = reboot
+commands.UPLOAD_HOLD = 0.4
+commands.UPLOAD_GRACE = 0.2
 asyncio.run(main())

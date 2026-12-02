@@ -2,8 +2,10 @@
 runs once, a result is repeated until a check-in returned 200, and a reboot comes only after its
 result was delivered, once per boot."""
 
+import asyncio
 import gzip
 import json
+import sqlite3
 import stat
 import sys
 import textwrap
@@ -15,7 +17,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from signora_agent import commands, system
+from signora_agent import commands, system, watchdog
 from signora_agent.api import DeviceApi
 from signora_agent.commands import Commands, JournalError, collect_journal
 from signora_agent.db import Database
@@ -68,11 +70,19 @@ def fake_journalctl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         with open(os.environ["FAKE_JOURNAL_ARGS"], "a") as f:
             f.write(json.dumps(sys.argv[1:]) + "\\n")
         kernel = "_TRANSPORT=kernel" in sys.argv
-        for i in range(int(os.environ.get("FAKE_JOURNAL_LINES", "3"))):
+        order = range(int(os.environ.get("FAKE_JOURNAL_LINES", "3")))
+        if "--reverse" in sys.argv:
+            order = reversed(order)
+        for i in order:
             stamp = 2 * i + (1 if kernel else 0)
             entry = {{"__REALTIME_TIMESTAMP": str(1000 + stamp),
                      "MESSAGE": ("kernel " if kernel else "unit ") + str(i) + "x" * 200}}
-            print(json.dumps(entry))
+            print(json.dumps(entry), flush=True)
+            if os.environ.get("FAKE_JOURNAL_HANG"):
+                import time
+                time.sleep(30)
+        if os.environ.get("FAKE_JOURNAL_STDERR"):
+            print(os.environ["FAKE_JOURNAL_STDERR"], file=sys.stderr)
         sys.exit(int(os.environ.get("FAKE_JOURNAL_EXIT", "0")))
         """)
     )
@@ -237,8 +247,8 @@ def test_the_journal_is_the_units_and_the_kernel_merged_by_time(fake_journalctl:
     assert {e["MESSAGE"].split()[0] for e in entries} == {"unit", "kernel"}
     calls = [" ".join(json.loads(line)) for line in fake_journalctl.read_text().splitlines()]
     assert sorted(calls) == [
-        "-o json --no-pager --since=-24h -u signora-* -u systemd-timesyncd",
-        "-o json --no-pager --since=-24h _TRANSPORT=kernel",
+        "-o json --no-pager --reverse --since=-24h -u signora-* -u systemd-timesyncd",
+        "-o json --no-pager --reverse --since=-24h _TRANSPORT=kernel",
     ]
 
 
@@ -262,7 +272,8 @@ def test_a_huge_entry_is_dropped_not_held(
     fake_journalctl: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(commands, "MAX_LINE_BYTES", 100)  # the fake's entries are ~250 bytes
-    assert gzip.decompress(b"".join(collect_journal(1))) == b""
+    with pytest.raises(JournalError, match="journal_empty"):  # never an empty bundle
+        collect_journal(1)
 
 
 def test_a_failing_journalctl_is_an_error(
@@ -277,6 +288,34 @@ def test_a_missing_journalctl_is_an_error(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(commands, "JOURNALCTL", "/nonexistent/journalctl")
     with pytest.raises(JournalError, match="journal_unavailable"):
         collect_journal(1)
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [
+        "No journal files were opened due to insufficient permissions.",
+        "Hint: You are currently not seeing messages from other users and the system.",
+    ],
+)
+def test_a_journal_the_account_may_not_read_is_forbidden(
+    fake_journalctl: Path, monkeypatch: pytest.MonkeyPatch, hint: str
+) -> None:
+    monkeypatch.setenv("FAKE_JOURNAL_STDERR", hint)
+    with pytest.raises(JournalError, match="journal_forbidden"):
+        collect_journal(1)
+
+
+def test_a_journal_cut_by_the_deadline_keeps_what_it_has(
+    fake_journalctl: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_JOURNAL_HANG", "1")  # one entry, then nothing more for a long time
+    monkeypatch.setattr(commands, "JOURNAL_TIMEOUT", 0.5)
+    members = collect_journal(1)
+    stamps = [
+        int(json.loads(line)["__REALTIME_TIMESTAMP"])
+        for line in gzip.decompress(b"".join(members)).splitlines()
+    ]
+    assert stamps and set(stamps) <= {1000, 1001, 1002, 1003, 1004, 1005}
 
 
 def test_a_journal_that_runs_too_long_is_killed(
@@ -419,3 +458,179 @@ async def test_an_unreadable_journal_is_failed(
     await run_upload(c)
     assert c.results()[0]["result"] == {"error": "journal_unavailable"}
     assert LOGS not in server.paths()
+
+
+# A reboot and an upload
+
+
+async def test_a_reboot_is_held_back_by_uploads_for_five_minutes_at_most(
+    db: Database, clock: Any, boot: Any, reboots: list[int]
+) -> None:
+    c = make(db, clock)
+    await c.accept(delivered("reboot", CID))
+    c.sent([CID])
+    running, queued = str(uuid4()), str(uuid4())
+    task = asyncio.create_task(asyncio.sleep(3600))  # an upload that never ends
+    c._current, c._current_id = task, running
+    c._uploads.put_nowait(commands._Upload(queued, 24))
+
+    await c.reboot_if_due()
+    clock.t += 200
+    await c.reboot_if_due()
+    assert reboots == [] and not task.done()  # still waiting for the uploads
+
+    clock.t += 70  # the end of the hold is near: the uploads are stopped and answered
+    await c.reboot_if_due()
+    assert task.cancelled() and c._uploads.empty()
+    results = {r["commandId"]: r for r in c.results()}
+    assert {k: (v["status"], v["result"]) for k, v in results.items()} == {
+        running: ("failed", {"error": "interrupted_by_reboot"}),
+        queued: ("failed", {"error": "interrupted_by_reboot"}),
+    }
+    await c.reboot_if_due()
+    assert reboots == []  # their results get one check-in to go up first
+
+    c.sent(list(results))
+    await c.reboot_if_due()
+    assert reboots == [1]
+
+
+async def test_the_reboot_does_not_wait_for_the_interrupted_results_forever(
+    db: Database, clock: Any, boot: Any, reboots: list[int]
+) -> None:
+    c = make(db, clock)
+    await c.accept(delivered("reboot", CID))
+    c.sent([CID])
+    c._uploads.put_nowait(commands._Upload(str(uuid4()), 24))
+    await c.reboot_if_due()
+    clock.t += 270
+    await c.reboot_if_due()  # stopped
+    clock.t += 31  # past the five minutes, and no check-in took the results
+    await c.reboot_if_due()
+    assert reboots == [1]
+
+
+async def test_a_finished_upload_result_is_not_overwritten_by_the_interruption(
+    db: Database, clock: Any
+) -> None:
+    c = make(db, clock)
+    c._store_result(CID, "succeeded", {"logId": str(uuid4())})
+    c._store_result(CID, "failed", {"error": "interrupted_by_reboot"}, replace=False)
+    assert c.results()[0]["status"] == "succeeded"
+
+
+async def test_an_unknown_boot_id_keeps_the_record(
+    db: Database, clock: Any, boot: Any, reboots: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = make(db, clock)
+    await c.accept(delivered("reboot"))
+    c.sent([CID])
+    monkeypatch.setattr(system, "boot_id", lambda: None)
+    await c.reboot_if_due()
+    assert reboots == []
+    assert db.run("SELECT COUNT(*) FROM kv WHERE key = 'pending_reboot_command'") == [(1,)]
+    monkeypatch.setattr(system, "boot_id", lambda: boot["id"])
+    await c.reboot_if_due()
+    assert reboots == [1]
+
+
+async def test_a_reboot_request_older_than_a_command_lives_is_dropped(
+    db: Database, clock: Any, boot: Any, reboots: list[int]
+) -> None:
+    c = make(db, clock)
+    await c.accept(delivered("reboot"))
+    clock.t += commands.COMMAND_LIFETIME + 1  # the result never went up (offline for a day)
+    c.sent([CID])
+    await c.reboot_if_due()
+    assert reboots == []
+    assert db.run("SELECT COUNT(*) FROM kv WHERE key = 'pending_reboot_command'") == [(0,)]
+
+
+async def test_a_database_error_never_breaks_the_reboot_check(
+    tmp_path: Path, clock: Any, boot: Any, reboots: list[int]
+) -> None:
+    database = Database(tmp_path / "x.db")
+    c = make(database, clock)
+    database.close()
+    with pytest.raises(sqlite3.Error):
+        c.results()
+    await c.reboot_if_due()  # logged, not raised
+    assert reboots == []
+
+
+async def test_an_upload_gives_up_when_its_command_expires_not_when_the_task_started(
+    db: Database, clock: Any, server: Any, fake_journalctl: Path, problem: Any
+) -> None:
+    server.script(LOGS, problem(503, "unavailable", "3600"))
+    c = make(db, clock, server)
+    arrived = clock.monotonic() - commands.GIVE_UP_AFTER + 10  # it waited in the queue a long time
+    await c._upload_logs(commands._Upload(CID, 24, arrived))
+    assert c.results()[0]["result"] == {"error": "upload_timeout"}
+    assert len([s for s in server.requests if s.path == LOGS]) == 1
+
+
+# The watchdog and a slow upload
+
+
+def slow_api(server: Any, delays: list[float], seen: list[Any]) -> DeviceApi:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await request.aread()
+        delay = delays.pop(0) if delays else 0.0
+        await asyncio.sleep(delay)
+        seen.append(watchdog.wedged())  # while this request was open
+        return server._handle(request)
+
+    return DeviceApi(
+        "https://device.example.com",
+        "Signora-Player/1.0.0 (test)",
+        transport=httpx.MockTransport(handler),
+    )
+
+
+async def test_a_slow_upload_does_not_trip_the_watchdog(
+    db: Database, clock: Any, server: Any, fake_journalctl: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(watchdog, "WEDGED_AFTER", 0.2)
+    seen: list[Any] = []
+    c = Commands(slow_api(server, [0.6], seen), StubTokens(), clock, db)  # type: ignore[arg-type]
+    await run_upload(c)
+    assert seen == [None]  # a request over the (shortened) limit was not counted as wedged
+    assert c.results()[0]["status"] == "succeeded"
+
+
+async def test_a_stalled_upload_times_out_and_is_tried_again(
+    db: Database, clock: Any, server: Any, fake_journalctl: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(commands, "UPLOAD_TIMEOUT", 0.3)
+    seen: list[Any] = []
+    c = Commands(slow_api(server, [30.0], seen), StubTokens(), clock, db)  # type: ignore[arg-type]
+    await run_upload(c)
+    assert len([s for s in server.requests if s.path == LOGS]) == 1  # the stalled one never got in
+    assert c.results()[0]["status"] == "succeeded"
+    assert len(clock.sleeps) == 1  # one backoff between the two tries
+
+
+async def test_a_database_error_in_the_results_sends_none_and_never_breaks_the_check_in(
+    tmp_path: Path, clock: Any, db: Database
+) -> None:
+    from signora_agent.checkin import CheckIn
+    from signora_agent.config import ServerState
+    from signora_agent.ipc import RendererLink
+
+    c = make(db, clock)
+
+    def broken(*args: Any) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    c.results = broken  # type: ignore[method-assign]
+    check_in = CheckIn(
+        None,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        clock,
+        RendererLink(tmp_path / "agent.sock", clock),
+        tmp_path,
+        ServerState(tmp_path / "c.json"),
+        player_version="1.0.0",
+        commands=c,
+    )
+    assert (await check_in._payload(False))["commandResults"] == []
