@@ -47,6 +47,10 @@ internal static partial class ReleaseEndpoints
         api.MapPost("/system/player-releases/{id:guid}/publish", PublishAsync).RequirePlatformAdmin()
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict);
+        api.MapDelete("/system/player-releases/{id:guid}", DeleteAsync).RequirePlatformAdmin()
+            .ProducesProblem(StatusCodes.Status404NotFound)
+            .ProducesProblem(StatusCodes.Status409Conflict)
+            .ProducesProblem(StatusCodes.Status412PreconditionFailed);
         return api;
     }
 
@@ -217,6 +221,52 @@ internal static partial class ReleaseEndpoints
         var current = await db.PlayerReleases.AsNoTracking().SingleAsync(r => r.Id == id, ct);
         ETags.Set(http, current.RowVersion);
         return TypedResults.Ok(PlayerReleaseInfo.From(current));
+    }
+
+    /// <summary>
+    /// Deletes a release that was never published (<c>uploaded</c>): a hard delete, because no device
+    /// ever saw it. The row is locked first, so a publish cannot slip in between the status check
+    /// and the delete (it then finds no row: 404). A <c>current</c> or <c>retired</c> release is
+    /// <c>409 not_deletable</c>. The object goes first, inside the lock (deleting a missing object
+    /// succeeds): a storage failure leaves everything as it was, so the call can be repeated. The
+    /// version is free again afterwards. Honors <c>If-Match</c> when sent.
+    /// </summary>
+    private static async Task<Results<NoContent, ProblemHttpResult>> DeleteAsync(
+        Guid id,
+        SignoraDbContext db,
+        ObjectStorage storage,
+        AuditTrail audit,
+        HttpContext http,
+        CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var release = await db.PlayerReleases
+            .FromSql($"SELECT *, xmin FROM player_release WHERE id = {id} FOR UPDATE")
+            .SingleOrDefaultAsync(ct);
+        if (release is null)
+        {
+            return NotFound();
+        }
+
+        if (!ETags.IfMatchAllows(http, release.RowVersion))
+        {
+            return TypedResults.Problem(statusCode: StatusCodes.Status412PreconditionFailed);
+        }
+
+        if (release.Status != PlayerReleaseStatus.Uploaded)
+        {
+            return Conflict("not_deletable", "Only a release that was never published can be deleted.");
+        }
+
+        await storage.DeleteAsync(release.StorageKey, ct);
+        db.PlayerReleases.Remove(release);
+        audit.Record("release.deleted", release, new Dictionary<string, object?>
+        {
+            ["version"] = release.Version,
+        }, platform: true);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        return TypedResults.NoContent();
     }
 
     /// <summary>The trimmed notes (null when empty); <paramref name="errors"/> is filled for every broken field.</summary>

@@ -560,7 +560,7 @@ CREATE TABLE player_release (
 CREATE UNIQUE INDEX player_release_current_key ON player_release ((true)) WHERE status = 'current';
 ```
 
-Publishing locks (a transaction-level advisory lock, then the row) and moves the old `current` to `retired` before setting the new one, so the partial unique index only ever fires as a backstop. The EF migration creates the index by hand (EF cannot model an index over a constant) and `version` as a unique index named `player_release_version_key`. `audit_log` rows for `release.created|published` have `organization_id` NULL (§2.8); platform admins' query filter admits them, so the organization audit view filters `organization_id IS NOT NULL`.
+A release that is still `uploaded` can be deleted (hard delete, under the row lock; api-spec.md §4.7). Publishing locks (a transaction-level advisory lock, then the row) and moves the old `current` to `retired` before setting the new one, so the partial unique index only ever fires as a backstop. The EF migration creates the index by hand (EF cannot model an index over a constant) and `version` as a unique index named `player_release_version_key`. `audit_log` rows for `release.created|published|deleted` have `organization_id` NULL (§2.8); platform admins' query filter admits them, so the organization audit view filters `organization_id IS NOT NULL`.
 
 The server never holds the release signing key, so a compromised server cannot push code to devices.
 
