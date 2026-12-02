@@ -27,6 +27,7 @@ import {
   ReleaseError,
   type ReleaseStatus,
   useRefreshReleases,
+  useDeleteRelease,
   usePublishRelease,
   useReleaseList,
   verifyFiles,
@@ -53,6 +54,8 @@ export function SystemPage() {
   const list = useReleaseList()
   const releases = list.data?.pages.flatMap((page) => page.items) ?? []
   const [uploadingVersion, setUploadingVersion] = useState<string | null>(null)
+  // A refused delete: its row may change under the person (published meanwhile), so the notice lives here.
+  const [notice, setNotice] = useState<string | null>(null)
   const forbidden = list.error instanceof ApiError && list.error.status === 403
 
   return (
@@ -69,9 +72,17 @@ export function SystemPage() {
         </div>
       ) : (
         <>
-          <AddRelease onUploading={setUploadingVersion} />
+          <AddRelease onUploading={setUploadingVersion} existing={releases} />
           <div className="mt-8">
             <h2 className="text-lg font-semibold">Releases</h2>
+            {notice && (
+              <div role="alert" className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive p-3 text-sm text-destructive">
+                <p>{notice}</p>
+                <Button variant="outline" className="min-h-11 px-4" onClick={() => setNotice(null)}>
+                  Dismiss
+                </Button>
+              </div>
+            )}
             <div className="mt-3">
               {list.data && list.isError && (
                 <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 p-3 text-sm dark:border-amber-800">
@@ -96,8 +107,8 @@ export function SystemPage() {
                 <p>No releases yet.</p>
               ) : (
                 <>
-                  <ReleaseCards releases={releases} uploadingVersion={uploadingVersion} />
-                  <ReleaseTable releases={releases} uploadingVersion={uploadingVersion} />
+                  <ReleaseCards releases={releases} uploadingVersion={uploadingVersion} onDeleteRefused={setNotice} />
+                  <ReleaseTable releases={releases} uploadingVersion={uploadingVersion} onDeleteRefused={setNotice} />
                   {list.hasNextPage && (
                     <Button
                       variant="outline"
@@ -122,7 +133,9 @@ function StatusBadge({ status }: { status: ReleaseStatus }) {
   return <Badge className={statusClasses[status]}>{statusLabels[status]}</Badge>
 }
 
-function ReleaseCards({ releases, uploadingVersion }: { releases: PlayerRelease[]; uploadingVersion: string | null }) {
+type ReleaseListProps = { releases: PlayerRelease[]; uploadingVersion: string | null; onDeleteRefused: (message: string) => void }
+
+function ReleaseCards({ releases, uploadingVersion, onDeleteRefused }: ReleaseListProps) {
   return (
     <ul className="grid gap-3 md:hidden">
       {releases.map((release) => (
@@ -135,14 +148,17 @@ function ReleaseCards({ releases, uploadingVersion }: { releases: PlayerRelease[
             {formatSize(release.sizeBytes)} · {release.publishedAt ? `Published ${formatDateTime(release.publishedAt)}` : 'Not published'}
           </p>
           {release.notes && <p className="mt-2 text-sm whitespace-pre-line wrap-anywhere">{release.notes}</p>}
-          <PublishAction release={release} uploading={release.version === uploadingVersion} className="mt-3 w-full" />
+          <div className="mt-3 grid gap-2">
+            <PublishAction release={release} uploading={release.version === uploadingVersion} className="w-full" />
+            <DeleteAction release={release} uploading={release.version === uploadingVersion} onRefused={onDeleteRefused} className="w-full" />
+          </div>
         </li>
       ))}
     </ul>
   )
 }
 
-function ReleaseTable({ releases, uploadingVersion }: { releases: PlayerRelease[]; uploadingVersion: string | null }) {
+function ReleaseTable({ releases, uploadingVersion, onDeleteRefused }: ReleaseListProps) {
   return (
     <div className="hidden rounded-lg border md:block">
       <Table>
@@ -169,7 +185,10 @@ function ReleaseTable({ releases, uploadingVersion }: { releases: PlayerRelease[
               <TableCell>{formatDateTime(release.publishedAt) ?? '—'}</TableCell>
               <TableCell className="max-w-72 whitespace-pre-line wrap-anywhere">{release.notes ?? '—'}</TableCell>
               <TableCell className="px-4 text-right">
-                <PublishAction release={release} uploading={release.version === uploadingVersion} />
+                <div className="flex justify-end gap-2">
+                  <PublishAction release={release} uploading={release.version === uploadingVersion} />
+                  <DeleteAction release={release} uploading={release.version === uploadingVersion} onRefused={onDeleteRefused} />
+                </div>
               </TableCell>
             </TableRow>
           ))}
@@ -236,10 +255,96 @@ function PublishAction({ release, uploading, className }: { release: PlayerRelea
   )
 }
 
+/**
+ * Delete a release that was never published, after an in-page confirmation. This is also the way
+ * out of an upload that failed: the page cannot tell afterwards whether the bundle arrived, and
+ * publishing a release without one is refused by the API (409), so the release is deleted and added again.
+ */
+function DeleteAction({
+  release,
+  uploading,
+  onRefused,
+  className,
+}: {
+  release: PlayerRelease
+  uploading: boolean
+  onRefused: (message: string) => void
+  className?: string
+}) {
+  const remove = useDeleteRelease()
+  const [open, setOpen] = useState(false)
+  if (release.status !== 'uploaded') return null
+
+  return (
+    <AlertDialog
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) remove.reset()
+      }}
+    >
+      <AlertDialogTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={uploading}
+          className={cn('min-h-11 px-4', className)}
+          aria-label={`Delete ${release.version}`}
+        >
+          Delete
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle className="wrap-anywhere">Delete {release.version}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            The release was never published. It is removed with its bundle, and the version can be added again.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        {remove.isError && (
+          <p role="alert" className="text-sm text-destructive">
+            {deleteErrorText(remove.error)}
+          </p>
+        )}
+        <AlertDialogFooter>
+          <AlertDialogCancel className="min-h-11 px-4">Cancel</AlertDialogCancel>
+          <Button
+            variant="destructive"
+            className="min-h-11 px-4"
+            disabled={remove.isPending}
+            onClick={async () => {
+              try {
+                await remove.mutateAsync(release.id)
+                setOpen(false)
+              } catch (error) {
+                // Published meanwhile: the list reloads and this row stops offering Delete, which
+                // unmounts the dialog, so the reason is shown on the page.
+                if (error instanceof ReleaseError && error.problem.code === 'not_deletable') {
+                  setOpen(false)
+                  onRefused(`Version ${release.version} was published meanwhile, so it was not deleted.`)
+                }
+              }
+            }}
+          >
+            {remove.isPending ? 'Deleting…' : 'Delete release'}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+function deleteErrorText(error: unknown) {
+  if (error instanceof ReleaseError) {
+    if (error.status === 403) return 'Only platform administrators can delete releases.'
+  }
+  return error instanceof ApiError ? 'The release could not be deleted. Try again.' : 'The release could not be deleted. Check the connection and try again.'
+}
+
 function publishErrorText(error: unknown, failure: ReleaseError | null) {
   switch (failure?.problem.code) {
     case 'upload_incomplete':
-      return 'The bundle is not in storage completely, so it cannot be published. Release it again under a new version.'
+      return 'The bundle is not in storage completely, so it cannot be published. Delete this release and add it again.'
     case 'already_current':
       return 'This release is already the current one.'
   }
@@ -265,7 +370,7 @@ type Transfer =
  * then record the release, PUT the bundle to storage (never through the API) and leave publishing
  * to the list. Nothing is sent while the files do not match.
  */
-function AddRelease({ onUploading }: { onUploading: (version: string | null) => void }) {
+function AddRelease({ onUploading, existing }: { onUploading: (version: string | null) => void; existing: PlayerRelease[] }) {
   const manifestId = useId()
   const bundleId = useId()
   const refresh = useRefreshReleases()
@@ -274,8 +379,6 @@ function AddRelease({ onUploading }: { onUploading: (version: string | null) => 
   const [check, setCheck] = useState<Check | null>(null)
   const [transfer, setTransfer] = useState<Transfer>({ state: 'idle' })
   const [formKey, setFormKey] = useState(0)
-  // Versions that were recorded but not uploaded: posting them again is a 409.
-  const [burned, setBurned] = useState<string[]>([])
   const controller = useRef<AbortController | null>(null)
   const checkRun = useRef(0)
 
@@ -324,7 +427,6 @@ function AddRelease({ onUploading }: { onUploading: (version: string | null) => 
       // New inputs: a file input cannot be cleared by React otherwise.
       setFormKey((k) => k + 1)
     } catch (error) {
-      if (recorded) setBurned((b) => [...b, manifest.version])
       setTransfer({ state: 'error', message: uploadErrorText(error, manifest.version, recorded) })
     } finally {
       controller.current = null
@@ -334,7 +436,8 @@ function AddRelease({ onUploading }: { onUploading: (version: string | null) => 
   }
 
   const busy = transfer.state === 'starting' || transfer.state === 'uploading'
-  const ready = check?.state === 'ok' && bundleFile !== null && !burned.includes(check.manifest.version)
+  const taken = check?.state === 'ok' ? existing.find((r) => r.version === check.manifest.version) : undefined
+  const ready = check?.state === 'ok' && bundleFile !== null && !taken
 
   return (
     <section aria-labelledby="add-release-title" className="mt-6 rounded-lg border bg-card p-4">
@@ -382,6 +485,14 @@ function AddRelease({ onUploading }: { onUploading: (version: string | null) => 
           </p>
           {check.manifest.notes && <p className="mt-1 whitespace-pre-line text-muted-foreground wrap-anywhere">{check.manifest.notes}</p>}
         </div>
+      )}
+
+      {taken && (
+        <p role="alert" className="mt-4 text-sm text-destructive">
+          {taken.status === 'uploaded'
+            ? `Version ${taken.version} already exists. Delete it in the list if it was never published, then add it again.`
+            : `Version ${taken.version} is already published. Build the release under a new version.`}
+        </p>
       )}
 
       {transfer.state === 'uploading' && <Progress loaded={transfer.loaded} total={transfer.total} />}
@@ -479,19 +590,19 @@ function Progress({ loaded, total }: { loaded: number; total: number }) {
 
 /**
  * What the person reads when adding fails. Once the release is recorded, a failed or cancelled
- * PUT leaves it unpublished, and it cannot be uploaded again yet (#201): a new version is needed.
+ * PUT leaves it unpublished in the list, where it can be deleted and added again.
  */
 function uploadErrorText(error: unknown, version: string, recorded: boolean) {
   if (!recorded && error instanceof DOMException && error.name === 'AbortError') {
-    return `Cancelled. If version ${version} shows in the list as not published, it was recorded and cannot be uploaded again: build the release under a new version.`
+    return `Cancelled. If version ${version} shows in the list as not published, delete it there before adding it again.`
   }
   if (error instanceof StorageUploadError) {
     return error.aborted
-      ? `Cancelled. Version ${version} is recorded but not published, and cannot be uploaded again. Build the release under a new version.`
-      : `The upload to storage failed. Version ${version} is recorded but not published, and cannot be uploaded again. Build the release under a new version.`
+      ? `Cancelled. Version ${version} is recorded but not published. Delete it in the list, then add it again.`
+      : `The upload to storage failed. Version ${version} is recorded but not published. Delete it in the list, then add it again.`
   }
   if (error instanceof ReleaseError) {
-    if (error.problem.code === 'version_exists') return `Version ${version} already exists. Build the release under a new version.`
+    if (error.problem.code === 'version_exists') return `Version ${version} already exists. Delete it in the list if it was never published, or build the release under a new version.`
     if (error.status === 403) return 'Only platform administrators can add releases.'
     if (error.status === 400) {
       const fields = Object.entries(error.problem.errors ?? {}).map(([field, messages]) => `${field}: ${messages.join(' ')}`)
@@ -499,6 +610,6 @@ function uploadErrorText(error: unknown, version: string, recorded: boolean) {
     }
   }
   return recorded
-    ? `The upload failed. Version ${version} is recorded but not published.`
+    ? `The upload failed. Version ${version} is recorded but not published. Delete it in the list, then add it again.`
     : 'The release could not be added. Check the connection and try again.'
 }

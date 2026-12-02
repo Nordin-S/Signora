@@ -48,7 +48,7 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
         Assert.Equal("PUT", upload.GetProperty("method").GetString());
         Assert.Equal("application/zstd", upload.GetProperty("headers").GetProperty("Content-Type").GetString());
         var url = new Uri(upload.GetProperty("url").GetString()!);
-        Assert.Contains("releases/signora-player-1.2.0-linux-aarch64.tar.zst", url.AbsolutePath, StringComparison.Ordinal);
+        Assert.Contains("/signora-player-1.2.0-linux-aarch64.tar.zst", url.AbsolutePath, StringComparison.Ordinal);
         Assert.Matches("X-Amz-Expires=(3599|3600)(&|$)", url.Query);
 
         // The URL is a credential: the audit row names the version, never the URL.
@@ -70,6 +70,7 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
     [InlineData("GET", Path)]
     [InlineData("POST", Path)]
     [InlineData("POST", Path + "/0193a000-0000-7000-8000-000000000000/publish")]
+    [InlineData("DELETE", Path + "/0193a000-0000-7000-8000-000000000000")]
     public async Task Anyone_who_is_not_a_platform_admin_gets_403_whatever_their_role(string method, string path)
     {
         await using var world = await World.StartAsync(postgres, garage);
@@ -131,7 +132,7 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
         Assert.Equal(HttpStatusCode.Conflict, missing.StatusCode);
         Assert.Equal("upload_incomplete", (await missing.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("code").GetString());
 
-        await world.UploadAsync(bundle.Key, bundle.Bytes[..^1]);
+        await world.UploadAsync(await world.KeyOfAsync(id), bundle.Bytes[..^1]);
         using var shorter = await world.PostAsync($"{Path}/{id}/publish");
         Assert.Equal(HttpStatusCode.Conflict, shorter.StatusCode);
 
@@ -185,6 +186,65 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
         Assert.Equal("1.0.0", details.RootElement.GetProperty("previousVersion").GetString());
         await using var member = world.Db(platformAdmin: false);
         Assert.Empty(await member.AuditLog.Where(a => a.Action.StartsWith("release.")).ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task An_unpublished_release_is_deleted_with_its_object_and_the_version_can_be_added_again()
+    {
+        await using var world = await World.StartAsync(postgres, garage);
+        var bundle = Bundle("5.0.0");
+        var id = await world.CreateAsync(bundle, upload: true);
+        var key = await world.KeyOfAsync(id);
+        Assert.Equal($"releases/{id}/signora-player-5.0.0-linux-aarch64.tar.zst", key);
+
+        using var stale = await world.DeleteAsync($"{Path}/{id}", ifMatch: "\"1\"");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+        Assert.Equal(bundle.Bytes.Length, await garage.Storage.GetSizeAsync(key, Ct));
+
+        using var deleted = await world.DeleteAsync($"{Path}/{id}");
+
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        Assert.Null(await garage.Storage.GetSizeAsync(key, Ct));
+        Assert.Empty(await world.StatusesAsync());
+        await using (var admin = world.Db(platformAdmin: true))
+        {
+            var audit = await admin.AuditLog.SingleAsync(a => a.Action == "release.deleted", Ct);
+            Assert.Null(audit.OrganizationId);
+            Assert.Equal("player_release", audit.TargetType);
+        }
+
+        using var again = await world.DeleteAsync($"{Path}/{id}");
+        Assert.Equal(HttpStatusCode.NotFound, again.StatusCode);
+        using var recreated = await world.PostAsync(Path, bundle.Request());
+        Assert.Equal(HttpStatusCode.Created, recreated.StatusCode);
+        // The new release has its own key: the old one's presigned PUT cannot touch its bundle.
+        var newId = (await recreated.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("release").GetProperty("id").GetGuid();
+        Assert.NotEqual(key, await world.KeyOfAsync(newId));
+    }
+
+    [Fact]
+    public async Task A_release_whose_object_is_missing_is_deleted_and_a_published_one_is_409()
+    {
+        await using var world = await World.StartAsync(postgres, garage);
+        var failed = await world.CreateAsync(Bundle("6.0.0"));
+        var live = await world.CreateAsync(Bundle("6.0.1"), upload: true);
+        var old = await world.CreateAsync(Bundle("6.0.2"), upload: true);
+        (await world.PostAsync($"{Path}/{old}/publish")).Dispose();
+        (await world.PostAsync($"{Path}/{live}/publish")).Dispose();
+
+        using var missingObject = await world.DeleteAsync($"{Path}/{failed}");
+        Assert.Equal(HttpStatusCode.NoContent, missingObject.StatusCode);
+
+        foreach (var id in new[] { live, old })
+        {
+            using var refused = await world.DeleteAsync($"{Path}/{id}");
+            Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
+            Assert.Equal("not_deletable", (await refused.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("code").GetString());
+        }
+
+        Assert.Equal(
+            new Dictionary<string, string> { ["6.0.1"] = "current", ["6.0.2"] = "retired" },
+            await world.StatusesAsync());
     }
 
     [Fact]
@@ -278,7 +338,6 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
         public byte[] Bytes { get; }
         public string Sha256 { get; }
         public string Signature { get; }
-        public string Key => $"releases/signora-player-{Version}-linux-aarch64.tar.zst";
 
         public object Request() => new
         {
@@ -363,6 +422,19 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
             return Client.SendAsync(request, Ct);
         }
 
+        public Task<HttpResponseMessage> DeleteAsync(string path, string? ifMatch = null)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Delete, TestApi.AppHost + path);
+            SignIn(request);
+            AddAntiforgery(request);
+            if (ifMatch is not null)
+            {
+                request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
+            }
+
+            return Client.SendAsync(request, Ct);
+        }
+
         /// <summary>Creates the release; <paramref name="upload"/> also puts the bundle in the store.</summary>
         public async Task<Guid> CreateAsync(TestBundle bundle, bool upload = false)
         {
@@ -371,10 +443,16 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
             var id = (await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("release").GetProperty("id").GetGuid();
             if (upload)
             {
-                await UploadAsync(bundle.Key, bundle.Bytes);
+                await UploadAsync(await KeyOfAsync(id), bundle.Bytes);
             }
 
             return id;
+        }
+
+        public async Task<string> KeyOfAsync(Guid id)
+        {
+            await using var db = Db(platformAdmin: true);
+            return await db.PlayerReleases.AsNoTracking().Where(r => r.Id == id).Select(r => r.StorageKey).SingleAsync(Ct);
         }
 
         public async Task UploadAsync(string key, byte[] bytes)

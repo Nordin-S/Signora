@@ -78,6 +78,19 @@ export function usePublishRelease() {
   })
 }
 
+/** `DELETE /api/v1/system/player-releases/{id}`: removes a release that was never published, with its bundle. */
+export function useDeleteRelease() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const { error, response } = await api.DELETE('/api/v1/system/player-releases/{id}', { params: { path: { id } } })
+      // Gone already is the state the person asked for.
+      if (!response.ok && response.status !== 404) throw new ReleaseError(response.status, error)
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: listKey }),
+  })
+}
+
 export function useRefreshReleases() {
   const queryClient = useQueryClient()
   return () => queryClient.invalidateQueries({ queryKey: listKey })

@@ -121,3 +121,38 @@ test('a member who is not a platform admin sees no System entry and gets the 403
   await expect(page.getByText('Add release')).toHaveCount(0)
   await expectNoHorizontalScroll(page)
 })
+
+test('an unpublished release is deleted and the same version is added again', async ({ page }) => {
+  const tag = uniqueTag()
+  const email = `platform-${tag}@example.com`
+  seedPlatformAdmin(email)
+  const { bundle, manifest } = buildRelease(uniqueVersion())
+
+  await signIn(page, '/system', { subject: `platform-${tag}`, email })
+  await expect(page.getByRole('heading', { level: 1, name: 'System' })).toBeVisible()
+  await addFiles(page, manifest, bundle)
+  await expect(page.getByText('the bundle matches release.json')).toBeVisible()
+  await page.getByRole('button', { name: 'Upload release' }).click()
+  await expect(page.getByText(`Version ${manifest.version} is uploaded`)).toBeVisible()
+
+  const main = page.getByRole('main')
+  const row = isMobileProject(page)
+    ? main.getByRole('listitem', { name: `Release ${manifest.version}` })
+    : main.getByRole('row', { name: new RegExp(manifest.version.replaceAll('.', '\\.')) })
+  await expect(row).toBeVisible()
+  await row.getByRole('button', { name: `Delete ${manifest.version}` }).click()
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog).toBeVisible()
+  await expectNoHorizontalScroll(page)
+  await dialog.getByRole('button', { name: 'Delete release' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(row).toHaveCount(0)
+
+  // The version is free again.
+  await addFiles(page, manifest, bundle)
+  await expect(page.getByText('the bundle matches release.json')).toBeVisible()
+  await page.getByRole('button', { name: 'Upload release' }).click()
+  await expect(page.getByText(`Version ${manifest.version} is uploaded`)).toBeVisible()
+  await expect(row).toBeVisible()
+  await expectNoHorizontalScroll(page)
+})

@@ -217,6 +217,55 @@ describe('System page', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('recorded but not published')
   })
 
+  it('deletes an unpublished release after a confirmation, and offers no delete for a published one', async () => {
+    let listed = [release({ id: 'u', version: '1.3.0' }), release({ id: 'c', version: '1.2.0', status: 'current' }), release({ id: 'r', version: '1.1.0', status: 'retired' })]
+    stubApi({
+      'GET /api/v1/system/player-releases': () => json({ items: listed, nextCursor: null }),
+      'DELETE /api/v1/system/player-releases/u': () => {
+        listed = listed.slice(1)
+        return new Response(null, { status: 204 })
+      },
+    })
+    renderApp('/system')
+
+    expect(await screen.findAllByRole('button', { name: 'Delete 1.3.0' })).not.toHaveLength(0)
+    expect(screen.queryByRole('button', { name: 'Delete 1.2.0' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Delete 1.1.0' })).not.toBeInTheDocument()
+    await userEvent.click(screen.getAllByRole('button', { name: 'Delete 1.3.0' })[0])
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete release' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete 1.3.0' })).not.toBeInTheDocument())
+  })
+
+  it('names the problem when deleting is refused', async () => {
+    let listed = [release({ id: 'u', version: '1.3.0' })]
+    stubApi({
+      'GET /api/v1/system/player-releases': () => json({ items: listed, nextCursor: null }),
+      'DELETE /api/v1/system/player-releases/u': () => {
+        listed = [{ ...listed[0], status: 'current', publishedAt: '2026-12-01T11:00:00.000Z' }]
+        return json({ status: 409, code: 'not_deletable' }, 409)
+      },
+    })
+    renderApp('/system')
+
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Delete 1.3.0' }))[0])
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete release' }))
+    expect(await screen.findByText(/was published meanwhile/)).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete 1.3.0' })).not.toBeInTheDocument())
+    expect(screen.getByText(/was published meanwhile/)).toBeInTheDocument()
+  })
+
+  it('says why Upload is disabled when release.json names a version that exists', async () => {
+    stubApi({ 'GET /api/v1/system/player-releases': () => json({ items: [release({ id: 'u', version: '1.2.0' })], nextCursor: null }) })
+    renderApp('/system')
+
+    await pickFiles(manifestFor())
+
+    expect(await screen.findByText(/Version 1\.2\.0 already exists\. Delete it in the list/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Upload release' })).toBeDisabled()
+  })
+
   it('names the problem when publishing is refused', async () => {
     stubApi({
       'GET /api/v1/system/player-releases': () => json({ items: [release()], nextCursor: null }),

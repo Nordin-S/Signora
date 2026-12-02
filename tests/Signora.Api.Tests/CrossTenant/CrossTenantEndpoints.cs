@@ -160,6 +160,7 @@ internal static class CrossTenantEndpoints
             signingKeyId = "release-test",
         }),
         new("POST", "/api/v1/system/player-releases/{id:guid}/publish", _ => $"/api/v1/system/player-releases/{Guid.CreateVersion7()}/publish", Forbidden),
+        new("DELETE", "/api/v1/system/player-releases/{id:guid}", _ => $"/api/v1/system/player-releases/{Guid.CreateVersion7()}", Forbidden),
     ];
 
     private static Task Forbidden(HttpResponseMessage response, CrossTenantWorld world, CancellationToken ct)
