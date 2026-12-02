@@ -335,6 +335,26 @@ Recovery point and time objectives for the MVP: RPO 24 h, RTO 4 h. Screens are u
 - **Health:** `/health/ready` on 8081 inside the network; `/healthz` publicly for an external uptime monitor (for example a free monitoring service pinging `https://app.example.com/healthz` every minute).
 - **Device fleet:** the dashboard is the monitoring tool (statuses, alerts, desired vs reported). Server-side metrics (Prometheus or OpenTelemetry) are deferred until there is a measured need.
 
+### 9.1 External security check
+
+`infrastructure/checks/external-check.sh` verifies spec §19 "Security" from outside the network (security.md §7, M7: OPS-1, OPS-2, WEB-3, PAIR-7). It needs `curl`, `openssl`, `dig` and, for the origin scan, `nmap`; a check whose tool is missing prints SKIP with the reason, never PASS. It is read-only, except `--rate-limit`, which sends pairing requests until the app answers `429` (empty bodies, so nothing is stored; the API audits one `device.pairing_rejected` row) and locks the caller's IP out for the `Retry-After` it prints. The expected statuses sit at the top of the script (`403` for a WAF block, `401` without a session or token, `404` for `/health/*` on the public host).
+
+Run it from a GitHub Codespace, which is outside the house and the host:
+
+```bash
+sudo apt-get update && sudo apt-get install -y dnsutils nmap   # curl and openssl are present
+infrastructure/checks/external-check.sh --app app.example.com --device device.example.com \
+  --origin-ip <house public IP> [--origin-ip <VM public IP>] \
+  [--media-url '<expired presigned GET URL>'] [--rate-limit]
+```
+
+The output lists PASS, FAIL or SKIP per check, then every §19 Security item with its check results and the evidence elsewhere (test names, docs); items marked `EVIDENCE ONLY` (revocation, audit) are not verified by the script. It exits 1 on any FAIL. Notes:
+
+- `--origin-ip` scans all 65535 TCP ports (`--nmap-ports` narrows it), which takes minutes; only scan addresses you own. Ask the ISP or `curl ifconfig.me` from the house for the public IP.
+- `--media-url` must already be expired (a URL from `/device/v1/media-urls` older than 15 minutes); the script skips a URL that is still valid.
+- With Cloudflare Access on `app`, only `/healthz` is bypassed, so the SPA and API checks SKIP.
+- The script does not run in CI (it needs the production hostnames). `infrastructure/checks/test/run-local.sh` tests its logic against a local stub, once passing and once with deliberate faults.
+
 ## 10. Deploy and upgrade
 
 ```bash
