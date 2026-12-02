@@ -278,7 +278,7 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | Originals | Live in R2 (11 nines durability). Renditions and thumbnails can be regenerated with `reprocess`. | — |
 | Secrets, `.env`, compose | Password manager / ops vault | — |
 
-The dump covers everything the server needs in PostgreSQL, including the ASP.NET Core Data Protection key ring once #24 lands (it keeps the key ring in the `data_protection_key` table), so no file outside the database has to be backed up for the app to come back.
+The dump covers everything the server needs in PostgreSQL, including the ASP.NET Core Data Protection key ring (the `data_protection_key` table), so no file outside the database has to be backed up for the app to come back.
 
 ### 8.1 How the backup works
 
