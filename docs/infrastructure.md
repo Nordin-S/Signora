@@ -40,7 +40,7 @@ flowchart LR
 
 - **No `ports:` in production compose.** The host publishes nothing. Only `cloudflared` dials out. CI fails when the file publishes a port.
 - `internal` is `internal: true` and has no route to the internet. PostgreSQL sits only on it (OPS-2).
-- `edge` holds only `cloudflared` and `api`, with a fixed private subnet (`SIGNORA_EDGE_SUBNET`, default `172.30.42.0/24`; change it in `.env` if it clashes with another network on the host). `cloudflared` reaches `api` on it, and `api` reaches R2 and the IdP through it. The client address header (`CF-Connecting-IP`) is trusted from that subnet only, because `cloudflared` is the only container that can connect to `api` there (`Signora__ForwardedHeaders__*`, set on `api` in compose).
+- `edge` holds only `cloudflared` and `api`, with a fixed private subnet (`SIGNORA_EDGE_SUBNET`, default `172.30.42.0/24`) and a fixed address for `cloudflared` in it (`SIGNORA_CLOUDFLARED_IP`, default `172.30.42.10`); change both in `.env` together if they clash with another network on the host. `cloudflared` reaches `api` on it, and `api` reaches R2 and the IdP through it. The client address header (`CF-Connecting-IP`) is trusted from `cloudflared`'s address alone, set as a /32 in `Signora__ForwardedHeaders__KnownNetworks__0` on `api`: the subnet also holds the bridge gateway, which is the host, so trusting the whole subnet would trust the host. The settings take effect with #192, which implements them.
 - `worker` also joins `egress`, because it needs R2.
 - Host firewall: default deny inbound. Admin SSH to the host goes over the VPN (or a separate Access-protected tunnel route), never a public port.
 
@@ -50,7 +50,7 @@ The file is `docker-compose.yml` at the repository root; read it there rather th
 
 - `x-app` (api, worker) and `x-hardened` (every container the project builds or runs except `postgres`): `read_only`, `tmpfs: [/tmp]`, `no-new-privileges`, `cap_drop: [ALL]`, `json-file` log rotation. The three images run as the non-root `app` user, `cloudflared` as its own non-root user.
 - Images: `signora-<name>:${SIGNORA_VERSION}`, local names built by `infrastructure/deploy/build.sh` (§4). `postgres` and `cloudflared` are pinned by version and digest. Bump them deliberately, with a PR.
-- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` has no health check yet: it has no port, and `restart: unless-stopped` covers a crash.
+- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in) and has no health check yet: it has no port, and `restart: unless-stopped` covers a crash.
 - `worker` runs under CPU and memory limits (`deploy.resources.limits`; security.md MEDIA-1) and keeps its scratch space in a named volume.
 - Settings (host names, IdP, bucket) come from `.env` (`.env.production.example` lists them); secrets come from `secrets:`.
 
@@ -291,15 +291,16 @@ Recovery point and time objectives for the MVP: RPO 24 h, RTO 4 h. Screens are u
 git fetch --tags
 git checkout v1.3.0
 infrastructure/deploy/build.sh v1.3.0
-SIGNORA_VERSION=v1.3.0 docker compose up -d   # migrate runs first; api/worker restart after it succeeds
+sed -i '/^#\?SIGNORA_VERSION=/d' .env && echo SIGNORA_VERSION=v1.3.0 >> .env   # a later plain `up -d` must not change the version
+docker compose up -d                          # migrate runs first; api/worker restart after it succeeds
 docker compose ps                             # api healthy, migrate exited 0
 ```
 
-Keep `SIGNORA_VERSION` in `.env` in step, so a later `docker compose` command resolves the same images.
+`SIGNORA_VERSION` is deliberately unset in the example `.env`: compose refuses to start without it. The three images have `pull_policy: never`, so a missing tag fails instead of reaching for a registry.
 
 - Migrations must be **additive** within a release, so the old API version can still run during the restart. Destructive changes ship in a later release, after the code that stopped using the columns.
 - During an API restart (seconds), devices see connection errors and back off. Screens are unaffected.
-- Rollback: set the previous `SIGNORA_VERSION` and run `up -d`. The previous tag's images are still on the host (do not `docker image prune` them away), so nothing is rebuilt. Additive migrations make that safe. Restore from backup only for a bad destructive migration.
+- Rollback: set the previous `SIGNORA_VERSION` in `.env` and run `up -d`. The previous tag's images are still on the host (do not `docker image prune` them away), so nothing is rebuilt. Additive migrations make that safe. Restore from backup only for a bad destructive migration.
 
 ### Platform admin
 

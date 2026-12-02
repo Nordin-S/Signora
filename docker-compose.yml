@@ -45,6 +45,7 @@ services:
   migrate:
     <<: *hardened
     image: signora-migrate:${SIGNORA_VERSION:?set SIGNORA_VERSION to the built tag}
+    pull_policy: never
     restart: "no"
     environment:
       MIGRATE_CONNECTION: "Host=postgres;Database=signora;Username=signora_owner"
@@ -57,11 +58,13 @@ services:
   api:
     <<: *app
     image: signora-api:${SIGNORA_VERSION:?set SIGNORA_VERSION to the built tag}
+    pull_policy: never
     environment:
       <<: *app-env
-      # The only peer allowed to set the client address header is cloudflared, on the edge network (#192).
+      # Only cloudflared may set the client address header (#192): its fixed address on the edge network, as a /32.
+      # The subnet also holds the bridge gateway, which is the host, so it is not trusted as a whole.
       Signora__ForwardedHeaders__Header: CF-Connecting-IP
-      Signora__ForwardedHeaders__KnownNetworks__0: ${SIGNORA_EDGE_SUBNET:-172.30.42.0/24}
+      Signora__ForwardedHeaders__KnownNetworks__0: ${SIGNORA_CLOUDFLARED_IP:-172.30.42.10}/32
     networks: [internal, edge]
     healthcheck:
       # /health/ready on the internal health port. The image has no curl: bash's /dev/tcp does it.
@@ -76,12 +79,17 @@ services:
   worker:
     <<: *app
     image: signora-worker:${SIGNORA_VERSION:?set SIGNORA_VERSION to the built tag}
+    pull_policy: never
     tmpfs: ["/tmp:size=1g"]
     volumes:
       - worker-scratch:/scratch             # originals + renditions during processing
     environment:
-      <<: *app-env
+      ConnectionStrings__Signora: "Host=postgres;Database=signora;Username=signora_app"
+      Database__PasswordFile: /run/secrets/postgres_app_password
+      Storage__SecretAccessKeyFile: /run/secrets/storage_secret_key
       Media__ScratchPath: /scratch
+    # No OIDC client secret: the worker never signs anyone in.
+    secrets: [postgres_app_password, storage_secret_key]
     networks: [internal, egress]
     # security.md MEDIA-1: external tools run on untrusted files under CPU and memory limits.
     deploy:
@@ -97,7 +105,9 @@ services:
     environment:
       TUNNEL_TOKEN_FILE: /run/secrets/cloudflare_tunnel_token   # cloudflared >= 2025.4.0
     secrets: [cloudflare_tunnel_token]
-    networks: [edge]
+    networks:
+      edge:
+        ipv4_address: ${SIGNORA_CLOUDFLARED_IP:-172.30.42.10}   # inside SIGNORA_EDGE_SUBNET; api trusts this address only
     healthcheck:
       test: ["CMD", "cloudflared", "tunnel", "--metrics", "127.0.0.1:2000", "ready"]
       interval: 15s

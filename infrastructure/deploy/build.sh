@@ -30,4 +30,4 @@ for image in api worker migrate; do
     --tag "signora-$image:${commit:0:12}"
 done
 
-echo "built signora-{api,worker,migrate}:$tag (${commit:0:12}); deploy with: SIGNORA_VERSION=$tag docker compose up -d"
+echo "built signora-{api,worker,migrate}:$tag (${commit:0:12}); set SIGNORA_VERSION=$tag in .env, then: docker compose up -d"

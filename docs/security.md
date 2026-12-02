@@ -199,6 +199,7 @@ Each gap's design change is in the named doc as of this document's PR. The code 
 | R7 | **Pairing trusts the person at the screen and the Admin.** A passer-by cannot claim a screen, but an Admin can claim the wrong screen or be phished with a sticker. | Single-organization MVP: Admins are trusted insiders, and the claimed name shows on screen right away. | Multi-tenant SaaS (codes then cross organizations) |
 | R8 | **No certificate pinning on devices.** TLS relies on the system CA store and Cloudflare's certificates. | Pinning breaks on Cloudflare certificate rotation. | — |
 | R9 | **One R2 token** (read and write on the media bucket) is shared by the API and the worker. | Scoping per process adds operational cost for little gain at this size. | The worker gets its own host |
+| R10 | **The migration password is on the `efbundle` command line** inside the `migrate` container (`--connection` is its only input; no environment variable is read). | The container lives seconds, runs on an internal network, and anyone who can read its process list on the host already has the Docker socket, which is root-equivalent. The password is `signora_owner`'s, used only by migrations. | The host has other users, or the bundle accepts a connection from a file or the environment |
 
 ## 7. Test obligations
 
