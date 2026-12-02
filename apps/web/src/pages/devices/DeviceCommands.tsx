@@ -23,6 +23,7 @@ import {
   type CommandStatus,
   CommandError,
   type DeviceCommand,
+  errorText,
   readResult,
   readSinceHours,
   sinceHoursRange,
@@ -57,7 +58,7 @@ export function DeviceCommands({ device }: { device: DeviceDetail }) {
   const { data: me } = useMe()
   const admin = !!me && hasRole(me.role, 'administrator')
   const canIssue = admin && device.status !== 'revoked' && device.activatedAt !== null
-  const commands = useDeviceCommands(device.id)
+  const commands = useDeviceCommands(device.id, device.status)
   const uploads = useLogUploads(device.id, admin, commands.data)
 
   return (
@@ -130,7 +131,7 @@ function CommandItem({
       {command.status === 'expired' && (
         <p className="text-muted-foreground">Expired {formatDateTime(command.expiresAt)}</p>
       )}
-      {error && <p className="mt-1 whitespace-pre-wrap text-destructive wrap-anywhere">Error: {error}</p>}
+      {error && <p className="mt-1 whitespace-pre-wrap text-destructive wrap-anywhere">Error: {errorText(error)}</p>}
       {upload && logId && (
         <Button asChild variant="outline" className="mt-2 min-h-11 px-4">
           {/* A plain navigation: the API redirects to a short-lived URL, which is never stored. */}
@@ -251,10 +252,11 @@ function RequestLogsButton({ device }: { device: DeviceDetail }) {
               className="min-h-11"
               value={hours}
               aria-invalid={!valid}
+              aria-describedby={valid ? undefined : 'since-hours-error'}
               onChange={(event) => setHours(event.target.value)}
             />
             {!valid && (
-              <p role="alert" className="text-sm text-destructive">
+              <p id="since-hours-error" className="text-sm text-destructive">
                 Enter a whole number from {sinceHoursRange.min} to {sinceHoursRange.max}.
               </p>
             )}

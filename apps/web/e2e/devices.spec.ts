@@ -193,7 +193,14 @@ test('a revoked device offers no commands', async ({ page }) => {
   await signIn(page, `/devices/${id}`)
 
   const commands = page.getByRole('region', { name: 'Commands' })
-  await expect(commands).toBeVisible()
+  // Loaded: the list has answered and the signed-in user is known (the heading shows after /me).
+  await expect(commands.getByText('No commands have been sent to this device.')).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Edit' })).toBeVisible()
   await expect(commands.getByRole('button')).toHaveCount(0)
   await expectNoHorizontalScroll(page)
+
+  // The same administrator does get the buttons on an active device.
+  const activeId = seedDevice({ name: `${tag} Active`, location: 'Stockholm Office', status: 'online' })
+  await page.goto(`/devices/${activeId}`)
+  await expect(page.getByRole('region', { name: 'Commands' }).getByRole('button', { name: 'Reboot' })).toBeVisible()
 })

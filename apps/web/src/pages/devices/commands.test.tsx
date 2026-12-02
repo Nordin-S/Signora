@@ -133,7 +133,8 @@ describe('device commands', () => {
     expect(hours).toHaveValue(24)
     await userEvent.clear(hours)
     await userEvent.type(hours, '169')
-    expect(screen.getByRole('alert')).toHaveTextContent('from 1 to 168')
+    expect(screen.getByText(/Enter a whole number from 1 to 168/)).toBeInTheDocument()
+    expect(hours).toBeInvalid()
     const submit = within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Request logs' })
     expect(submit).toBeDisabled()
 
@@ -170,10 +171,17 @@ describe('device commands', () => {
     expect(screen.queryByRole('button', { name: 'Request logs' })).not.toBeInTheDocument()
   })
 
-  it('polls while a command is open and stops once none is', async () => {
+  const commandListCalls = () =>
+    vi.mocked(fetch).mock.calls.filter(([r]) => {
+      const request = r as Request
+      return request.method === 'GET' && new URL(request.url).pathname.endsWith('/commands')
+    }).length
+  const open = (createdAt: string) => command({ status: 'pending', result: null, completedAt: null, createdAt })
+
+  it('polls every 3 s while a fresh command is open and stops once none is', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
-      const stub = stubApi({ commands: [command({ status: 'pending', result: null, completedAt: null })] })
+      const stub = stubApi({ commands: [open(new Date().toISOString())] })
       renderApp(`/devices/${id}`)
       const list = await screen.findByRole('list', { name: 'Recent commands' })
       expect(within(list).getByText('Pending')).toBeInTheDocument()
@@ -181,13 +189,53 @@ describe('device commands', () => {
       stub.commands = [command()]
       await vi.advanceTimersByTimeAsync(3_500)
       expect(await within(list).findByText('Succeeded')).toBeInTheDocument()
-      const calls = () =>
-        vi.mocked(fetch).mock.calls.filter(([r]) => new URL((r as Request).url).pathname.endsWith('/commands')).length
-      const before = calls()
-      await vi.advanceTimersByTimeAsync(10_000)
-      expect(calls()).toBe(before)
+      const before = commandListCalls()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(commandListCalls()).toBe(before)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('slows to the check-in interval once the open command is over two minutes old', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      stubApi({ commands: [open(new Date(Date.now() - 5 * 60_000).toISOString())] })
+      renderApp(`/devices/${id}`)
+      await screen.findByRole('list', { name: 'Recent commands' })
+      const before = commandListCalls()
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(commandListCalls()).toBe(before)
+      await vi.advanceTimersByTimeAsync(11_000)
+      expect(commandListCalls()).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not poll an offline device', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      stubApi({ dev: device({ status: 'offline' }), commands: [open(new Date().toISOString())] })
+      renderApp(`/devices/${id}`)
+      await screen.findByRole('list', { name: 'Recent commands' })
+      const before = commandListCalls()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(commandListCalls()).toBe(before)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('words known device errors and shows unknown ones as sent', async () => {
+    stubApi({
+      commands: [
+        command({ id: 'a', status: 'failed', result: { error: 'upload_missing' } }),
+        command({ id: 'b', status: 'failed', result: { error: 'boom' } }),
+      ],
+    })
+    renderApp(`/devices/${id}`)
+    expect(await screen.findByText(/no log bundle arrived/)).toBeInTheDocument()
+    expect(screen.getByText('Error: boom')).toBeInTheDocument()
   })
 })
