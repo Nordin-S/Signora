@@ -165,4 +165,4 @@ Each milestone is a vertical slice that ends in a demo on real hardware and maps
 
 1. ~~Security threat model~~: done, `security.md`.
 2. Epic and story breakdown from the milestones above, one milestone at a time. Issues cite the threat IDs they cover (`security.md` §7).
-3. Operations runbook once M7 lands.
+3. ~~Operations runbook~~: written, `runbook.md` (procedures are verified during the M7 demo, #222 and #224).
