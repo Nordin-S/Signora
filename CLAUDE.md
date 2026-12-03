@@ -9,6 +9,7 @@ Guidance for Claude Code when working in this repository.
 - The source of truth for requirements is `docs/product-spec.md`. It still uses the earlier working name **ScreenPilot**; read "ScreenPilot" as "Signora" everywhere (ScreenPilot Cloud = Signora Cloud, ScreenPilot Player = Signora Player, `screenpilot-agent.service` = `signora-agent.service`, `/var/lib/screenpilot` = `/var/lib/signora`).
 - Status: **M0 done** (foundations, CI, auth, tenant harness, Pi 4 spike). M1 (pair a Pi) is next; its issues are created per milestone from the blueprint.
 - **Technical blueprint**: start at `docs/technical-blueprint.md` (scope, decision log D1–D26, milestones M0–M7). Concrete design lives in `docs/database-schema.md`, `docs/api-spec.md`, `docs/sync-protocol.md`, `docs/player-spec.md` and `docs/infrastructure.md`; the threat model in `docs/security.md`. Implement against these. Decisions marked Δ in the log refine `product-spec.md` and take precedence over it.
+- **Operations runbook**: `docs/runbook.md` has the numbered procedures (deploy, rollback, backups, secrets, incidents, devices, player releases, host maintenance).
 - When the docs and the code disagree, flag it rather than silently picking one. When a decision changes, update the affected doc in the same change.
 
 ## Components
