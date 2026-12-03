@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Amazon.Runtime;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Signora.Core.Deployments;
 
@@ -68,6 +69,15 @@ internal static class Problems
     {
         var problem = context.ProblemDetails;
         var status = problem.Status ?? context.HttpContext.Response.StatusCode;
+
+        if (context.Exception is AmazonServiceException or AmazonClientException)
+        {
+            // The object store failed or could not be reached (api-spec.md §5). Nothing of the
+            // exception goes into the response; the log entry has it.
+            problem.Extensions["code"] = "storage_unavailable";
+            problem.Detail = "The file storage is not available. Try again in a moment.";
+            context.HttpContext.Response.Headers.RetryAfter = "5";
+        }
 
         if (!problem.Extensions.TryGetValue("code", out var value) || value is not string { Length: > 0 } code)
         {

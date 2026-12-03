@@ -279,6 +279,19 @@ describe('System page', () => {
     expect(await screen.findByText(/not in storage completely/)).toBeInTheDocument()
   })
 
+  it('tells the user to try again when the file storage did not answer', async () => {
+    stubApi({
+      'GET /api/v1/system/player-releases': () => json({ items: [release()], nextCursor: null }),
+      'POST /api/v1/system/player-releases/0193a1c2-0000-7000-8000-000000000050/publish': () =>
+        json({ status: 503, code: 'storage_unavailable' }, 503),
+    })
+    renderApp('/system')
+
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Publish 1.1.0' }))[0])
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Publish release' }))
+    expect(await screen.findByText(/file storage did not answer/)).toBeInTheDocument()
+  })
+
   it('cancels a running upload when the page is left', async () => {
     stubApi({
       'GET /api/v1/system/player-releases': () => json({ items: [], nextCursor: null }),

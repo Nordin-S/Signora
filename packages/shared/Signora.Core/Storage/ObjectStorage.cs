@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Sockets;
 using System.Web;
 using Amazon.Runtime;
 using Amazon.S3;
@@ -59,13 +60,13 @@ public sealed class ObjectStorage : IDisposable
     {
         try
         {
-            var response = await _client.GetObjectMetadataAsync(
-                new GetObjectMetadataRequest { BucketName = _bucket, Key = key }, cancellationToken);
+            var response = await Reachable(() => _client.GetObjectMetadataAsync(
+                new GetObjectMetadataRequest { BucketName = _bucket, Key = key }, cancellationToken));
             return response.ContentLength;
         }
         catch (AmazonS3Exception e) when (e.StatusCode == HttpStatusCode.NotFound)
         {
-            if (!await AmazonS3Util.DoesS3BucketExistV2Async(_client, _bucket))
+            if (!await Reachable(() => AmazonS3Util.DoesS3BucketExistV2Async(_client, _bucket)))
             {
                 throw new InvalidOperationException($"Bucket {_bucket} does not exist.", e);
             }
@@ -77,7 +78,7 @@ public sealed class ObjectStorage : IDisposable
     /// <summary>Streams a local file to <paramref name="key"/>, replacing any object there.</summary>
     public async Task UploadAsync(string key, string filePath, string contentType, CancellationToken cancellationToken)
     {
-        await _client.PutObjectAsync(PutRequest(key, contentType, filePath: filePath), cancellationToken);
+        await Reachable(() => _client.PutObjectAsync(PutRequest(key, contentType, filePath: filePath), cancellationToken));
     }
 
     /// <summary>
@@ -86,7 +87,7 @@ public sealed class ObjectStorage : IDisposable
     /// </summary>
     public async Task UploadAsync(string key, Stream content, string contentType, CancellationToken cancellationToken)
     {
-        await _client.PutObjectAsync(PutRequest(key, contentType, content: content), cancellationToken);
+        await Reachable(() => _client.PutObjectAsync(PutRequest(key, contentType, content: content), cancellationToken));
     }
 
     private PutObjectRequest PutRequest(string key, string contentType, string? filePath = null, Stream? content = null) =>
@@ -115,8 +116,8 @@ public sealed class ObjectStorage : IDisposable
         var partial = $"{filePath}.{Guid.CreateVersion7():N}.part";
         try
         {
-            using (var response = await _client.GetObjectAsync(
-                new GetObjectRequest { BucketName = _bucket, Key = key }, cancellationToken))
+            using (var response = await Reachable(() => _client.GetObjectAsync(
+                new GetObjectRequest { BucketName = _bucket, Key = key }, cancellationToken)))
             {
                 await response.WriteResponseStreamToFileAsync(partial, append: false, cancellationToken);
             }
@@ -132,10 +133,28 @@ public sealed class ObjectStorage : IDisposable
     /// <summary>Deletes <paramref name="key"/>. Deleting a missing object succeeds.</summary>
     public async Task DeleteAsync(string key, CancellationToken cancellationToken)
     {
-        await _client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _bucket, Key = key }, cancellationToken);
+        await Reachable(() => _client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _bucket, Key = key }, cancellationToken));
     }
 
     public void Dispose() => _client.Dispose();
+
+    /// <summary>
+    /// The SDK lets a refused or reset connection escape as a raw <see cref="HttpRequestException"/>.
+    /// Every failure of the store then reaches callers as an <see cref="AmazonClientException"/>
+    /// (what the API maps to <c>503 storage_unavailable</c>, api-spec.md §5); the original stays as
+    /// its inner exception, so <c>MediaJob.IsTransientStorage</c> still sees it.
+    /// </summary>
+    private static async Task<T> Reachable<T>(Func<Task<T>> operation)
+    {
+        try
+        {
+            return await operation();
+        }
+        catch (Exception e) when (e is HttpRequestException or SocketException)
+        {
+            throw new AmazonClientException("The object store could not be reached.", e);
+        }
+    }
 
     /// <remarks>
     /// The SDK counts <c>X-Amz-Expires</c> from its per-endpoint clock, which it corrects by the

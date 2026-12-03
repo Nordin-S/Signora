@@ -347,6 +347,8 @@ function publishErrorText(error: unknown, failure: ReleaseError | null) {
       return 'The bundle is not in storage completely, so it cannot be published. Delete this release and add it again.'
     case 'already_current':
       return 'This release is already the current one.'
+    case 'storage_unavailable':
+      return 'The file storage did not answer, so the bundle could not be checked. Nothing was changed: try again in a moment.'
   }
   if (failure?.status === 404) return 'This release no longer exists.'
   if (failure?.status === 403) return 'Only platform administrators can publish releases.'

@@ -505,7 +505,7 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 | 415 | `unsupported_media_type` (device `/logs`) |
 | 429 | `rate_limited` (includes `Retry-After`) |
 | 500 | `internal_error` (no exception details in the response; the `traceId` finds the log entry) |
-| 503 | `unavailable` (includes `Retry-After`; devices back off, sync-protocol.md §2) |
+| 503 | `unavailable`, `storage_unavailable` (the S3 store failed or was unreachable during a request, for example a HEAD when publishing a release or completing an upload; nothing was changed, retry) (include `Retry-After`; devices back off, sync-protocol.md §2) |
 
 `type` is always `https://signora.dev/errors/<code>`. An endpoint sets a specific `code`. Otherwise the status picks the generic one: the first code in its row, so any 400 without a specific code (malformed JSON included) is `validation_failed`. `traceId` is the bare 32-hex W3C trace ID, the same value the JSON logs carry in their `TraceId` scope.
 

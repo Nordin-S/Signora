@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Amazon.S3;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
@@ -20,6 +21,7 @@ public sealed class ProblemDetailsTests
             new Dictionary<string, string[]> { ["name"] = ["Name is required."] }));
         api.MapPost("/things", (Thing thing) => thing);
         api.MapGet("/boom", string () => throw new InvalidOperationException("secret detail"));
+        api.MapGet("/storage-down", string () => throw new AmazonS3Exception("Error making request with Error Code Forbidden") { StatusCode = HttpStatusCode.Forbidden });
         api.MapDelete("/in-use", () => TypedResults.Problem(
             statusCode: StatusCodes.Status409Conflict,
             title: "Resource is in use",
@@ -112,5 +114,19 @@ public sealed class ProblemDetailsTests
 
         var body = await ReadProblemAsync(response, HttpStatusCode.Conflict, "in_use");
         Assert.Equal("Resource is in use", body.GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task A_failing_object_store_is_503_storage_unavailable_without_exception_details()
+    {
+        await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync($"{TestApi.AppHost}/api/v1/storage-down", TestContext.Current.CancellationToken);
+
+        await ReadProblemAsync(response, HttpStatusCode.ServiceUnavailable, "storage_unavailable");
+        Assert.Equal("5", Assert.Single(response.Headers.GetValues("Retry-After")));
+        var raw = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("Forbidden", raw, StringComparison.Ordinal);
     }
 }
