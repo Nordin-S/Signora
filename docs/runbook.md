@@ -2,7 +2,7 @@
 
 Numbered procedures for the person who runs a production install. Each one says when to use it, the steps, and how to check that it worked. The design lives in the other docs and is linked, not copied.
 
-Placeholders: `app.example.com` and `device.example.com` are the two public hostnames, `<prod-host>` is the VM that runs the stack over the VPN, `/opt/signora` is the clone on it (the path the backup unit expects). Run `docker compose` commands in `/opt/signora`, where `.env` and `secrets/` are.
+Placeholders: `app.example.com` and `device.example.com` are the two public hostnames, `<prod-host>` is the VM that runs the stack over the VPN, `/opt/signora` is the clone on it: a real path, not a placeholder, because the backup unit expects it. Run `docker compose` commands in `/opt/signora`, where `.env` and `secrets/` are.
 
 Contents: [1 Deploy, upgrade, roll back](#1-deploy-upgrade-roll-back) · [2 Backups](#2-backups) · [3 Rotate secrets](#3-rotate-secrets) · [4 Incidents](#4-incidents) · [5 Devices](#5-devices) · [6 Player releases](#6-player-releases) · [7 Platform admin](#7-platform-admin) · [8 Host maintenance](#8-host-maintenance) · [9 External security check](#9-external-security-check) · [Gaps](#gaps)
 
@@ -118,10 +118,10 @@ If the whole VM is lost: rebuild it, restore `.env` and `secrets/` from the pass
 
 ## 3. Rotate secrets
 
-Secrets are files in `secrets/` (directory `0700`, files `0444`). Compose reads them at container start, so after changing a file the containers must be **recreated**: `docker compose up -d --force-recreate <service>` (a plain `up -d` does not notice a changed secret file). Type new values with `read -rs` rather than on the command line, so they stay out of shell history:
+Secrets are files in `secrets/` (directory `0700`, files `0444`). Compose reads them at container start, so after changing a file the containers must be **recreated**: `docker compose up -d --force-recreate <service>` (a plain `up -d` does not notice a changed secret file). Type new values with `read -rs` rather than on the command line, so they stay out of shell history. Print the prompt with `printf`, not `read -p`, which means something else in zsh (read from a coprocess):
 
 ```bash
-read -rs NEW; printf '%s' "$NEW" > secrets/<file>.new && chmod 0444 secrets/<file>.new && mv secrets/<file>.new secrets/<file>; unset NEW
+printf 'New value: '; read -rs NEW; echo; printf '%s' "$NEW" > secrets/<file>.new && chmod 0444 secrets/<file>.new && mv secrets/<file>.new secrets/<file>; unset NEW
 ```
 
 Rotate after a suspected leak, when someone with access leaves, and on the schedule you set for the install.
@@ -386,4 +386,5 @@ Things a procedure needs that do not exist yet, or that nobody has run.
 - **Data Protection key reset** (3.5) is untested.
 - **No audit for platform admin changes** (7): by design (security.md REL-7), recorded by hand.
 - **No remote way to see a pairing code** (5.2).
+- **Cloudflare is configured by hand** (no Terraform yet): [infrastructure.md §5](infrastructure.md#5-cloudflare) is the record. After a change in the dashboard, update it in the same go.
 - **The acceptance of #223** (each procedure followed once) is done during the M7 demo and corrected then.

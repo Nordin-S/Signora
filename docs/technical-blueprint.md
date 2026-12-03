@@ -127,7 +127,7 @@ Signora/
 ├── infrastructure/
 │   ├── docker/                     # Dockerfiles
 │   ├── database/init/              # Role bootstrap script
-│   └── cloudflare/                 # Terraform (written with the first real deployment)
+│   └── cloudflare/                 # Terraform (deferred: set by hand, infrastructure.md §5)
 ├── docker-compose.yml
 ├── docker-compose.dev.yml
 └── docs/
