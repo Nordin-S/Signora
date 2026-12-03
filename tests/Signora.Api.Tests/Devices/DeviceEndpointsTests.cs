@@ -79,10 +79,30 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
 
         using var ok = await api.SendAsync(HttpMethod.Post, "/devices", new { name, location });
         using var tooLong = await api.SendAsync(HttpMethod.Post, "/devices", new { name = name + "\U0001F600" });
+        using var locationTooLong = await api.SendAsync(HttpMethod.Post, "/devices", new { name = "TV", location = location + "\U0001F600" });
 
         Assert.Equal(HttpStatusCode.Created, ok.StatusCode);
-        Assert.Equal(name, (await ReadAsync(ok)).GetProperty("name").GetString());
+        var created = await ReadAsync(ok);
+        Assert.Equal(name, created.GetProperty("name").GetString());
+        Assert.Equal(location, created.GetProperty("location").GetString());
         Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, locationTooLong.StatusCode);
+        Assert.True((await ReadAsync(locationTooLong)).GetProperty("errors").TryGetProperty("location", out _));
+    }
+
+    [Theory]
+    [InlineData("?q=TV%0A")]
+    [InlineData("?q=%0A")]
+    [InlineData("?location=Lobby%0A")]
+    public async Task Surrounding_whitespace_in_filters_is_trimmed_not_rejected(string query)
+    {
+        await using var api = await Api.StartAsync(postgres);
+        await api.CreateAsync(new { name = "TV", location = "Lobby" });
+
+        using var response = await api.SendAsync(HttpMethod.Get, "/devices" + query);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Single((await ReadAsync(response)).GetProperty("items").EnumerateArray());
     }
 
     [Theory]

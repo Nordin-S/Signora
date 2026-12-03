@@ -83,12 +83,12 @@ internal static class DeviceEndpoints
         }
 
         // PostgreSQL text cannot hold \0; the other control characters match no name or location.
-        if (q is not null && q.Any(char.IsControl))
+        if (q is not null && q.Trim().Any(char.IsControl))
         {
             errors["q"] = ["No control characters."];
         }
 
-        if (location is not null && location.Any(char.IsControl))
+        if (location is not null && location.Trim().Any(char.IsControl))
         {
             errors["location"] = ["No control characters."];
         }
