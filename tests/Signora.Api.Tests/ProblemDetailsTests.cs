@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Amazon.Runtime;
 using Amazon.S3;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -21,7 +22,9 @@ public sealed class ProblemDetailsTests
             new Dictionary<string, string[]> { ["name"] = ["Name is required."] }));
         api.MapPost("/things", (Thing thing) => thing);
         api.MapGet("/boom", string () => throw new InvalidOperationException("secret detail"));
-        api.MapGet("/storage-down", string () => throw new AmazonS3Exception("Error making request with Error Code Forbidden") { StatusCode = HttpStatusCode.Forbidden });
+        api.MapGet("/storage-denied", string () => throw new AmazonS3Exception("Error making request with Error Code Forbidden") { StatusCode = HttpStatusCode.Forbidden });
+        api.MapGet("/storage-busy", string () => throw new AmazonS3Exception("SlowDown") { StatusCode = HttpStatusCode.ServiceUnavailable });
+        app.MapDeviceApi().MapGet("/storage-busy", string () => throw new AmazonClientException("unreachable", new HttpRequestException("refused")));
         api.MapDelete("/in-use", () => TypedResults.Problem(
             statusCode: StatusCodes.Status409Conflict,
             title: "Resource is in use",
@@ -117,16 +120,40 @@ public sealed class ProblemDetailsTests
     }
 
     [Fact]
-    public async Task A_failing_object_store_is_503_storage_unavailable_without_exception_details()
+    public async Task A_transient_object_store_failure_is_503_storage_unavailable_with_Retry_After_on_the_management_host()
     {
         await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
         using var client = app.GetTestClient();
 
-        using var response = await client.GetAsync($"{TestApi.AppHost}/api/v1/storage-down", TestContext.Current.CancellationToken);
+        using var response = await client.GetAsync($"{TestApi.AppHost}/api/v1/storage-busy", TestContext.Current.CancellationToken);
 
         await ReadProblemAsync(response, HttpStatusCode.ServiceUnavailable, "storage_unavailable");
         Assert.Equal("5", Assert.Single(response.Headers.GetValues("Retry-After")));
         var raw = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
-        Assert.DoesNotContain("Forbidden", raw, StringComparison.Ordinal);
+        Assert.DoesNotContain("SlowDown", raw, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task On_the_device_host_storage_unavailable_has_no_Retry_After_so_the_agent_backs_off_by_itself()
+    {
+        await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync($"{TestApi.DeviceHost}/device/v1/storage-busy", TestContext.Current.CancellationToken);
+
+        await ReadProblemAsync(response, HttpStatusCode.ServiceUnavailable, "storage_unavailable");
+        Assert.False(response.Headers.Contains("Retry-After"));
+    }
+
+    [Fact]
+    public async Task A_client_or_configuration_error_of_the_object_store_stays_a_500()
+    {
+        await using var app = await TestApi.StartAsync(MapEndpoints, signedIn: true);
+        using var client = app.GetTestClient();
+
+        using var response = await client.GetAsync($"{TestApi.AppHost}/api/v1/storage-denied", TestContext.Current.CancellationToken);
+
+        await ReadProblemAsync(response, HttpStatusCode.InternalServerError, "internal_error");
+        Assert.False(response.Headers.Contains("Retry-After"));
     }
 }

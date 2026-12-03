@@ -505,7 +505,9 @@ Problem details (RFC 9457) with a stable machine-readable `code`:
 | 415 | `unsupported_media_type` (device `/logs`) |
 | 429 | `rate_limited` (includes `Retry-After`) |
 | 500 | `internal_error` (no exception details in the response; the `traceId` finds the log entry) |
-| 503 | `unavailable`, `storage_unavailable` (the S3 store failed or was unreachable during a request, for example a HEAD when publishing a release or completing an upload; nothing was changed, retry) (include `Retry-After`; devices back off, sync-protocol.md §2) |
+| 503 | `unavailable` (includes `Retry-After`; devices back off, sync-protocol.md §2) · `storage_unavailable` (see below) |
+
+`storage_unavailable` is a transient failure of the S3 store during a request: a network error or timeout, an S3 5xx, or 429/SlowDown. Nothing was changed, so the request can be repeated. The management host adds `Retry-After: 5`; the device host adds none, so the agent's own backoff applies (a fixed hint would have devices retry a 10 MiB log upload every few seconds). Every other store error stays `500 internal_error`, logged with the exception: 403 AccessDenied, NoSuchBucket, missing credentials, checksum or configuration errors. Wrong credentials must not look like "try again in a moment". This includes the first-HEAD 403 of a tunnelled Garage (#215): its fix is the Cloudflare Cache Rule in infrastructure.md §6.1, and until that rule exists the user gets the generic error once.
 
 `type` is always `https://signora.dev/errors/<code>`. An endpoint sets a specific `code`. Otherwise the status picks the generic one: the first code in its row, so any 400 without a specific code (malformed JSON included) is `validation_failed`. `traceId` is the bare 32-hex W3C trace ID, the same value the JSON logs carry in their `TraceId` scope.
 

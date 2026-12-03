@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Amazon.Runtime;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Signora.Api.Advertisements;
 using Signora.Api.Auth;
@@ -81,12 +80,12 @@ internal static class ApiSetup
         app.UseSecurityHeaders();
         app.UseExceptionHandler(new ExceptionHandlerOptions
         {
-            // Malformed bodies and oversized requests keep their 400/413; a failing object store is
-            // a 503 storage_unavailable (api-spec.md §5); everything else is a 500.
+            // Malformed bodies and oversized requests keep their 400/413; a transiently failing object
+            // store is a 503 storage_unavailable (api-spec.md §5); everything else is a 500.
             StatusCodeSelector = exception => exception switch
             {
                 BadHttpRequestException bad => bad.StatusCode,
-                AmazonServiceException or AmazonClientException => StatusCodes.Status503ServiceUnavailable,
+                _ when Problems.IsStorageUnavailable(exception) => StatusCodes.Status503ServiceUnavailable,
                 _ => StatusCodes.Status500InternalServerError,
             },
         });

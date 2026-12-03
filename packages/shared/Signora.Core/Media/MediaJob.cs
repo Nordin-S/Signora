@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using Amazon.Runtime;
 using Microsoft.Extensions.Logging;
+using Signora.Core.Storage;
 
 namespace Signora.Core.Media;
 
@@ -44,24 +45,7 @@ internal static partial class MediaJob
     /// SDK timeout. A 4xx is not one, and neither is a local disk error (a full scratch volume),
     /// which fails the job as internal_error.
     /// </summary>
-    public static bool IsTransientStorage(Exception e, CancellationToken ct)
-    {
-        for (var current = e; current is not null; current = current.InnerException)
-        {
-            switch (current)
-            {
-                case AmazonServiceException s:
-                    return s.StatusCode is 0 or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;
-                case HttpRequestException or SocketException:
-                    return true;
-                case OperationCanceledException when current == e:
-                    // An SDK or socket timeout, not our cancellation.
-                    return !ct.IsCancellationRequested;
-            }
-        }
-
-        return false;
-    }
+    public static bool IsTransientStorage(Exception e, CancellationToken ct) => ObjectStorage.IsTransientFailure(e, ct);
 
     /// <summary>A database error the provider marks transient (connection lost, server restarting).</summary>
     public static bool IsTransientDatabase(Exception e)

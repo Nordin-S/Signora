@@ -337,6 +337,7 @@ function DeleteAction({
 function deleteErrorText(error: unknown) {
   if (error instanceof ReleaseError) {
     if (error.status === 403) return 'Only platform administrators can delete releases.'
+    if (error.problem.code === 'storage_unavailable') return 'The file storage did not answer, so the release was not deleted. Try again in a moment.'
   }
   return error instanceof ApiError ? 'The release could not be deleted. Try again.' : 'The release could not be deleted. Check the connection and try again.'
 }

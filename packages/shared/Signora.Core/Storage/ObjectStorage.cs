@@ -61,12 +61,12 @@ public sealed class ObjectStorage : IDisposable
         try
         {
             var response = await Reachable(() => _client.GetObjectMetadataAsync(
-                new GetObjectMetadataRequest { BucketName = _bucket, Key = key }, cancellationToken));
+                new GetObjectMetadataRequest { BucketName = _bucket, Key = key }, cancellationToken), cancellationToken);
             return response.ContentLength;
         }
         catch (AmazonS3Exception e) when (e.StatusCode == HttpStatusCode.NotFound)
         {
-            if (!await Reachable(() => AmazonS3Util.DoesS3BucketExistV2Async(_client, _bucket)))
+            if (!await Reachable(() => AmazonS3Util.DoesS3BucketExistV2Async(_client, _bucket), cancellationToken))
             {
                 throw new InvalidOperationException($"Bucket {_bucket} does not exist.", e);
             }
@@ -78,7 +78,7 @@ public sealed class ObjectStorage : IDisposable
     /// <summary>Streams a local file to <paramref name="key"/>, replacing any object there.</summary>
     public async Task UploadAsync(string key, string filePath, string contentType, CancellationToken cancellationToken)
     {
-        await Reachable(() => _client.PutObjectAsync(PutRequest(key, contentType, filePath: filePath), cancellationToken));
+        await Reachable(() => _client.PutObjectAsync(PutRequest(key, contentType, filePath: filePath), cancellationToken), cancellationToken);
     }
 
     /// <summary>
@@ -87,7 +87,7 @@ public sealed class ObjectStorage : IDisposable
     /// </summary>
     public async Task UploadAsync(string key, Stream content, string contentType, CancellationToken cancellationToken)
     {
-        await Reachable(() => _client.PutObjectAsync(PutRequest(key, contentType, content: content), cancellationToken));
+        await Reachable(() => _client.PutObjectAsync(PutRequest(key, contentType, content: content), cancellationToken), cancellationToken);
     }
 
     private PutObjectRequest PutRequest(string key, string contentType, string? filePath = null, Stream? content = null) =>
@@ -116,11 +116,13 @@ public sealed class ObjectStorage : IDisposable
         var partial = $"{filePath}.{Guid.CreateVersion7():N}.part";
         try
         {
-            using (var response = await Reachable(() => _client.GetObjectAsync(
-                new GetObjectRequest { BucketName = _bucket, Key = key }, cancellationToken)))
+            await Reachable(async () =>
             {
+                using var response = await _client.GetObjectAsync(
+                    new GetObjectRequest { BucketName = _bucket, Key = key }, cancellationToken);
                 await response.WriteResponseStreamToFileAsync(partial, append: false, cancellationToken);
-            }
+                return 0;
+            }, cancellationToken);
 
             File.Move(partial, filePath, overwrite: true);
         }
@@ -133,27 +135,62 @@ public sealed class ObjectStorage : IDisposable
     /// <summary>Deletes <paramref name="key"/>. Deleting a missing object succeeds.</summary>
     public async Task DeleteAsync(string key, CancellationToken cancellationToken)
     {
-        await Reachable(() => _client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _bucket, Key = key }, cancellationToken));
+        await Reachable(() => _client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _bucket, Key = key }, cancellationToken), cancellationToken);
     }
 
     public void Dispose() => _client.Dispose();
 
     /// <summary>
-    /// The SDK lets a refused or reset connection escape as a raw <see cref="HttpRequestException"/>.
-    /// Every failure of the store then reaches callers as an <see cref="AmazonClientException"/>
-    /// (what the API maps to <c>503 storage_unavailable</c>, api-spec.md §5); the original stays as
-    /// its inner exception, so <c>MediaJob.IsTransientStorage</c> still sees it.
+    /// The SDK lets a refused or reset connection escape as a raw <see cref="HttpRequestException"/>
+    /// (or an <see cref="IOException"/> over a <see cref="SocketException"/>), and a timeout as a
+    /// <see cref="OperationCanceledException"/> the caller did not ask for. Those reach callers as an
+    /// <see cref="AmazonClientException"/> with the original as inner exception, so the API can tell a
+    /// failing store from its own errors (<see cref="IsTransientFailure"/>).
     /// </summary>
-    private static async Task<T> Reachable<T>(Func<Task<T>> operation)
+    private static async Task<T> Reachable<T>(Func<Task<T>> operation, CancellationToken cancellationToken)
     {
         try
         {
             return await operation();
         }
-        catch (Exception e) when (e is HttpRequestException or SocketException)
+        catch (Exception e) when (e is HttpRequestException or SocketException
+            || (e is IOException && Chain(e).Any(x => x is SocketException))
+            || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             throw new AmazonClientException("The object store could not be reached.", e);
         }
+    }
+
+    private static IEnumerable<Exception> Chain(Exception e)
+    {
+        for (var current = e; current is not null; current = current.InnerException)
+        {
+            yield return current;
+        }
+    }
+
+    /// <summary>
+    /// A failure worth retrying: a connection or HTTP failure, an SDK timeout (not the caller's
+    /// cancellation), or an S3 answer of 5xx or 429. A 4xx (403 AccessDenied, NoSuchBucket) and a
+    /// local error are not. The inner exceptions are searched, so what <c>Reachable</c> wrapped counts.
+    /// </summary>
+    public static bool IsTransientFailure(Exception e, CancellationToken cancellationToken)
+    {
+        foreach (var current in Chain(e))
+        {
+            switch (current)
+            {
+                case AmazonServiceException s:
+                    return s.StatusCode is 0 or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError;
+                case HttpRequestException or SocketException:
+                    return true;
+                case OperationCanceledException:
+                    // An SDK or socket timeout, not our cancellation.
+                    return !cancellationToken.IsCancellationRequested;
+            }
+        }
+
+        return false;
     }
 
     /// <remarks>

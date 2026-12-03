@@ -1,8 +1,13 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Web;
+using Amazon.Runtime;
+using Amazon.S3;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Signora.Core.Storage;
 using Signora.Testing;
 
@@ -12,6 +17,46 @@ namespace Signora.Core.Tests.Storage;
 public sealed class ObjectStorageTests(GarageFixture garage) : IClassFixture<GarageFixture>
 {
     private static readonly HttpClient Http = new();
+
+    [Fact]
+    public void Only_network_errors_timeouts_5xx_and_429_are_transient_failures()
+    {
+        var none = CancellationToken.None;
+        Assert.True(ObjectStorage.IsTransientFailure(new AmazonClientException("x", new IOException("reset", new SocketException())), none));
+        Assert.True(ObjectStorage.IsTransientFailure(new AmazonClientException("x", new HttpRequestException("refused")), none));
+        Assert.True(ObjectStorage.IsTransientFailure(new AmazonClientException("x", new TaskCanceledException("timeout")), none));
+        Assert.True(ObjectStorage.IsTransientFailure(new AmazonS3Exception("busy") { StatusCode = HttpStatusCode.ServiceUnavailable }, none));
+        Assert.True(ObjectStorage.IsTransientFailure(new AmazonS3Exception("slow") { StatusCode = HttpStatusCode.TooManyRequests }, none));
+        Assert.False(ObjectStorage.IsTransientFailure(new AmazonS3Exception("denied") { StatusCode = HttpStatusCode.Forbidden }, none));
+        Assert.False(ObjectStorage.IsTransientFailure(new AmazonClientException("bad credentials"), none));
+        Assert.False(ObjectStorage.IsTransientFailure(new IOException("No space left on device"), none));
+        using var cancelled = new CancellationTokenSource(0);
+        Assert.False(ObjectStorage.IsTransientFailure(new AmazonClientException("x", new TaskCanceledException()), cancelled.Token));
+    }
+
+    [Fact]
+    public async Task A_refused_connection_surfaces_as_an_AmazonClientException()
+    {
+        var settings = garage.Settings();
+        settings["Storage:ServiceUrl"] = "http://127.0.0.1:1";
+        using var storage = new ServiceCollection()
+            .AddSignoraStorage(new ConfigurationBuilder().AddInMemoryCollection(settings).Build())
+            .BuildServiceProvider()
+            .GetRequiredService<ObjectStorage>();
+
+        var failure = await Assert.ThrowsAsync<AmazonClientException>(() => storage.GetSizeAsync(NewKey(), Cancel));
+
+        Assert.True(ObjectStorage.IsTransientFailure(failure, Cancel));
+    }
+
+    [Fact]
+    public async Task The_callers_own_cancellation_is_not_wrapped()
+    {
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => garage.Storage.GetSizeAsync(NewKey(), cancelled.Token));
+    }
 
     [Fact]
     public async Task Presigned_put_uploads_the_object_and_head_reports_its_size()
