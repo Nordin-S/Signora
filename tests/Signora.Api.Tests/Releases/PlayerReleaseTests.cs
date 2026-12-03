@@ -147,6 +147,21 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
     }
 
     [Fact]
+    public async Task Publish_answers_503_storage_unavailable_when_the_store_cannot_be_reached_and_changes_nothing()
+    {
+        // Nothing listens on port 1: the HEAD fails to connect. Creating the release only presigns.
+        await using var world = await World.StartAsync(postgres, garage, storageUrl: "http://127.0.0.1:1");
+        var id = await world.CreateAsync(Bundle("2.1.0"));
+
+        using var response = await world.PostAsync($"{Path}/{id}/publish");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("storage_unavailable", (await response.Content.ReadFromJsonAsync<JsonElement>(Ct)).GetProperty("code").GetString());
+        await using var db = world.Db(platformAdmin: true);
+        Assert.Equal(PlayerReleaseStatus.Uploaded, (await db.PlayerReleases.SingleAsync(Ct)).Status);
+    }
+
+    [Fact]
     public async Task Publishing_makes_the_release_current_audits_it_without_organization_and_retires_the_previous_one()
     {
         await using var world = await World.StartAsync(postgres, garage);
@@ -357,7 +372,7 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
 
         public Guid UserId => tenant.User.Id;
 
-        public static async Task<World> StartAsync(PostgresFixture postgres, GarageFixture garage)
+        public static async Task<World> StartAsync(PostgresFixture postgres, GarageFixture garage, string? storageUrl = null)
         {
             var connectionString = await postgres.CreateDatabaseAsync();
             var organization = new Organization { Name = "Platform " + Guid.CreateVersion7().ToString("N")[^8..] };
@@ -383,6 +398,11 @@ public sealed class PlayerReleaseTests(PostgresFixture postgres, GarageFixture g
                     foreach (var (key, value) in garage.Settings())
                     {
                         builder.Configuration[key] = value;
+                    }
+
+                    if (storageUrl is not null)
+                    {
+                        builder.Configuration["Storage:ServiceUrl"] = storageUrl;
                     }
                 });
             return new World(app, garage, connectionString, new SeededTenant(organization, user, membership));

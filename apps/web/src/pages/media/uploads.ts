@@ -138,6 +138,8 @@ export function uploadErrorMessage(error: unknown) {
       return limit ? `The file is larger than the upload limit of ${formatSize(limit)}.` : 'The file is too large.'
     case 'upload_incomplete':
       return 'The file did not arrive complete. Try again.'
+    case 'storage_unavailable':
+      return 'The file storage did not answer. Try again in a moment.'
     case 'forbidden':
       return 'Your role cannot upload media.'
     case 'validation_failed':

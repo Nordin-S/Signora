@@ -80,10 +80,14 @@ internal static class ApiSetup
         app.UseSecurityHeaders();
         app.UseExceptionHandler(new ExceptionHandlerOptions
         {
-            // Malformed bodies and oversized requests keep their 400/413; everything else is a 500.
-            StatusCodeSelector = exception => exception is BadHttpRequestException bad
-                ? bad.StatusCode
-                : StatusCodes.Status500InternalServerError,
+            // Malformed bodies and oversized requests keep their 400/413; a transiently failing object
+            // store is a 503 storage_unavailable (api-spec.md §5); everything else is a 500.
+            StatusCodeSelector = exception => exception switch
+            {
+                BadHttpRequestException bad => bad.StatusCode,
+                _ when Problems.IsStorageUnavailable(exception) => StatusCodes.Status503ServiceUnavailable,
+                _ => StatusCodes.Status500InternalServerError,
+            },
         });
         app.UseStatusCodePages();
 

@@ -238,6 +238,18 @@ describe('System page', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Delete 1.3.0' })).not.toBeInTheDocument())
   })
 
+  it('tells the user to try again when the storage did not answer to a delete', async () => {
+    stubApi({
+      'GET /api/v1/system/player-releases': () => json({ items: [release({ id: 'u', version: '1.3.0' })], nextCursor: null }),
+      'DELETE /api/v1/system/player-releases/u': () => json({ status: 503, code: 'storage_unavailable' }, 503),
+    })
+    renderApp('/system')
+
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Delete 1.3.0' }))[0])
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete release' }))
+    expect(await screen.findByText(/file storage did not answer, so the release was not deleted/)).toBeInTheDocument()
+  })
+
   it('names the problem when deleting is refused', async () => {
     let listed = [release({ id: 'u', version: '1.3.0' })]
     stubApi({
@@ -277,6 +289,19 @@ describe('System page', () => {
     await userEvent.click((await screen.findAllByRole('button', { name: 'Publish 1.1.0' }))[0])
     await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Publish release' }))
     expect(await screen.findByText(/not in storage completely/)).toBeInTheDocument()
+  })
+
+  it('tells the user to try again when the file storage did not answer', async () => {
+    stubApi({
+      'GET /api/v1/system/player-releases': () => json({ items: [release()], nextCursor: null }),
+      'POST /api/v1/system/player-releases/0193a1c2-0000-7000-8000-000000000050/publish': () =>
+        json({ status: 503, code: 'storage_unavailable' }, 503),
+    })
+    renderApp('/system')
+
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Publish 1.1.0' }))[0])
+    await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Publish release' }))
+    expect(await screen.findByText(/file storage did not answer/)).toBeInTheDocument()
   })
 
   it('cancels a running upload when the page is left', async () => {

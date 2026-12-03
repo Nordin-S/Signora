@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using Amazon.Runtime;
 using Microsoft.AspNetCore.Http.HttpResults;
+using Signora.Api.Hosting;
 using Signora.Core.Deployments;
+using Signora.Core.Storage;
 
 namespace Signora.Api.Errors;
 
@@ -64,10 +67,40 @@ internal static class Problems
             detail: "A file of this deployment has been purged, so it cannot be deployed again.",
             extensions: new Dictionary<string, object?> { ["code"] = "media_purged" });
 
+    /// <summary>
+    /// A transient failure of the object store: a network error, a timeout, or an S3 5xx or 429. Wrong
+    /// credentials, a missing bucket and other client or configuration errors are not (500).
+    /// </summary>
+    public static bool IsStorageUnavailable(Exception exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is AmazonServiceException or AmazonClientException)
+            {
+                return ObjectStorage.IsTransientFailure(exception, CancellationToken.None);
+            }
+        }
+
+        return false;
+    }
+
     public static void Customize(ProblemDetailsContext context)
     {
         var problem = context.ProblemDetails;
         var status = problem.Status ?? context.HttpContext.Response.StatusCode;
+
+        if (context.Exception is { } failure && IsStorageUnavailable(failure))
+        {
+            // The object store failed or could not be reached (api-spec.md §5). Nothing of the
+            // exception goes into the response; the log entry has it. Devices get no Retry-After, so
+            // the agent's own backoff applies (a fixed hint would have it retry a log upload every few seconds).
+            problem.Extensions["code"] = "storage_unavailable";
+            problem.Detail = "The file storage is not available. Try again in a moment.";
+            if (!context.HttpContext.Request.Path.StartsWithSegments(RouteGroups.DevicePrefix))
+            {
+                context.HttpContext.Response.Headers.RetryAfter = "5";
+            }
+        }
 
         if (!problem.Extensions.TryGetValue("code", out var value) || value is not string { Length: > 0 } code)
         {
