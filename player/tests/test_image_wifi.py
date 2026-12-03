@@ -49,7 +49,7 @@ def test_overrides_user_values(tmp_path):
     conn = [ln.replace(" ", "") for ln in section(text, "connection")]
     for line in ("auth-retries=0", "autoconnect-retries=0", "autoconnect=true"):
         assert conn.count(line) == 1
-    assert len(conn) == 3
+    assert len(conn) == 4  # plus id
     assert section(text, "wifi-security").count("psk-flags=0") == 1
     assert "psk-flags=1" not in text
 
@@ -66,6 +66,38 @@ def test_missing_connection_section_is_created(tmp_path):
     f = tmp_path / "w.nmconnection"
     f.write_text("[wifi]\nssid=cafe\n")
     assert "auth-retries=0" in section(harden(f), "connection")
+
+
+def test_profile_stays_0600_and_is_named_signora_wifi(tmp_path):
+    f = tmp_path / "w.nmconnection"
+    f.write_text("[connection]\nid=HomeNet\n[wifi-security]\npsk=x\n")
+    f.chmod(0o600)
+    text = harden(f)
+    assert f.stat().st_mode & 0o777 == 0o600
+    assert section(text, "connection").count("id=signora-wifi") == 1
+    assert "id=HomeNet" not in text
+
+
+def test_canonical_section_names(tmp_path):
+    f = tmp_path / "w.nmconnection"
+    f.write_text(
+        "[connection]\nid=x\n[802-11-wireless]\nssid=a\n"
+        "[802-11-wireless-security]\npsk-flags=1\npsk=x\n"
+    )
+    text = harden(f)
+    assert "[wifi-security]" not in text
+    assert text.count("[802-11-wireless-security]") == 1
+    assert sorted(section(text, "802-11-wireless-security")) == ["psk-flags=0", "psk=x"]
+
+
+def test_crlf_keyfile(tmp_path):
+    f = tmp_path / "w.nmconnection"
+    f.write_bytes(b"[connection]\r\nid=x\r\nauth-retries=3\r\n[wifi-security]\r\npsk=x\r\n")
+    text = harden(f)
+    assert "\r" not in text
+    assert section(text, "connection").count("auth-retries=0") == 1
+    assert "auth-retries=3" not in text
+    assert "psk-flags=0" in section(text, "wifi-security")
 
 
 def test_retry_script_does_nothing_without_a_profile():

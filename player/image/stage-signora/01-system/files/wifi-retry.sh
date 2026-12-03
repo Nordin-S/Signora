@@ -2,7 +2,9 @@
 # Brings the Wi-Fi profile up again when NetworkManager has given up on it (player-spec.md
 # §2.4, #236). Run by signora-wifi-retry.timer every 60 s. Quiet and cheap: it exits at once
 # without a signora-wifi profile (Ethernet-only players), while NetworkManager is connecting
-# or connected, and while the radio is off. Backoff: after 3 failures only every 5th tick.
+# or connected, and while the radio is off. Backoff: after 3 failures in a row it tries only on every 5th tick
+# (about every 5 min); one attempt waits up to 45 s. The id comes from firstboot-wifi.sh, which
+# forces id=signora-wifi in the keyfile.
 set -u
 
 PROFILE=signora-wifi
