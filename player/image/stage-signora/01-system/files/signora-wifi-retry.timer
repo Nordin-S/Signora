@@ -1,0 +1,11 @@
+# player-spec.md §2.4. Image-provided, never updated by OTA.
+[Unit]
+Description=Signora Wi-Fi retry
+
+[Timer]
+OnBootSec=90
+OnUnitInactiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

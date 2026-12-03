@@ -1,0 +1,10 @@
+# player-spec.md §2.4. Image-provided, never updated by OTA.
+[Unit]
+Description=Signora Wi-Fi retry
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/signora/wifi-retry.sh
+TimeoutStartSec=60
