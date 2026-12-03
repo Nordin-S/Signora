@@ -55,6 +55,9 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
     [InlineData("""{"name": "TV", "rotation": 45}""", "rotation")]
     [InlineData("""{"name": "TV", "resolutionOverride": {"width": 100, "height": 720}}""", "resolutionOverride")]
     [InlineData("""{"name": "TV", "location": "LOCATION"}""", "location")]
+    [InlineData("""{"name": "TV\u0000"}""", "name")]
+    [InlineData("""{"name": "T\u0007V"}""", "name")]
+    [InlineData("""{"name": "TV", "location": "Lobby\u0000"}""", "location")]
     public async Task Invalid_devices_are_400(string body, string field)
     {
         await using var api = await Api.StartAsync(postgres);
@@ -65,6 +68,52 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
         var problem = await ReadAsync(response);
         Assert.Equal("validation_failed", problem.GetProperty("code").GetString());
         Assert.True(problem.GetProperty("errors").TryGetProperty(field, out _));
+    }
+
+    [Fact]
+    public async Task Names_and_locations_count_code_points_not_utf16_units()
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var name = string.Concat(Enumerable.Repeat("\U0001F600", 100));
+        var location = string.Concat(Enumerable.Repeat("\U0001F600", 200));
+
+        using var ok = await api.SendAsync(HttpMethod.Post, "/devices", new { name, location });
+        using var tooLong = await api.SendAsync(HttpMethod.Post, "/devices", new { name = name + "\U0001F600" });
+
+        Assert.Equal(HttpStatusCode.Created, ok.StatusCode);
+        Assert.Equal(name, (await ReadAsync(ok)).GetProperty("name").GetString());
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("""{"name": "TV\u0000"}""", "name")]
+    [InlineData("""{"location": "Lobby\u0000"}""", "location")]
+    [InlineData("""{"name": "T\u0007V"}""", "name")]
+    public async Task Patch_with_control_characters_is_400(string body, string field)
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var device = await api.CreateAsync(new { name = "TV" });
+
+        using var response = await api.SendAsync(HttpMethod.Patch, $"/devices/{device}", Json(body));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True((await ReadAsync(response)).GetProperty("errors").TryGetProperty(field, out _));
+    }
+
+    [Theory]
+    [InlineData("""{"name": "TV\u0000"}""", "name")]
+    [InlineData("""{"name": "TV", "location": "Lobby\u0000"}""", "location")]
+    public async Task A_claim_with_control_characters_is_400_and_keeps_the_code(string body, string field)
+    {
+        await using var api = await Api.StartAsync(postgres);
+        var pairing = await postgres.PairingAsync();
+
+        using var response = await api.SendAsync(HttpMethod.Post, "/devices/claim", Json(body.Replace("{", $$"""{"code": "{{pairing.Code}}", """, StringComparison.Ordinal)));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True((await ReadAsync(response)).GetProperty("errors").TryGetProperty(field, out _));
+        await using var db = api.Db();
+        Assert.Null((await db.DevicePairings.SingleAsync(p => p.Id == pairing.Id, Ct)).ClaimedAt);
     }
 
     /// <summary>Enums are names only (api-spec.md §2): an integer would reach the database's CHECK.</summary>
@@ -284,6 +333,9 @@ public sealed class DeviceEndpointsTests(PostgresFixture postgres)
     [InlineData("?limit=0", "limit")]
     [InlineData("?limit=201", "limit")]
     [InlineData("?cursor=nope", "cursor")]
+    [InlineData("?q=a%00b", "q")]
+    [InlineData("?q=a%07b", "q")]
+    [InlineData("?location=a%00b", "location")]
     public async Task Bad_list_parameters_are_400(string query, string field)
     {
         await using var api = await Api.StartAsync(postgres);

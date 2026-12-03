@@ -97,7 +97,7 @@ Roles are cumulative: Viewer < Editor < Administrator < Owner.
 
 | Method | Path | Min role | Description |
 | --- | --- | --- | --- |
-| GET | `/api/v1/devices` | Viewer | `?q&status&location&campaignId&limit&cursor`, sorted by name. `q` matches name or location (case-insensitive substring), `location` matches exactly. `status` takes several values, comma-separated or repeated: `online,degraded`. Default excludes `revoked`. |
+| GET | `/api/v1/devices` | Viewer | `?q&status&location&campaignId&limit&cursor`, sorted by name. `q` matches name or location (case-insensitive substring), `location` matches exactly. `q` and `location` with a control character are `400` on that field. `status` takes several values, comma-separated or repeated: `online,degraded`. Default excludes `revoked`. |
 | POST | `/api/v1/devices` | Admin | Create a pending device: `name, location, rotation, resolutionOverride, defaultFit` |
 | GET | `/api/v1/devices/{id}` | Viewer | Device detail |
 | PATCH | `/api/v1/devices/{id}` | Admin | Any field of create. Display changes (rotation, resolution override, default fit) re-resolve the desired manifest in the same transaction (D7): the open row is repointed to a new or reused manifest of its deployment and goes back to `pending`, or, if a waiting assignment exists, that assignment's deployment is re-resolved instead and the waiting row replaced. A rotation without renditions waits as a pending assignment and queues them (D26, sync-protocol.md §9). A device with no deployment only changes. Names and locations take no control characters and count code points. The device is locked, so `If-Match` is checked against the row that is written. |

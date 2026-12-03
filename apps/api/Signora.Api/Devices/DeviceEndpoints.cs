@@ -82,6 +82,17 @@ internal static class DeviceEndpoints
             errors["limit"] = [$"Must be between 1 and {MaxLimit}."];
         }
 
+        // PostgreSQL text cannot hold \0; the other control characters match no name or location.
+        if (q is not null && q.Any(char.IsControl))
+        {
+            errors["q"] = ["No control characters."];
+        }
+
+        if (location is not null && location.Any(char.IsControl))
+        {
+            errors["location"] = ["No control characters."];
+        }
+
         var after = cursor is null ? null : NameCursor.Parse(cursor);
         if (cursor is not null && after is null)
         {
