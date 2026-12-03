@@ -1,0 +1,22 @@
+[project]
+name = "signora-agent"
+version = "0.2.1"
+description = "Signora player agent: pairing, check-in, sync, cache, updates (player-spec.md §6)"
+requires-python = "==3.13.*"
+dependencies = [
+    "cryptography>=50.0.2",
+    "httpx>=0.28.1",
+    "psutil>=7.2.2",
+    "pydantic>=2.14.4",
+    "signora-common",
+]
+
+[project.scripts]
+signora-agent = "signora_agent.main:main"
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""

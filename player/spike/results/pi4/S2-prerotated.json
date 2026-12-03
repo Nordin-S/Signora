@@ -1,0 +1,29 @@
+{
+  "label": "S2-prerotated",
+  "mpv": "mpv v0.40.0",
+  "vo": "gpu",
+  "hwdec": "v4l2m2m",
+  "rotate": "0",
+  "seconds": 60.6,
+  "exit_code": -15,
+  "files": [
+    "media/portrait-12M.mp4"
+  ],
+  "hwdec_by_file": {
+    "portrait-12M.mp4": "v4l2m2m"
+  },
+  "frame_drops_total": 0,
+  "decoder_drops_total": 0,
+  "mistimed_total": 0,
+  "cpu_system_avg": 5.2,
+  "cpu_system_max": 6.0,
+  "cpu_mpv_avg": 17.6,
+  "temp_max": 57.4,
+  "rss_first_mb": 127.6,
+  "rss_last_mb": 141.0,
+  "fds_first": 44,
+  "fds_last": 46,
+  "throttled": [
+    "0x0"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "signora-web-openapi",
+  "private": true,
+  "description": "Generates src/api/schema.d.ts from packages/contracts/openapi.json. A package of its own: openapi-typescript prints with the TypeScript 5 compiler API, which TypeScript 7 (the app's compiler) no longer ships.",
+  "type": "module",
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Shared/Postgres.props" />
+  <Import Project="../Shared/Garage.props" />
+  <ItemGroup>
+    <PackageReference Include="Hangfire.PostgreSql" />
+    <PackageReference Include="Microsoft.Extensions.Configuration" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="Deployments/Golden/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../packages/shared/Signora.Core/Signora.Core.csproj" />
+  </ItemGroup>
+</Project>

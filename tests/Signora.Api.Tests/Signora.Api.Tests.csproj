@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Shared/Postgres.props" />
+  <Import Project="../Shared/Garage.props" />
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Testcontainers" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../apps/api/Signora.Api/Signora.Api.csproj" />
+  </ItemGroup>
+</Project>

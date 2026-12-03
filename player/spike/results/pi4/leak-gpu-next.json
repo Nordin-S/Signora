@@ -1,0 +1,29 @@
+{
+  "label": "leak-gpu-next",
+  "mpv": "mpv v0.40.0",
+  "vo": "gpu-next",
+  "hwdec": "v4l2m2m",
+  "rotate": "0",
+  "seconds": 30.3,
+  "exit_code": -15,
+  "files": [
+    "media/land-12M.mp4"
+  ],
+  "hwdec_by_file": {
+    "land-12M.mp4": "v4l2m2m"
+  },
+  "frame_drops_total": 2,
+  "decoder_drops_total": 0,
+  "mistimed_total": 0,
+  "cpu_system_avg": 7.9,
+  "cpu_system_max": 13.1,
+  "cpu_mpv_avg": 31.5,
+  "temp_max": 57.4,
+  "rss_first_mb": 135.2,
+  "rss_last_mb": 136.7,
+  "fds_first": 82,
+  "fds_last": 929,
+  "throttled": [
+    "0x0"
+  ]
+}

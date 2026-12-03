@@ -1,0 +1,11 @@
+# player-spec.md §2.1. mpv pulls the ffmpeg libraries; the bundle brings its own Python.
+mpv
+fonts-dejavu-core
+zstd
+polkitd
+ca-certificates
+# Boot splash and the read-only root (§2.2, §2.5); both live in the initramfs.
+plymouth
+overlayroot
+# The update guard (§5).
+jq

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Signora
+Description=Signora wallpaper, no text (player-spec.md §2.5)
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/signora
+ScriptFile=/usr/share/plymouth/themes/signora/signora.script

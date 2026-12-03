@@ -1,0 +1,7 @@
+<Project>
+  <!-- Import into a test project that needs object storage: the shared Garage fixture plus the dev Garage config. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)GarageFixture.cs" Link="Shared/GarageFixture.cs" />
+    <None Include="$(MSBuildThisFileDirectory)../../infrastructure/dev/garage.toml" Link="Storage/garage.toml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

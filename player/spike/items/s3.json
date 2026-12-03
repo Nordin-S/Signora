@@ -1,0 +1,13 @@
+[
+  {"file": "media/land.jpg", "fit": "contain", "background": "#000000", "seconds": 4},
+  {"file": "media/land-12M-10s.mp4", "fit": "contain", "background": "#000000"},
+  {"file": "media/small-4x3.jpg", "fit": "contain", "background": "#1e3a8a", "seconds": 4},
+  {"file": "media/small-4x3.jpg", "fit": "cover", "background": "#1e3a8a", "seconds": 4},
+  {"file": "media/small-4x3.jpg", "fit": "stretch", "background": "#1e3a8a", "seconds": 4},
+  {"file": "media/small-4x3.jpg", "fit": "native", "background": "#7f1d1d", "seconds": 4},
+  {"file": "media/alpha.png", "fit": "contain", "background": "#065f46", "seconds": 4},
+  {"file": "media/portrait-12M-10s.mp4", "fit": "contain", "background": "#1e3a8a"},
+  {"file": "media/portrait.jpg", "fit": "contain", "background": "#333333", "seconds": 4},
+  {"file": "media/portrait-12M-10s.mp4", "fit": "cover", "background": "#000000"},
+  {"file": "media/land-12M-10s.mp4", "fit": "stretch", "background": "#000000"}
+]

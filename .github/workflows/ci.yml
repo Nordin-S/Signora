@@ -1,0 +1,306 @@
+name: CI
+
+on:
+  # Every PR, including stacked PRs onto feature branches, so `gh pr checks` is never empty.
+  # No push run on dev: a PR merges only from an up-to-date base with green checks (CLAUDE.md →
+  # Git), so that run would repeat a result we already have and spend Actions minutes.
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  # PR runs share a group per branch, so a new push cancels the superseded run. Push runs get a
+  # group per commit: GitHub keeps only one pending run per group, so a shared group would drop
+  # queued pushes to dev/main and leave those commits without a result.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The runner: GitHub-hosted, or the repository variable CI_RUNNER (`self-hosted`: the owner's
+# machine while Actions minutes are used up, #173; infrastructure.md §11). On a self-hosted runner,
+# nothing may need sudo: the tools are installed, and the steps below only check them. Nor are
+# the action caches saved there: the machine keeps its own, and packing the user-wide uv cache for
+# upload outlasted the Player job's timeout.
+jobs:
+  # Which jobs this PR needs, from the files it changes. A job left out shows as skipped, which
+  # `gh pr checks` does not count as failing. Pushes (main) run everything, and so does any path
+  # not listed below, so a new top-level file can never skip a check by accident.
+  changes:
+    name: Changes
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      dotnet: ${{ steps.areas.outputs.dotnet }}
+      web: ${{ steps.areas.outputs.web }}
+      player: ${{ steps.areas.outputs.player }}
+      e2e: ${{ steps.areas.outputs.e2e }}
+    steps:
+      - id: areas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          dotnet=false web=false player=false e2e=false
+          if [ -z "$PR" ]; then
+            dotnet=true web=true player=true e2e=true
+          else
+            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+            while IFS= read -r f; do
+              case "$f" in
+                "") ;;
+                docs/*|*.md|.gitignore|art/*) ;;
+                player/*) player=true ;;
+                apps/web/*) web=true e2e=true ;;
+                packages/contracts/*) dotnet=true web=true e2e=true ;;
+                apps/api/*|apps/worker/*|packages/*|tests/*|infrastructure/*) dotnet=true e2e=true ;;
+                Signora.slnx|Directory.*.props|global.json|dotnet-tools.json|.editorconfig) dotnet=true e2e=true ;;
+                docker-compose.dev.yml|docker-compose.yml|.env.example|.env.production.example|.dockerignore) dotnet=true e2e=true ;;
+                *) dotnet=true web=true player=true e2e=true ;;  # incl. .github/: run everything
+              esac
+            done <<< "$files"
+          fi
+          { echo "dotnet=$dotnet"; echo "web=$web"; echo "player=$player"; echo "e2e=$e2e"; } | tee -a "$GITHUB_OUTPUT"
+
+  dotnet:
+    name: .NET
+    needs: changes
+    if: needs.changes.outputs.dotnet == 'true'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: ${{ runner.environment == 'github-hosted' }}
+          cache-dependency-path: "**/packages.lock.json"
+
+      - name: Restore
+        run: dotnet restore --locked-mode
+
+      - name: Format
+        run: dotnet format --verify-no-changes --no-restore
+
+      - name: Build
+        run: dotnet build --no-restore --configuration Release
+
+      # api-spec.md §1: the build regenerated the contract; any change means it was not committed.
+      - name: OpenAPI contract is committed
+        run: |
+          if [ -n "$(git status --porcelain -- packages/contracts)" ]; then
+            git add -N packages/contracts && git diff -- packages/contracts
+            echo "::error::packages/contracts is stale: build Signora.Api and commit the result."
+            exit 1
+          fi
+
+      # The media pipeline tests run the real tools (infrastructure.md §4.1, §4: zscale, vips >= 8.15).
+      - name: Install ffmpeg and libvips
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libvips-tools
+
+      - name: Check ffmpeg and libvips
+        run: |
+          ffmpeg -hide_banner -filters | grep -q zscale
+          # vips --version prints e.g. "vips-8.15.1"; fail below 8.15.
+          version=$(vips --version | sed -E 's/^vips-([0-9]+\.[0-9]+).*/\1/')
+          echo "libvips $version"
+          [ "$(printf '8.15\n%s\n' "$version" | sort -V | head -n1)" = "8.15" ]
+
+      # Production compose (infrastructure.md §3): valid, and nothing exposed on the host (OPS-2).
+      # Dummy secrets and settings; the images are built on the host, not here.
+      - name: Production compose file is valid
+        run: |
+          cp .env.production.example .env
+          echo SIGNORA_VERSION=v0.0.0 >> .env
+          mkdir secrets
+          for s in postgres_superuser_password postgres_owner_password postgres_app_password storage_secret_key oidc_client_secret cloudflare_tunnel_token; do echo dummy > "secrets/$s"; done
+          docker compose -f docker-compose.yml config -q
+          # No service publishes a port or uses the host network (OPS-2).
+          docker compose -f docker-compose.yml config --format json | python3 -c '
+          import json, sys
+          bad = [n for n, svc in json.load(sys.stdin)["services"].items() if svc.get("ports") or svc.get("network_mode") == "host"]
+          if bad:
+              sys.exit("::error::publishes a port or uses the host network: " + ", ".join(bad))
+          '
+
+      # Database tests start PostgreSQL with Testcontainers on the runner's Docker daemon.
+      - name: Test
+        run: dotnet test --no-build --configuration Release
+
+  web:
+    name: Web
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache-dependency-path: |
+            apps/web/package-lock.json
+            apps/web/tools/openapi/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: API types match the contract
+        run: |
+          npm run api:types
+          if [ -n "$(git status --porcelain -- src/api)" ]; then
+            git add -N src/api && git diff -- src/api
+            echo "::error::src/api/schema.d.ts is stale: run npm run api:types and commit the result."
+            exit 1
+          fi
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  player:
+    name: Player
+    needs: changes
+    if: needs.changes.outputs.player == 'true'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: player
+    env:
+      # Every uv command asserts that uv.lock is current instead of updating it.
+      UV_LOCKED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The same uv version as CLAUDE.md asks for locally. `uv sync` then installs the Python 3.13
+      # that player/.python-version pins.
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.8"
+          working-directory: player
+          enable-cache: ${{ runner.environment == 'github-hosted' }}
+          cache-dependency-glob: "**/uv.lock"
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check
+
+      - name: Format
+        run: uv run ruff format --check
+
+      # The renderer tests run the real mpv (tests/renderer/test_real_mpv.py; ffmpeg makes their
+      # videos) and lay out the screens with the DejaVu fonts the image ships. Without them those
+      # tests skip, so the check below fails the job instead of skipping silently.
+      - name: Install mpv, ffmpeg and DejaVu fonts
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg fonts-dejavu-core
+
+      - name: Check mpv, ffmpeg and fonts
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then test -d /usr/share/fonts/truetype/dejavu; fi
+          mpv --version | head -n1
+          ffmpeg -hide_banner -version | head -n1
+
+      - name: Test
+        run: uv run pytest
+
+  e2e:
+    name: End-to-end
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+          cache: ${{ runner.environment == 'github-hosted' }}
+          cache-dependency-path: "**/packages.lock.json"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      # Its system libraries need sudo: on a self-hosted runner they are already installed.
+      - name: Install Chromium
+        run: npx playwright install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} chromium
+
+      # The worker processes the media tests' uploads (playwright.config.ts), and the tests make
+      # their fixtures with ffmpeg. The same check as the .NET job: zscale and vips >= 8.15.
+      - name: Install ffmpeg and libvips
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libvips-tools
+
+      - name: Check ffmpeg and libvips
+        run: |
+          ffmpeg -hide_banner -filters | grep -q zscale
+          version=$(vips --version | sed -E 's/^vips-([0-9]+\.[0-9]+).*/\1/')
+          echo "libvips $version"
+          [ "$(printf '8.15\n%s\n' "$version" | sort -V | head -n1)" = "8.15" ]
+
+      # Dev dependencies (docker-compose.dev.yml), a fresh migrated database, then both projects
+      # (phone, desktop) against the API and the SPA build (apps/web/e2e/environment.ts).
+      # On the owner's machine (#173): the main checkout's dev stack (SIGNORA_DEV_STACK_ROOT, else
+      # this checkout would start a second signora-dev project over it), under the lock that local
+      # runs and agents take (CLAUDE.md → Parallel agents). Both come from the runner's .env.
+      - name: End-to-end tests
+        run: |
+          if [ -n "${SIGNORA_E2E_LOCK:-}" ]; then
+            flock "$SIGNORA_E2E_LOCK" npm run e2e
+          else
+            npm run e2e
+          fi
+
+      - name: Upload traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            apps/web/playwright-report/
+            apps/web/test-results/
+          retention-days: 14

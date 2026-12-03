@@ -1,0 +1,21 @@
+[project]
+name = "signora-renderer"
+version = "0.2.1"
+description = "Signora player renderer: supervises mpv and plays the active deployment (player-spec.md §7)"
+requires-python = "==3.13.*"
+dependencies = [
+    "pillow>=13.0.0",
+    "pydantic>=2.14.4",
+    "segno>=1.6.6",
+    "signora-common",
+]
+
+[project.scripts]
+signora-renderer = "signora_renderer.main:main"
+
+[build-system]
+requires = ["uv_build>=0.11.8,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""

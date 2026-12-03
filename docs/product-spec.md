@@ -101,7 +101,7 @@ Recommended
 | ORM | Entity Framework Core |
 | Background jobs | Hangfire or equivalent |
 | Media processing | FFmpeg / ffprobe in the worker: validation, transcoding, thumbnails |
-| Media storage | Cloudflare R2 via the S3 API; any S3-compatible store (e.g. MinIO) when fully self-hosted |
+| Media storage | Cloudflare R2 via the S3 API; any S3-compatible store (e.g. Garage) when fully self-hosted |
 | Ingress | Cloudflare Tunnel |
 | Authentication | OIDC / Authentik / compatible identity provider |
 | Device player | Python |
@@ -198,7 +198,7 @@ Each Raspberry Pi must have its own unique identity.
 The device lifecycle should be:
 
 1. A generic player image with no secrets boots, and the agent generates an Ed25519 key pair. The private key never leaves the device.
-2. The agent calls the unauthenticated pairing endpoint and receives a short pairing code (8 characters, 15-minute expiry), which the TV displays full-screen.
+2. The agent calls the unauthenticated pairing endpoint and receives a short pairing code (8 characters, 15-minute expiry). The TV displays it full-screen alongside a QR code that opens the claim page with the code pre-filled, so an installer at the screen can claim it from a phone without typing.
 3. An administrator enters the code in ScreenPilot Cloud and gives the device a name, location and organization.
 4. The backend binds the device's public key to the new device record.
 5. The agent obtains short-lived access tokens (15 minutes) by signing a server challenge with its private key, and sends them with every API request.
@@ -449,7 +449,7 @@ The player should:
 5. Continue looping indefinitely.
 6. Skip an item that fails to play, report the error, and continue with the next item.
 7. Report playback status to the backend.
-8. Show the organization's fallback screen (logo or black) when the playlist is empty or every item fails; never show a desktop, terminal or error dialog.
+8. Show the organization's fallback screen when the playlist is empty or every item fails: the organization's own image, or by default the Signora wallpaper, which the organization can replace in its settings; never show a desktop, terminal or error dialog.
 9. Before pairing, show the pairing code; after pairing but before the first deployment, show an idle screen with the device name.
 
 The playlist should support item-level overrides without modifying the underlying advertisement.
@@ -913,6 +913,8 @@ The web application should be organized around a simple administrative workflow.
 
 Primary navigation: Dashboard · Devices · Media Library · Advertisements · Playlists · Campaigns · Settings.
 
+On the phone tab bar, Media Library is shortened to "Media" to fit the tab width (§15.7).
+
 ### **15.2 Dashboard**
 
 The dashboard should display:
@@ -973,6 +975,40 @@ The deployment page should display:
 - Devices failed.
 - Current active deployment per device.
 
+### **15.7 Responsive, mobile-first UI**
+
+The dashboard is built **mobile-first**: styles start at phone width and enhance upward. It must be **fully usable on both phones and desktop**. No feature is desktop-only, but each task has a primary form factor.
+
+Primary on phone. These must be fast and comfortable one-handed at 360 px:
+
+- Claim a device from the TV's pairing screen (scan the QR code or type the code).
+- Check device status, health and what is playing.
+- Reboot, request logs, or revoke a device.
+- See dashboard alerts and failed syncs.
+- Deploy an existing campaign to selected devices.
+- Upload a photo or video from the camera roll.
+
+Primary on desktop. These must still work on a phone, but are optimized for a large screen:
+
+- Playlist editing with drag-and-drop ordering.
+- Bulk device selection and bulk changes.
+- Large media uploads and library management.
+- Audit log and deployment history.
+
+UI rules:
+
+| Rule | Requirement |
+| --- | --- |
+| Widths | Works from 360 px to 2560 px with no horizontal page scroll; tested at 360, 768, 1280 and 1920 px |
+| Navigation | Bottom tab bar or drawer on small screens, sidebar from `lg` up |
+| Tables | Become card lists below `md`; sorting and filters stay available |
+| Touch | Touch targets at least 44×44 px; no hover-only actions or information |
+| Drag-and-drop | Works with touch, mouse and keyboard; "move up/down" fallback controls |
+| Input | Correct mobile keyboards (`inputmode`, `autocomplete`); the pairing code field accepts lowercase, dashes and spaces |
+| Media | Previews and thumbnails sized for the viewport; uploads show progress and survive screen lock where the browser allows |
+| Performance | Usable on a mid-range phone over 4G: initial route JS under 200 KB gzipped; lists paginated |
+| Accessibility | WCAG 2.2 AA contrast and focus visibility; all actions reachable by keyboard |
+
 ## **16. Non-functional requirements**
 
 These requirements are important for ensuring the product is reliable in production.
@@ -985,6 +1021,7 @@ These requirements are important for ensuring the product is reliable in product
 | Authorization | Role-based access control |
 | Tenant isolation | No cross-organization data access |
 | Performance | Dashboard API responses generally under 500 ms |
+| Usability | Mobile-first responsive dashboard, fully usable on phone and desktop (15.7) |
 | Scalability | Support hundreds of devices initially |
 | Reliability | Automatic player restart on crash |
 | Storage | Media integrity verification |
@@ -1113,6 +1150,15 @@ Must have
 - Playback analytics.
 - Improved device diagnostics.
 - Emergency content override.
+- Multiple screens per player and synchronized playback (see below).
+
+#### **Multiple screens and video walls (direction, not committed)**
+
+Raised during the M4 demo (#123). Nothing in the MVP is built for these; this records the direction so the MVP does not build against it.
+
+- **Independent screens on one player:** the Pi 4 and Pi 5 have two HDMI outputs, and one box driving two TVs (for example a menu board and a promotion screen) halves the hardware. The renderer would run one mpv per connector. The data model would change from "a device is one screen" to "a device has one or more screens", with deployments, rotation, status and proof of play per screen; existing devices get one screen each. Whether the boards can decode two videos at once is open: spike #140.
+- **Loose synchronized playback across players:** players showing the same deployment play the same item at the same moment. The manifest carries a fixed start time and each player computes its position in the loop from its NTP-synced clock, with no player-to-player traffic, so it works offline. Items line up within about a frame to a few hundred milliseconds: enough for a row of screens in a shop, not for a video wall. A skipped item keeps its time slot, and a device without a synced clock does not take part.
+- **Video walls:** one picture split across screens. Signora does not synchronize players frame by frame for this. Instead one player plays the whole picture, and the displays' own video-wall (tiling) mode or a video-wall controller splits it. This already works with the MVP; at most it needs a "wall" hint for content resolution.
 
 ### **Phase 3 — Commercial platform**
 
@@ -1132,8 +1178,8 @@ The MVP should not be considered complete until these scenarios work.
 #### **Device onboarding**
 
 - [ ] Administrator creates a device.
-- [ ] Device shows a pairing code on its screen.
-- [ ] Administrator claims the device with that code.
+- [ ] Device shows a pairing code and a QR code on its screen.
+- [ ] Administrator claims the device with that code, by typing it or by scanning the QR code on a phone.
 - [ ] Device appears online in the dashboard.
 - [ ] Administrator can revoke the device.
 - [ ] Revoked device can no longer synchronize once its current token expires (at most 15 minutes).
@@ -1181,6 +1227,12 @@ The MVP should not be considered complete until these scenarios work.
 
 - A new player release installs remotely without a site visit.
 - A release that fails its post-start health check rolls back automatically.
+
+#### **Responsive UI**
+
+- [ ] Every phone-primary task in 15.7 completes at 360 px width on a touch device.
+- [ ] Every desktop-primary task in 15.7 is possible at 360 px width.
+- [ ] No page scrolls horizontally at 360 px.
 
 #### **Security**
 
@@ -1304,11 +1356,11 @@ This proves the entire product architecture before investing in advanced feature
 
 | Question | Why it matters | Proposed default |
 | --- | --- | --- |
-| Renderer: mpv / GStreamer or Chromium? | The video decode path differs between Pi 4 and Pi 5 | mpv; confirm after a one-week playback spike on both boards |
+| Renderer: mpv / GStreamer or Chromium? | The video decode path differs between Pi 4 and Pi 5 | mpv. Confirmed on the Pi 4 by the playback spike (#13) with a zero-copy profile (player-spec §7.2); GStreamer `kmssink` also passed as the control. Pi 5 pending (#29). Rotation happens on the server (blueprint D26) |
 | 4K content in the MVP? | Needs HEVC renditions and Pi 5 hardware | No; 1080p only |
 | Device groups in the MVP? | Group targeting needs assignment precedence rules (9.4) | No; explicit device selection, groups in Phase 2 |
 | Who builds and flashes SD images? | Decides provisioning tooling | One generic signed image with no per-device secrets |
 | Proof-of-play retention | Storage cost versus advertiser reporting | 13 months |
-| Fully self-hosted media option? | R2 ties the media plane to Cloudflare | Code against the S3 API; R2 by default, MinIO supported |
+| Fully self-hosted media option? | R2 ties the media plane to Cloudflare | Code against the S3 API; R2 by default, Garage supported (blueprint D25) |
 
 Next documents, in order: PostgreSQL schema, OpenAPI contract, player state machine, security threat model, then the epic and story breakdown.
