@@ -71,7 +71,7 @@ internal static partial class AdvertisementEndpoints
         }
 
         // PostgreSQL text cannot hold \0; the other control characters match no name.
-        if (q is not null && q.Any(char.IsControl))
+        if (q is not null && q.Trim().Any(char.IsControl))
         {
             errors["q"] = ["No control characters."];
         }
