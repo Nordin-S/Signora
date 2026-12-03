@@ -45,6 +45,7 @@ fi
 #    partition left on the card by an earlier flash (flashing writes only the image's
 #    partitions) is formatted, never reused.
 . /usr/lib/signora/firstboot-partitions.sh
+. /usr/lib/signora/firstboot-wifi.sh
 root=$(findmnt -n -o SOURCE /)
 disk=/dev/$(lsblk -n -d -o PKNAME "$root")
 [ "$(cat "/sys/class/block/${root#/dev/}/partition")" = 2 ] || { log "root is not partition 2 ($root)"; exit 1; }
@@ -146,6 +147,7 @@ if [ -f "$CONF/wifi.nmconnection" ]; then
 	log "importing wifi.nmconnection"
 	profile=$DATA/system/nm-connections/signora-wifi.nmconnection
 	install -o root -g root -m 0600 "$CONF/wifi.nmconnection" "$profile.tmp"
+	harden_wifi_keyfile "$profile.tmp"
 	sync "$profile.tmp"
 	mv -f "$profile.tmp" "$profile"
 	sync "$DATA/system/nm-connections"

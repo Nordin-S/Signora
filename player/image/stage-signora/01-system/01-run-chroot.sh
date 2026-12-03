@@ -34,4 +34,4 @@ systemctl mask getty@tty1.service
 # A keyboard cannot reboot the player (security.md PHYS-3, #166).
 systemctl mask ctrl-alt-del.target
 systemctl enable signora-firstboot.service signora-agent.service signora-renderer.service \
-	signora-update-guard.service
+	signora-update-guard.service signora-wifi-retry.timer
