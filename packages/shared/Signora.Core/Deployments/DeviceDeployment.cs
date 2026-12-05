@@ -51,9 +51,9 @@ internal sealed class DeviceDeploymentConfiguration : IEntityTypeConfiguration<D
             t.HasCheckConstraint(
                 "device_deployment_status_check",
                 "status IN ('pending','downloading','staged','active','failed')"));
+        // The SQL default lives only in the database (database-schema.md): re-add it by hand in any migration that alters this column.
         e.Property(d => d.Status)
-            .HasConversion<SnakeCaseEnumConverter<DeviceDeploymentStatus>>()
-            .HasDefaultValueSql("'pending'");
+            .HasConversion<SnakeCaseEnumConverter<DeviceDeploymentStatus>>();
         e.Property(d => d.AssignedAt).HasDefaultValueSql("now()");
         e.Property(d => d.StatusAt).HasDefaultValueSql("now()");
         e.HasOne<Organization>().WithMany().HasForeignKey(d => d.OrganizationId)

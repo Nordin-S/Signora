@@ -37,9 +37,9 @@ internal sealed class DevicePendingAssignmentConfiguration : IEntityTypeConfigur
         e.ToTable("device_pending_assignment", t =>
             t.HasCheckConstraint("device_pending_assignment_status_check", "status IN ('preparing','failed')"));
         e.HasKey(a => a.DeviceId);
+        // The SQL default lives only in the database (database-schema.md): re-add it by hand in any migration that alters this column.
         e.Property(a => a.Status)
-            .HasConversion<SnakeCaseEnumConverter<PendingAssignmentStatus>>()
-            .HasDefaultValueSql("'preparing'");
+            .HasConversion<SnakeCaseEnumConverter<PendingAssignmentStatus>>();
         e.Property(a => a.AssignedAt).HasDefaultValueSql("now()");
         e.HasOne<Device>().WithOne().HasForeignKey<DevicePendingAssignment>(a => a.DeviceId)
             .OnDelete(DeleteBehavior.Cascade).HasConstraintName("device_pending_assignment_device_id_fkey");

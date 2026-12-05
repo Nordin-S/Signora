@@ -31,11 +31,16 @@ public sealed class ConnectionStringTests
     }
 
     [Fact]
-    public void Connection_string_is_used_as_is_without_a_password_file()
+    public void Connection_string_is_kept_without_a_password_file_and_never_probes_for_gssapi()
     {
         const string connectionString = "Host=localhost;Database=signora;Username=signora_app;Password=dev";
 
-        Assert.Equal(connectionString, DatabaseSetup.GetConnectionString(Configuration(new() { ["ConnectionStrings:Signora"] = connectionString })));
+        var builder = new NpgsqlConnectionStringBuilder(
+            DatabaseSetup.GetConnectionString(Configuration(new() { ["ConnectionStrings:Signora"] = connectionString })));
+
+        Assert.Equal("dev", builder.Password);
+        Assert.Equal("localhost", builder.Host);
+        Assert.Equal(GssEncryptionMode.Disable, builder.GssEncryptionMode);
     }
 
     [Fact]

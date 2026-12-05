@@ -84,9 +84,9 @@ internal sealed class MediaAssetConfiguration : IEntityTypeConfiguration<MediaAs
                 "status IN ('uploading','processing','ready','failed')");
         });
         e.Property(a => a.Kind).HasConversion<SnakeCaseEnumConverter<MediaKind>>();
+        // The SQL default lives only in the database (database-schema.md): re-add it by hand in any migration that alters this column.
         e.Property(a => a.Status)
-            .HasConversion<SnakeCaseEnumConverter<MediaAssetStatus>>()
-            .HasDefaultValueSql("'uploading'");
+            .HasConversion<SnakeCaseEnumConverter<MediaAssetStatus>>();
         e.Property(a => a.Probe).HasColumnType("jsonb");
         e.HasOne<Organization>().WithMany().HasForeignKey(a => a.OrganizationId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("media_asset_organization_id_fkey");
