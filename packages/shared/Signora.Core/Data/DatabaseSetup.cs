@@ -23,17 +23,16 @@ public static class DatabaseSetup
             throw new InvalidOperationException("ConnectionStrings:Signora is not configured.");
         }
 
+        // Npgsql probes for libgssapi_krb5 on every connection unless GSS encryption is off, and logs an error
+        // where the library is missing (the api image). We never use Kerberos.
+        var builder = new NpgsqlConnectionStringBuilder(connectionString) { GssEncryptionMode = GssEncryptionMode.Disable };
         var passwordFile = configuration["Database:PasswordFile"];
-        if (string.IsNullOrEmpty(passwordFile))
+        if (!string.IsNullOrEmpty(passwordFile))
         {
-            return connectionString;
+            // Secret files usually end with a newline.
+            builder.Password = File.ReadAllText(passwordFile).TrimEnd('\r', '\n');
         }
 
-        // Secret files usually end with a newline.
-        var builder = new NpgsqlConnectionStringBuilder(connectionString)
-        {
-            Password = File.ReadAllText(passwordFile).TrimEnd('\r', '\n'),
-        };
         return builder.ConnectionString;
     }
 

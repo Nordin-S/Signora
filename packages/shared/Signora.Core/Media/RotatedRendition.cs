@@ -65,8 +65,7 @@ internal sealed class RotatedRenditionConfiguration : IEntityTypeConfiguration<R
                 "status <> 'ready' OR (storage_key IS NOT NULL AND checksum_sha256 IS NOT NULL AND size_bytes IS NOT NULL)");
         });
         e.Property(r => r.Status)
-            .HasConversion<SnakeCaseEnumConverter<RotationStatus>>()
-            .HasDefaultValueSql("'queued'");
+            .HasConversion<SnakeCaseEnumConverter<RotationStatus>>();
         e.Property(r => r.Attempts).HasDefaultValueSql("0");
         e.HasOne<Organization>().WithMany().HasForeignKey(r => r.OrganizationId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("rotated_rendition_organization_id_fkey");

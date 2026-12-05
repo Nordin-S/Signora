@@ -85,8 +85,7 @@ internal sealed class MediaAssetConfiguration : IEntityTypeConfiguration<MediaAs
         });
         e.Property(a => a.Kind).HasConversion<SnakeCaseEnumConverter<MediaKind>>();
         e.Property(a => a.Status)
-            .HasConversion<SnakeCaseEnumConverter<MediaAssetStatus>>()
-            .HasDefaultValueSql("'uploading'");
+            .HasConversion<SnakeCaseEnumConverter<MediaAssetStatus>>();
         e.Property(a => a.Probe).HasColumnType("jsonb");
         e.HasOne<Organization>().WithMany().HasForeignKey(a => a.OrganizationId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("media_asset_organization_id_fkey");

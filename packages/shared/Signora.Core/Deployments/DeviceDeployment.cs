@@ -52,8 +52,7 @@ internal sealed class DeviceDeploymentConfiguration : IEntityTypeConfiguration<D
                 "device_deployment_status_check",
                 "status IN ('pending','downloading','staged','active','failed')"));
         e.Property(d => d.Status)
-            .HasConversion<SnakeCaseEnumConverter<DeviceDeploymentStatus>>()
-            .HasDefaultValueSql("'pending'");
+            .HasConversion<SnakeCaseEnumConverter<DeviceDeploymentStatus>>();
         e.Property(d => d.AssignedAt).HasDefaultValueSql("now()");
         e.Property(d => d.StatusAt).HasDefaultValueSql("now()");
         e.HasOne<Organization>().WithMany().HasForeignKey(d => d.OrganizationId)

@@ -381,6 +381,16 @@ docker compose ps                             # api healthy, migrate exited 0
 - During an API restart (seconds), devices see connection errors and back off. Screens are unaffected.
 - Rollback: set the previous `SIGNORA_VERSION` in `.env` and run `up -d`. The previous tag's images are still on the host (do not `docker image prune` them away), so nothing is rebuilt. Additive migrations make that safe. Restore from backup only for a bad destructive migration.
 
+### Host setup: UDP buffers for cloudflared
+
+`cloudflared` speaks QUIC and wants a 7 MiB UDP receive buffer; Debian's default `net.core.rmem_max` is 212992, so it logs `failed to sufficiently increase receive buffer size`. Raise the limit on the host (a container cannot, and compose is not the place for it) with a drop-in, once per VM:
+
+```bash
+printf 'net.core.rmem_max=7500000\nnet.core.wmem_max=7500000\n' | sudo tee /etc/sysctl.d/90-signora-quic.conf
+sudo sysctl --system
+sysctl net.core.rmem_max net.core.wmem_max       # both 7500000; then `docker compose restart cloudflared`
+```
+
 ### Platform admin
 
 The bootstrap owner (`Bootstrap__OwnerEmail`) is created with `app_user.is_platform_admin = true` and sees the System page (player releases). In a self-hosted install that user is the platform operator. No other API code path sets the flag, and there is no endpoint or UI for it (security.md REL-7). An install bootstrapped before this change (or a second operator) is granted, or revoked, by SQL by an operator (as the owner role):

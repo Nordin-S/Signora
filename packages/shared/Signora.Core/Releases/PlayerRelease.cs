@@ -60,8 +60,7 @@ internal sealed class PlayerReleaseConfiguration : IEntityTypeConfiguration<Play
             t.HasCheckConstraint("player_release_status_check", "status IN ('uploaded','current','retired')");
         });
         e.Property(r => r.Status)
-            .HasConversion<SnakeCaseEnumConverter<PlayerReleaseStatus>>()
-            .HasDefaultValueSql("'uploaded'");
+            .HasConversion<SnakeCaseEnumConverter<PlayerReleaseStatus>>();
         e.HasIndex(r => r.Version).IsUnique().HasDatabaseName("player_release_version_key");
         // At most one current release (database-schema.md §2.9). The doc's index is over the constant
         // (true); EF cannot model an expression index, so the migration creates it by hand.

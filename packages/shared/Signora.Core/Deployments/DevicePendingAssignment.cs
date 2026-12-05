@@ -38,8 +38,7 @@ internal sealed class DevicePendingAssignmentConfiguration : IEntityTypeConfigur
             t.HasCheckConstraint("device_pending_assignment_status_check", "status IN ('preparing','failed')"));
         e.HasKey(a => a.DeviceId);
         e.Property(a => a.Status)
-            .HasConversion<SnakeCaseEnumConverter<PendingAssignmentStatus>>()
-            .HasDefaultValueSql("'preparing'");
+            .HasConversion<SnakeCaseEnumConverter<PendingAssignmentStatus>>();
         e.Property(a => a.AssignedAt).HasDefaultValueSql("now()");
         e.HasOne<Device>().WithOne().HasForeignKey<DevicePendingAssignment>(a => a.DeviceId)
             .OnDelete(DeleteBehavior.Cascade).HasConstraintName("device_pending_assignment_device_id_fkey");

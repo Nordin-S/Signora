@@ -68,8 +68,7 @@ internal sealed class DeviceCommandConfiguration : IEntityTypeConfiguration<Devi
         });
         e.Property(c => c.Type).HasConversion<SnakeCaseEnumConverter<DeviceCommandType>>();
         e.Property(c => c.Status)
-            .HasConversion<SnakeCaseEnumConverter<DeviceCommandStatus>>()
-            .HasDefaultValueSql("'pending'");
+            .HasConversion<SnakeCaseEnumConverter<DeviceCommandStatus>>();
         e.Property(c => c.Payload).HasColumnType("jsonb").HasDefaultValueSql("'{}'");
         e.Property(c => c.Result).HasColumnType("jsonb");
         e.HasOne<Organization>().WithMany().HasForeignKey(c => c.OrganizationId)

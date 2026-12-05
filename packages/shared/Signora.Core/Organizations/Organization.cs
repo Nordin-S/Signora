@@ -46,8 +46,7 @@ internal sealed class OrganizationConfiguration : IEntityTypeConfiguration<Organ
                 "default_background_color ~ '^#[0-9a-f]{6}$'");
         });
         e.Property(o => o.DefaultFit)
-            .HasConversion<SnakeCaseEnumConverter<Fit>>()
-            .HasDefaultValueSql("'contain'");
+            .HasConversion<SnakeCaseEnumConverter<Fit>>();
         e.Property(o => o.DefaultBackgroundColor).HasDefaultValueSql("'#000000'");
         e.HasOne<MediaAsset>().WithMany().HasForeignKey(o => o.FallbackAssetId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("organization_fallback_asset_id_fkey");
