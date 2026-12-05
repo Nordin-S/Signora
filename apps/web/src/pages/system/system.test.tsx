@@ -217,6 +217,31 @@ describe('System page', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('recorded but not published')
   })
 
+  it('shows only the transfer error after a failed PUT, and the warning again once files are picked anew (#216)', async () => {
+    let listed = [] as PlayerRelease[]
+    stubApi({
+      'GET /api/v1/system/player-releases': () => json({ items: listed, nextCursor: null }),
+      'POST /api/v1/system/player-releases': () => {
+        listed = [release({ id: 'new', version: '1.2.0' })]
+        return json({ release: listed[0], upload: { method: 'PUT', url: 'http://localhost:9000/b/k', headers: {}, expiresAt: '2026-12-01T12:00:00.000Z' } }, 201)
+      },
+    })
+    renderApp('/system')
+
+    await pickFiles(manifestFor())
+    await screen.findByText(/the bundle matches release\.json/)
+    await userEvent.click(screen.getByRole('button', { name: 'Upload release' }))
+    await waitFor(() => expect(FakeXhr.instances).toHaveLength(1))
+    act(() => FakeXhr.instances[0].finish(403))
+
+    expect(await screen.findByText(/recorded but not published/)).toBeInTheDocument()
+    await screen.findAllByRole('button', { name: 'Delete 1.2.0' }) // the list has refreshed
+    expect(screen.queryByText(/already exists/)).not.toBeInTheDocument()
+
+    await pickFiles(manifestFor())
+    expect(await screen.findByText(/Version 1\.2\.0 already exists/)).toBeInTheDocument()
+  })
+
   it('deletes an unpublished release after a confirmation, and offers no delete for a published one', async () => {
     let listed = [release({ id: 'u', version: '1.3.0' }), release({ id: 'c', version: '1.2.0', status: 'current' }), release({ id: 'r', version: '1.1.0', status: 'retired' })]
     stubApi({
