@@ -51,7 +51,8 @@ The file is `docker-compose.yml` at the repository root; read it there rather th
 - `x-app` (api, worker) and `x-hardened` (every container the project builds or runs except `postgres`): `read_only`, `tmpfs: [/tmp]`, `no-new-privileges`, `cap_drop: [ALL]`, `json-file` log rotation. The three images run as the non-root `app` user, `cloudflared` as its own non-root user.
 - The `api` keeps its ASP.NET Core Data Protection key ring in PostgreSQL (`data_protection_key`, database-schema.md §2.10), not on its read-only filesystem and not in a volume: sessions, OIDC login state and antiforgery tokens survive a restart or redeploy, and the nightly backup (§8) carries the ring. The keys are not encrypted at rest (security.md WEB-8, R11).
 - Images: `signora-<name>:${SIGNORA_VERSION}`, local names built by `infrastructure/deploy/build.sh` (§4). `postgres` and `cloudflared` are pinned by version and digest. Bump them deliberately, with a PR.
-- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in) and has no health check yet: it has no port, and `restart: unless-stopped` covers a crash.
+- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in).
+- `worker` has no port, so its health check reads a file: a hosted service (`WorkerLiveness`) touches `/tmp/worker-alive` every 30 s, but only while Hangfire's own server heartbeat (`hangfire.server`, written every 30 s) is at most 60 s old for both of this process's servers (`media` and `maintenance`, named per process). A stale or missing heartbeat, or a failed lookup, leaves the file alone. The compose check passes while the file is under 90 s old (`find -newermt`; the image has no curl), every 30 s, unhealthy after 3 failures, with a 60 s start period. A stuck Hangfire server therefore turns the worker unhealthy within about 4 minutes. `restart: unless-stopped` covers a crash, but Docker does not restart an unhealthy container: `docker compose ps` shows it,: restart it with `docker compose restart worker`. Dev and the end-to-end worker write the file under the system temp directory (`Worker:LivenessFile` overrides the path).
 - `worker` runs under CPU and memory limits (`deploy.resources.limits`; security.md MEDIA-1) and keeps its scratch space in a named volume.
 - Settings (host names, IdP, bucket) come from `.env` (`.env.production.example` lists them); secrets come from `secrets:`.
 
@@ -372,7 +373,7 @@ git checkout v1.3.0
 infrastructure/deploy/build.sh v1.3.0
 sed -i '/^#\?SIGNORA_VERSION=/d' .env && echo SIGNORA_VERSION=v1.3.0 >> .env   # a later plain `up -d` must not change the version
 docker compose up -d                          # migrate runs first; api/worker restart after it succeeds
-docker compose ps                             # api healthy, migrate exited 0
+docker compose ps                             # api and worker healthy (worker: within ~2 min), migrate exited 0
 ```
 
 `SIGNORA_VERSION` is deliberately unset in the example `.env`: compose refuses to start without it. The three images have `pull_policy: never`, so a missing tag fails instead of reaching for a registry.

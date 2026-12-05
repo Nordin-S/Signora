@@ -24,12 +24,14 @@ builder.Services.AddHangfire(config => config
 // One server per queue (infrastructure.md §4.2): media work never delays maintenance, and the other way round.
 builder.Services.AddHangfireServer(options =>
 {
+    options.ServerName = WorkerLiveness.MediaServerName;
     options.Queues = ["media"];
     options.WorkerCount = builder.Configuration.GetValue("Media:WorkerCount", 1);
 });
 builder.Services.AddHangfireServer(options =>
 {
     // default: jobs enqueued without a queue attribute.
+    options.ServerName = WorkerLiveness.MaintenanceServerName;
     options.Queues = ["maintenance", "default"];
     options.WorkerCount = 1;
 });
@@ -38,6 +40,10 @@ builder.Services.AddScoped<PendingAssignmentResolver>();
 builder.Services.AddSignoraStorage(builder.Configuration, builder.Environment.ContentRootPath);
 builder.Services.AddSingleton(MediaProcessingSettings.From(builder.Configuration));
 builder.Services.AddHostedService<RecurringJobRegistration>();
+// Touches the file the compose health check reads, while both Hangfire servers beat (infrastructure.md §3).
+var livenessFile = builder.Configuration["Worker:LivenessFile"] ?? Path.Combine(Path.GetTempPath(), "worker-alive");
+builder.Services.AddHostedService(services => new WorkerLiveness(
+    services.GetRequiredService<JobStorage>(), TimeProvider.System, livenessFile, services.GetRequiredService<ILogger<WorkerLiveness>>()));
 
 var host = builder.Build();
 host.Run();
