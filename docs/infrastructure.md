@@ -388,7 +388,7 @@ docker compose ps                             # api healthy, migrate exited 0
 ```bash
 printf 'net.core.rmem_max=7500000\nnet.core.wmem_max=7500000\n' | sudo tee /etc/sysctl.d/90-signora-quic.conf
 sudo sysctl --system
-sysctl net.core.rmem_max net.core.wmem_max       # both 7500000; then `docker compose restart cloudflared`
+/usr/sbin/sysctl net.core.rmem_max net.core.wmem_max   # both 7500000; then `docker compose restart cloudflared`
 ```
 
 ### Platform admin
