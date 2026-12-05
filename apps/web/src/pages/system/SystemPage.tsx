@@ -391,8 +391,7 @@ function AddRelease({ onUploading, existing }: { onUploading: (version: string |
   async function pick(manifest: File | null, bundle: File | null) {
     setManifestFile(manifest)
     setBundleFile(bundle)
-    // An error about a recorded release stays until a new upload starts.
-    setTransfer((t) => (t.state === 'error' ? t : { state: 'idle' }))
+    setTransfer({ state: 'idle' })
     const run = ++checkRun.current
     if (!manifest || !bundle) {
       setCheck(null)
@@ -490,7 +489,8 @@ function AddRelease({ onUploading, existing }: { onUploading: (version: string |
         </div>
       )}
 
-      {taken && (
+      {/* After a failed upload the release is recorded and the files stay picked: that row is not news. */}
+      {taken && transfer.state !== 'error' && (
         <p role="alert" className="mt-4 text-sm text-destructive">
           {taken.status === 'uploaded'
             ? `Version ${taken.version} already exists. Delete it in the list if it was never published, then add it again.`
