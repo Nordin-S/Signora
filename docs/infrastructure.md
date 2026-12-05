@@ -73,6 +73,8 @@ Notes:
 
 The Dockerfiles are `infrastructure/docker/{api,worker,migrate}.Dockerfile`. Base images are pinned by version and digest (the `10.0.x` runtime tags match the SDK image's). The SDK image is newer than `global.json`'s `10.0.1xx` band, which Microsoft no longer publishes, so the Dockerfiles relax the roll-forward to `latestFeature` inside the build. The worker's build fails when the distribution's `ffmpeg` and `libvips` fall short of the checks in the table.
 
+The api image clears `ASPNETCORE_HTTP_PORTS` (`ENV ASPNETCORE_HTTP_PORTS=`): the aspnet base image sets it to 8080, while `appsettings.json` `Urls` binds 8080 and 8081, and Kestrel would log "Overriding HTTP_PORTS" at every start. The worker has no Kestrel and never logged it.
+
 **Images are built on the production host** from a `v*` tag, with no registry and no image build in GitHub Actions (blueprint D30): `infrastructure/deploy/build.sh vX.Y.Z` refuses a tag that is not `v*`, a checkout that is not at the tag and a dirty tree, builds from `git archive` of the tag, and tags each image `vX.Y.Z` and with the commit SHA. Production pins `SIGNORA_VERSION`. CI checks only that `docker-compose.yml` is valid; a build check on the self-hosted runner could be added later.
 
 ### 4.1 Media pipeline (worker job `ProcessMediaAsset`)
