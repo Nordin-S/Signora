@@ -45,7 +45,7 @@ First deploy only: put `.env` (from `.env.production.example`) and `secrets/` in
    ```
 3. Public path through the tunnel (from anywhere): `curl -fsS https://app.example.com/healthz` prints `ok`.
 4. Check-ins: open the dashboard, Devices. Online devices go back to `online` within 30 s to 90 s of the restart ([database-schema.md](database-schema.md) derives `offline` after 90 s without a check-in). A few seconds of connection errors during the restart are normal: devices back off and keep playing.
-5. Worker: `docker compose logs --tail 30 worker` shows no repeated errors. Optional: upload a small image and check that it reaches `ready`.
+5. Worker: `docker compose ps` shows `worker` healthy (within ~2 min of the start), and `docker compose logs --tail 30 worker` shows no repeated errors. Optional: upload a small image and check that it reaches `ready`.
 6. Sign in on the dashboard as an admin and open one page of each kind (Devices, Media, System if you are a platform admin).
 
 ### 1.3 Roll back
@@ -188,7 +188,7 @@ Screens keep playing from their cache in every case below. Work from the outside
 Symptoms: the dashboard does not load, devices go `offline` after 90 s, `/healthz` fails.
 
 1. `curl -sS -o /dev/null -w '%{http_code}\n' https://app.example.com/healthz` (expect `200`). A Cloudflare error page (`502`, `1033`) means the tunnel is not connected: go to step 3.
-2. On the host: `docker compose ps`. Look at `api`, `postgres`, `cloudflared`.
+2. On the host: `docker compose ps`. Look at `api`, `worker`, `postgres`, `cloudflared`.
 3. Start what is missing and read why it stopped:
    ```bash
    docker compose logs --tail 100 api        # JSON lines; look for the first error after the last start
@@ -248,6 +248,14 @@ The device showed the fallback image (or the standby screen) because every item 
 3. Same error on every device that plays this deployment: the content is the problem. Fix the advertisement (reprocess it, or replace it) and **redeploy**; or redeploy the previous deployment (rollback in the dashboard).
 4. Nothing changes: issue `reboot` (5.3). If it still falls back after the reboot, treat the device as broken (power, SD card, display cable) and get someone on site.
 5. Verify: the device page shows `playing` and the right item within a minute of the redeploy or reboot.
+
+### 4.6 Worker unhealthy
+
+Symptoms: `docker compose ps` shows `worker` as `unhealthy`; uploads stay `processing` (infrastructure.md §3: no fresh Hangfire server heartbeat for 90 s or more).
+
+1. `docker compose logs --tail 100 worker` (JSON lines): look for Hangfire heartbeat or database errors (`Checking the Hangfire server heartbeat failed`).
+2. `docker compose ps postgres`: if the database is down or restarting, fix that first (4.1 step 3).
+3. `docker compose restart worker`; Docker does not restart an unhealthy container by itself. Verify with 1.2 step 5. Jobs that were running are picked up again.
 
 ## 5. Devices
 

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../Shared/Postgres.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../apps/worker/Signora.Worker/Signora.Worker.csproj" />
+  </ItemGroup>
+</Project>

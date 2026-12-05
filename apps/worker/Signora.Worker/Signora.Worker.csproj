@@ -6,6 +6,9 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Signora.Worker.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../../packages/shared/Signora.Core/Signora.Core.csproj" />
   </ItemGroup>
 </Project>

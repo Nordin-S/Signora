@@ -51,7 +51,8 @@ The file is `docker-compose.yml` at the repository root; read it there rather th
 - `x-app` (api, worker) and `x-hardened` (every container the project builds or runs except `postgres`): `read_only`, `tmpfs: [/tmp]`, `no-new-privileges`, `cap_drop: [ALL]`, `json-file` log rotation. The three images run as the non-root `app` user, `cloudflared` as its own non-root user.
 - The `api` keeps its ASP.NET Core Data Protection key ring in PostgreSQL (`data_protection_key`, database-schema.md §2.10), not on its read-only filesystem and not in a volume: sessions, OIDC login state and antiforgery tokens survive a restart or redeploy, and the nightly backup (§8) carries the ring. The keys are not encrypted at rest (security.md WEB-8, R11).
 - Images: `signora-<name>:${SIGNORA_VERSION}`, local names built by `infrastructure/deploy/build.sh` (§4). `postgres` and `cloudflared` are pinned by version and digest. Bump them deliberately, with a PR.
-- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in) and has no health check yet: it has no port, and `restart: unless-stopped` covers a crash.
+- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in).
+- `worker` has no port, so its health check reads a file: a hosted service (`WorkerLiveness`) touches `/tmp/worker-alive` every 30 s (the first touch comes 30 s after start), but only while Hangfire's own server heartbeat (`hangfire.server`, written every 30 s) is at most 60 s old for both of this process's servers (`media` and `maintenance`, named per process). A stale or missing heartbeat, or a failed lookup, leaves the file alone. The compose check passes while the file is under 90 s old (`find -newermt`; the image has no curl), every 30 s, unhealthy after 3 failures, with a 60 s start period, so a normal start is healthy after about 30 to 60 s. A stuck Hangfire server therefore turns the worker unhealthy within about 4 minutes. `restart: unless-stopped` covers a crash, but Docker does not restart an unhealthy container: `docker compose ps` shows it: restart it with `docker compose restart worker`.
 - `worker` runs under CPU and memory limits (`deploy.resources.limits`; security.md MEDIA-1) and keeps its scratch space in a named volume.
 - Settings (host names, IdP, bucket) come from `.env` (`.env.production.example` lists them); secrets come from `secrets:`.
 
@@ -340,7 +341,7 @@ Recovery point and time objectives for the MVP: RPO 24 h, RTO 4 h. Screens are u
 ## 9. Observability
 
 - **Logs:** JSON to stdout, via Docker `json-file` with rotation. Read with `docker compose logs`. Every request log carries `traceId`, `organizationId` and `deviceId` (device API). Shipping logs elsewhere is a later decision.
-- **Health:** `/health/ready` on 8081 inside the network; `/healthz` publicly for an external uptime monitor (for example a free monitoring service pinging `https://app.example.com/healthz` every minute).
+- **Health:** `/health/ready` on 8081 inside the network; `/healthz` publicly for an external uptime monitor (for example a free monitoring service pinging `https://app.example.com/healthz` every minute). `worker` has a compose health check (§3): `docker compose ps` shows it `healthy`, and `unhealthy` when no Hangfire server heartbeat is fresh (runbook 4.6).
 - **Device fleet:** the dashboard is the monitoring tool (statuses, alerts, desired vs reported). Server-side metrics (Prometheus or OpenTelemetry) are deferred until there is a measured need.
 
 ### 9.1 External security check
@@ -372,7 +373,7 @@ git checkout v1.3.0
 infrastructure/deploy/build.sh v1.3.0
 sed -i '/^#\?SIGNORA_VERSION=/d' .env && echo SIGNORA_VERSION=v1.3.0 >> .env   # a later plain `up -d` must not change the version
 docker compose up -d                          # migrate runs first; api/worker restart after it succeeds
-docker compose ps                             # api healthy, migrate exited 0
+docker compose ps                             # api and worker healthy (worker: within ~2 min), migrate exited 0
 ```
 
 `SIGNORA_VERSION` is deliberately unset in the example `.env`: compose refuses to start without it. The three images have `pull_policy: never`, so a missing tag fails instead of reaching for a registry.

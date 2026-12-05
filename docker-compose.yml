@@ -91,6 +91,13 @@ services:
     # No OIDC client secret: the worker never signs anyone in.
     secrets: [postgres_app_password, storage_secret_key]
     networks: [internal, egress]
+    healthcheck:
+      # The worker touches /tmp/worker-alive every 30 s while Hangfire's heartbeat is fresh (infrastructure.md §3): healthy while the file is under 90 s old.
+      test: ["CMD", "bash", "-c", "[ -n \"$(find /tmp/worker-alive -newermt '90 seconds ago' 2>/dev/null)\" ]"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     # security.md MEDIA-1: external tools run on untrusted files under CPU and memory limits.
     deploy:
       resources:
