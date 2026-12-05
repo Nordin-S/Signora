@@ -7,7 +7,7 @@ using Signora.Core.Auth;
 namespace Signora.Api.Hosting;
 
 /// <summary>
-/// <c>/api/v1/*</c>: 600 / min per user (api-spec.md §7, security.md API-1). A policy on the management route
+/// <c>/api/v1/*</c>: 600 / min per user (api-spec.md §7, security.md WEB-9). A policy on the management route
 /// group, so it runs with the other limiters after authorization: an unauthenticated request is a 401, not
 /// a counted request. An endpoint with its own policy (the device claim) is not counted here.
 /// </summary>

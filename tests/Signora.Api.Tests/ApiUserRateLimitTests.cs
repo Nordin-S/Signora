@@ -2,11 +2,12 @@ using System.Net;
 using System.Net.Http.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
+using Signora.Api.Devices;
 using Signora.Api.Hosting;
 
 namespace Signora.Api.Tests;
 
-/// <summary><c>/api/v1/*</c> is limited per user (api-spec.md §7, security.md API-1).</summary>
+/// <summary><c>/api/v1/*</c> is limited per user (api-spec.md §7, security.md WEB-9).</summary>
 public sealed class ApiUserRateLimitTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -15,7 +16,8 @@ public sealed class ApiUserRateLimitTests
         map: app =>
         {
             app.MapAppApi().MapGet("/probe", () => "ok");
-            app.MapGet("/device/v1/probe", () => "ok").RequireHost("device.example.com");
+            app.MapAppApi().MapGet("/own-policy", () => "ok").RequireRateLimiting(ClaimRateLimit.Policy);
+            app.MapDeviceApi().MapGet("/probe", () => "ok");
         },
         environment: environment,
         testAuth: true,
@@ -90,6 +92,22 @@ public sealed class ApiUserRateLimitTests
 
         using var ok = await GetAsync(app, user);
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+    }
+
+    [Fact]
+    public async Task An_endpoint_with_its_own_policy_is_not_counted_by_the_user_limit()
+    {
+        await using var app = await StartAsync(environment: "Development", limit: "2");
+        var user = Guid.CreateVersion7();
+
+        for (var i = 0; i < 5; i++)
+        {
+            using var response = await GetAsync(app, user, TestApi.AppHost + "/api/v1/own-policy");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+
+        using var counted = await GetAsync(app, user);
+        Assert.Equal(HttpStatusCode.OK, counted.StatusCode);
     }
 
     [Fact]
