@@ -23,5 +23,7 @@ WORKDIR /app
 COPY --from=build /out ./
 COPY --from=web /src/apps/web/dist ./wwwroot
 ENV DOTNET_EnableDiagnostics=0
+# The base image sets ASPNETCORE_HTTP_PORTS=8080; appsettings.json "Urls" binds 8080 and 8081, and Kestrel warns about the override.
+ENV ASPNETCORE_HTTP_PORTS=
 USER app
 ENTRYPOINT ["dotnet", "Signora.Api.dll"]
