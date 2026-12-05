@@ -362,7 +362,7 @@ What a device does ([sync-protocol.md](sync-protocol.md), [player-spec.md §6.2]
 
 ### 8.4 Host settings and expected log lines
 
-- The host carries `/etc/sysctl.d/90-signora-quic.conf` (`net.core.rmem_max` and `wmem_max` = 7500000), so `cloudflared` gets its QUIC UDP buffer ([infrastructure.md §10](infrastructure.md#host-setup-udp-buffers-for-cloudflared)). Rebuilt VM: create it again and run `sudo sysctl --system`. Check with `sysctl net.core.rmem_max`.
+- The host carries `/etc/sysctl.d/90-signora-quic.conf` (`net.core.rmem_max` and `wmem_max` = 7500000), so `cloudflared` gets its QUIC UDP buffer ([infrastructure.md §10](infrastructure.md#host-setup-udp-buffers-for-cloudflared)). Rebuilt VM: create it again and run `sudo sysctl --system`. Check with `/usr/sbin/sysctl net.core.rmem_max` (`/usr/sbin` is not on the `signora` user's PATH over SSH).
 - `cloudflared` logs `No ingress rules were defined in provided config`. That is expected: the tunnel is remotely managed, so the routes come from Cloudflare, not from a local file. Occasional `Serve tunnel error` / `no recent network activity` lines followed by a reconnect are normal QUIC churn.
 
 ## 9. External security check
