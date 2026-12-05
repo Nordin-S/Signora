@@ -115,6 +115,20 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
         Assert.Equal(alreadyAdmin ? 0 : 1, await db.AuditLog.CountAsync(a => a.Action == "user.platform_admin_granted" && a.TargetId == userId, Ct));
     }
 
+    [Theory]
+    [InlineData("/devices/claim", "/no-access?returnUrl=%2Fdevices%2Fclaim")]
+    [InlineData("//evil.example.com", "/no-access")]
+    public async Task A_denied_login_returns_to_no_access_with_the_validated_return_url(string returnUrl, string expected)
+    {
+        await using var app = await StartAsync();
+        using var browser = new Browser(app);
+
+        using var callback = await browser.LoginAsync(Subject(), new { email = Seed.UniqueEmail(), email_verified = true }, returnUrl);
+
+        Assert.Equal(HttpStatusCode.Found, callback.StatusCode);
+        Assert.Equal(expected, callback.Headers.Location?.ToString());
+    }
+
     [Fact]
     public async Task An_unknown_email_is_denied_and_audited()
     {

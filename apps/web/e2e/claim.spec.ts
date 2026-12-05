@@ -65,6 +65,27 @@ test('a signed-out administrator claims a screen from its QR link (D24, PAIR-10)
   expect(requested.filter((url) => url.toUpperCase().includes(pairing.code))).toEqual([])
 })
 
+test('a refused first sign-in returns to the claim page on retry, code kept (#178, WEB-6, PAIR-10)', async ({ page, request }) => {
+  const pairing = await openPairing(request)
+  const requested = recordRequests(page)
+
+  await page.goto(pairing.claimUrl)
+  await signInAtIdp(page, { subject: `stranger-${uniqueTag()}`, email: 'stranger@example.com' })
+
+  await expect(page).toHaveURL('/no-access?returnUrl=%2Fdevices%2Fclaim')
+  await expect(page.getByRole('heading', { level: 1, name: 'No access' })).toBeVisible()
+  await expectNoHorizontalScroll(page)
+  await page.getByRole('link', { name: 'Sign in' }).click()
+  await signInAtIdp(page)
+
+  await expect(page.getByRole('heading', { level: 1, name: 'Claim device' })).toBeVisible()
+  // The code waited in sessionStorage (same tab, under 15 minutes): no re-scan.
+  await expect(page.getByLabel('Pairing code')).toHaveValue(pairing.displayCode)
+  expect(new URL(page.url()).hash).toBe('')
+  await expectNoHorizontalScroll(page)
+  expect(requested.filter((url) => url.toUpperCase().includes(pairing.code))).toEqual([])
+})
+
 test('a QR link with a trailing slash keeps the code out of every URL too (PAIR-10)', async ({ page, request }) => {
   const pairing = await openPairing(request)
   const requested = recordRequests(page)

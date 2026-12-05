@@ -16,6 +16,17 @@ internal static class Login
     /// <summary>The SPA page for a person the IdP knows but Signora does not let in.</summary>
     public const string NoAccessPath = "/no-access";
 
+    /// <summary>
+    /// <c>/no-access</c>, carrying where the person was headed so "Sign in" can return there (#178). The
+    /// value is re-validated here (it came back through the protected state, but this is a redirect
+    /// target); <c>/</c> is the default and is left out. Never the pairing code: it is in the fragment (PAIR-10).
+    /// </summary>
+    internal static string NoAccessUrl(string? returnUrl)
+    {
+        var local = AuthEndpoints.LocalReturnUrl(returnUrl);
+        return local == "/" ? NoAccessPath : NoAccessPath + "?returnUrl=" + Uri.EscapeDataString(local);
+    }
+
     public static async Task OnTokenValidatedAsync(TokenValidatedContext context)
     {
         var claims = context.Principal!;
@@ -79,7 +90,7 @@ internal static class Login
             ["email"] = identity.Email,
         });
         await db.SaveChangesAsync(ct);
-        context.Response.Redirect(NoAccessPath);
+        context.Response.Redirect(NoAccessUrl(context.Properties?.RedirectUri));
         context.HandleResponse();
     }
 }
