@@ -438,8 +438,7 @@ function AddRelease({ onUploading, existing }: { onUploading: (version: string |
   }
 
   const busy = transfer.state === 'starting' || transfer.state === 'uploading'
-  // After a failed upload the release is recorded and the files stay picked: that row is not news.
-  const taken = check?.state === 'ok' && transfer.state !== 'error' ? existing.find((r) => r.version === check.manifest.version) : undefined
+  const taken = check?.state === 'ok' ? existing.find((r) => r.version === check.manifest.version) : undefined
   const ready = check?.state === 'ok' && bundleFile !== null && !taken
 
   return (
@@ -490,7 +489,8 @@ function AddRelease({ onUploading, existing }: { onUploading: (version: string |
         </div>
       )}
 
-      {taken && (
+      {/* After a failed upload the release is recorded and the files stay picked: that row is not news. */}
+      {taken && transfer.state !== 'error' && (
         <p role="alert" className="mt-4 text-sm text-destructive">
           {taken.status === 'uploaded'
             ? `Version ${taken.version} already exists. Delete it in the list if it was never published, then add it again.`

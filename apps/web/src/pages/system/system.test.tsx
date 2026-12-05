@@ -237,6 +237,7 @@ describe('System page', () => {
     expect(await screen.findByText(/recorded but not published/)).toBeInTheDocument()
     await screen.findAllByRole('button', { name: 'Delete 1.2.0' }) // the list has refreshed
     expect(screen.queryByText(/already exists/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Upload release' })).toBeDisabled()
 
     await pickFiles(manifestFor())
     expect(await screen.findByText(/Version 1\.2\.0 already exists/)).toBeInTheDocument()
