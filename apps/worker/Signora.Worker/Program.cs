@@ -41,7 +41,7 @@ builder.Services.AddSignoraStorage(builder.Configuration, builder.Environment.Co
 builder.Services.AddSingleton(MediaProcessingSettings.From(builder.Configuration));
 builder.Services.AddHostedService<RecurringJobRegistration>();
 // Touches the file the compose health check reads, while both Hangfire servers beat (infrastructure.md §3).
-var livenessFile = builder.Configuration["Worker:LivenessFile"] ?? Path.Combine(Path.GetTempPath(), "worker-alive");
+var livenessFile = Path.Combine(Path.GetTempPath(), "worker-alive");
 builder.Services.AddHostedService(services => new WorkerLiveness(
     services.GetRequiredService<JobStorage>(), TimeProvider.System, livenessFile, services.GetRequiredService<ILogger<WorkerLiveness>>()));
 

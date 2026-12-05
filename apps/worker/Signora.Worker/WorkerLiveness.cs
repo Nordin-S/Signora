@@ -23,14 +23,13 @@ internal sealed partial class WorkerLiveness(JobStorage storage, TimeProvider ti
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Leave host startup before the first database call. PeriodicTimer never overlaps ticks.
-        await Task.Yield();
+        // The first tick waits one interval, so the Hangfire servers have registered and a normal start logs no
+        // warning. PeriodicTimer never overlaps ticks.
         using var timer = new PeriodicTimer(Interval, time);
-        do
+        while (await WaitAsync(timer, stoppingToken))
         {
             Tick();
         }
-        while (await WaitAsync(timer, stoppingToken));
     }
 
     internal void Tick()
