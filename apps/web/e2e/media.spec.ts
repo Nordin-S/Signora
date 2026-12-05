@@ -77,6 +77,7 @@ test('an owner uploads an image and a video, sees them processed, renames and de
   // Assert by name first: `toContainText` on `assetLinks(page, tag)` would throw (strict mode, no retry)
   // if the list still holds both assets for a moment while the filter refreshes.
   await expect(assetLinks(page, `${tag} poster`)).toHaveCount(0)
+  await expect(assetLinks(page, `${tag} clip.mp4`)).toHaveCount(1)
   await expect(assetLinks(page, tag)).toHaveCount(1)
   await page.getByLabel('Kind').selectOption('')
 
