@@ -79,7 +79,7 @@ dotnet run --project apps/worker/Signora.Worker   # Hangfire server on the dev d
 
 Package versions live only in `Directory.Packages.props` (central package management); `<PackageReference>` items carry no `Version`. Shared build settings are in `Directory.Build.props`. Each project commits a `packages.lock.json`: run `dotnet restore` after changing packages (or after a rebase that touched them) and commit the lock files, because CI restores with `--locked-mode`.
 
-**CI** (`.github/workflows/ci.yml`): runs on every PR and on pushes to `main` (not on pushes to `dev`: a PR merges only from an up-to-date base with green checks). A `Changes` job picks the jobs a PR needs from its files: `player/` runs only `Player`; `apps/web/` runs `Web` and `End-to-end`; .NET code, `tests/`, `infrastructure/` and the compose file run `.NET` and `End-to-end`; `packages/contracts/` runs `.NET`, `Web` and `End-to-end`; docs, Markdown and `art/` (brand masters) run nothing; anything else, including `.github/`, runs everything. Skipped jobs don't count as failing. Actions minutes are limited, so push a PR once its local checks pass and send review fixes in one push. When they run out, the repository variable `CI_RUNNER=self-hosted` moves every job to a runner on the owner's machine (infrastructure.md §11, "CI on a self-hosted runner"); `gh variable delete CI_RUNNER` moves them back. The `.NET` job runs restore (locked), format check, Release build, the OpenAPI drift check and tests. The `Web` job runs `npm ci`, the API-types drift check, lint, typecheck, tests and build. The `End-to-end` job runs `npm run e2e` (both Playwright projects) and uploads traces and screenshots when it fails. Run the same commands locally before pushing.
+**CI** (`.github/workflows/ci.yml`): runs on every PR and on pushes to `main` (not on pushes to `dev`: a PR merges only from an up-to-date base with green checks). A `Changes` job picks the jobs a PR needs from its files, the same mapping as **Verify** below. Skipped jobs don't count as failing. Actions minutes are limited, so push a PR once its local checks pass and send review fixes in one push. When they run out, the repository variable `CI_RUNNER=self-hosted` moves every job to a runner on the owner's machine (infrastructure.md §11, "CI on a self-hosted runner"); `gh variable delete CI_RUNNER` moves them back. The jobs run the checks listed under **Verify**; run them locally before pushing. The `End-to-end` job also uploads traces and screenshots when it fails.
 
 **Web** (`apps/web`, Node ≥ 26, the version CI tests):
 
@@ -125,6 +125,26 @@ On a development Pi: `player/dev/install-pi.sh <ssh-target> <api-base-url> <dash
 Delete `.player-data/identity` to pair the dev agent again as a new device. `--run-dir` paths must stay short: a Unix socket path holds at most 107 bytes.
 
 `player/` is a uv workspace: `common/` (`signora_common`), `agent/` (`signora_agent`) and `renderer/` (`signora_renderer`) each have a `pyproject.toml` with the dependencies player-spec.md §6.1 and §7.1 list, and share one `uv.lock`. `.python-version` and `requires-python = "==3.13.*"` pin the interpreter. Whole files the agent writes go through `signora_common.fs.atomic_write()` (player-spec.md §4); resumable downloads (`cache/tmp/*.part`, verified, then renamed), SQLite (WAL) and symlink switches (`symlink(tmp) → rename`) are handled separately. Agent ↔ renderer messages go through `signora_common.ipc`. `player/spike/` is the hardware spike, kept as it ran and excluded from ruff. The CI `Player` job runs the four commands above with the same uv version.
+
+## Verify
+
+`/verify` runs these; `.github/workflows/ci.yml` runs the same ones, so change both together. Compare against `origin/dev` and run the groups the changed paths need:
+
+| Changed | Run |
+| --- | --- |
+| `apps/api/`, `apps/worker/`, `packages/` (except contracts), `tests/`, `infrastructure/`, `Signora.slnx`, `Directory.*.props`, `global.json`, `dotnet-tools.json`, `.editorconfig`, compose and `.env*.example` files | .NET, End-to-end |
+| `apps/web/` | Web, End-to-end |
+| `packages/contracts/` | .NET, Web, End-to-end |
+| `player/` | Player |
+| `docs/`, `*.md`, `art/` | nothing to run; check the docs still match the code |
+| anything else, including `.github/` | all |
+
+- **.NET** (repo root): `dotnet restore --locked-mode && dotnet format --verify-no-changes --no-restore && dotnet build --no-restore -c Release && dotnet test --no-build -c Release`. Then `git status --porcelain -- packages/contracts` must print nothing (OpenAPI drift).
+- **Web** (`apps/web`): `npm run api:types`, then `git status --porcelain -- src/api` must print nothing; `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
+- **Player** (`player/`): `uv sync --locked && uv run ruff check && uv run ruff format --check && uv run pytest`.
+- **End-to-end** (`apps/web`, needs Docker; several minutes): `flock "$(git rev-parse --path-format=absolute --git-common-dir)/signora-e2e.lock" npm run e2e`. Inside herdr, run it in a pane (`/herd run e2e …`). A UI change is verified when both projects (`phone`, `desktop`) pass.
+- **Backup scripts** (`infrastructure/backup/`): the shellcheck command under **Backups**.
+- A change at a trust boundary also needs tests for the threat IDs it covers (**Security**, `docs/security.md` §7).
 
 ## Architectural principles (do not violate)
 
@@ -211,7 +231,7 @@ Check spec section 23 before relying on any of these: renderer choice (mpv, conf
 Work is tracked on GitHub: milestones **M0–M7** (from `docs/technical-blueprint.md` §7), labels `area:api|web|player|infra|docs`, and the **Signora** project board (Todo → In progress → In review → Done).
 
 - **The docs own the design, the issues own the state of the work.** Issues link to doc sections instead of copying them. If an issue reveals a design change, update the doc in the same PR.
-- **Picking work:** take a Todo issue in the current milestone with no open blockers (check its "Depends on" list and blocked-by links). Assign it to yourself and move it to In progress **before** starting. Never work an issue that is assigned to someone else or already In progress. With parallel agents, the coordinator claims issues for them (see **Parallel agents**).
+- **Picking work:** take a Todo issue in the current milestone with no open blockers (check its "Depends on" list and blocked-by links). Assign it to yourself and move it to In progress **before** starting. Never work an issue that is assigned to someone else or already In progress. With parallel agents, the lead claims issues for them (see **Parallel agents**).
 - **Reading an issue:** `gh issue view <n>`, then read the doc sections it links.
 - **Branches:** from `dev`, named `feature/<issue>-<short-name>`, `fix/<issue>-<short-name>` or `docs/<short-name>`. Use one issue per branch and one branch per agent; use a git worktree when agents run in parallel on one machine.
 - **PRs:** target `dev` and include `Closes #<issue>`. Move the issue to In review when the PR opens. After merging, close the issue and move it to Done by hand: `Closes #` only auto-closes on merges into the default branch (`main`), not `dev`.
@@ -219,26 +239,27 @@ Work is tracked on GitHub: milestones **M0–M7** (from `docs/technical-blueprin
 
 ## Parallel agents
 
-From M1, work can run as a team: one **coordinator** (the session the user talks to) and at most **3 implementer agents**, each started with the Agent tool and `isolation: "worktree"`.
+From M1, work can run as a team under `/lead`: the lead (the session the user talks to) runs at most two implementers and one reviewer in herdr panes, each implementer in its own worktree. This section adds Signora's rules to that skill.
 
-**Coordinator**
+**Lead**
 - Picks issues with no open blockers that touch different areas (split along contract seams: device API, agent, renderer, web pages). Schema work is serialized: at most one open issue or PR adds an EF migration at a time. Two issues that change the same doc section never run together either.
-- Spawns agents from an up-to-date `dev`, after claiming each issue for its agent (assignee + In progress). The prompt names the issue and its branch, and says to follow this section.
-- Owns everything shared or outward-facing: questions to the user, design decisions, the Raspberry Pi (one physical device; hardware tests need the user's eyes), the shared dev database, `/code-review`, merging, closing issues and moving them to Done.
-- Merges one PR at a time. After each merge, it has every other open PR rebased onto `dev` (by its agent via SendMessage, or itself), with shared files regenerated as below, the checks re-run and the branch pushed with `--force-with-lease`. A PR is merged only from an up-to-date base with green checks.
+- Starts implementers from an up-to-date `dev`, after claiming each issue for its implementer (assignee + In progress). The brief names the issue and its branch, and says to follow this section.
+- Owns everything shared or outward-facing: questions to the user, design decisions, the Raspberry Pi (one physical device; hardware tests need the user's eyes), the shared dev database, merging, closing issues and moving them to Done.
+- Runs the shared long-lived processes (`dotnet run` for the API, the worker, `npm run dev`) in named herdr panes (`/herd run`), so the user can see them and implementers can read their logs without starting their own.
+- Merges one PR at a time. After each merge, it has every other open PR rebased onto `dev` (by its implementer via `herdr agent prompt`, or itself), with shared files regenerated as below, the checks re-run and the branch pushed with `--force-with-lease`. A PR is merged only from an up-to-date base with green checks.
 
 **Implementer agent**
-- Works only on its issue, in its own worktree. First step: `git fetch origin && git switch -c <branch> origin/dev`. It never edits another agent's branch, merges, closes issues or touches `main`.
+- Works only on its issue, in its own worktree. The lead creates the worktree on a new branch from a freshly fetched `origin/dev`. It never edits another agent's branch, merges, closes issues or touches `main`.
 - Never starts long-running servers (`npm run dev`, `dotnet run`) or runs `docker compose` itself: ports and the dev stack are shared. `npm run e2e` reuses the main checkout's stack (compose project `signora-dev`) from any worktree.
-- Never applies migrations to the shared dev database (`dotnet ef database update` without a throwaway `--connection`). Database tests use Testcontainers and can run in parallel; the coordinator updates the dev database after a merge.
+- Never applies migrations to the shared dev database (`dotnet ef database update` without a throwaway `--connection`). Database tests use Testcontainers and can run in parallel; the lead updates the dev database after a merge.
 - Runs end-to-end tests only under the lock, because they share port 5180 and the `signora_e2e` database, and Playwright would reuse another worktree's server: `flock "$(git rev-parse --path-format=absolute --git-common-dir)/signora-e2e.lock" npm run e2e`.
-- When the issue needs a design decision the docs don't settle, stops and reports to the coordinator instead of guessing. New work found on the way becomes a new issue, as usual.
-- Finishes with the local checks from **Commands**, pushes, opens the PR into `dev`, moves its issue to In review, and reports: what changed, the checks run with their results, doc changes and new issues.
+- When the issue needs a design decision the docs don't settle, stops and reports to the lead instead of guessing. New work found on the way becomes a new issue, as usual.
+- Finishes as `/lead` says (`/go local`, the lead's review, then `/go` when told), moves its issue to In review once the PR is open, and also reports doc changes and new issues.
 
 **Shared files after a rebase.** Regenerate, never hand-merge. In a rebase, `--ours` is `dev`:
 - `packages/contracts/openapi.json`: `dotnet build`; then `apps/web/src/api/schema.d.ts`: `npm run api:types`.
 - Lock files: take `dev`'s copy (`git checkout --ours <file>`), then `dotnet restore --force-evaluate` or `npm install`, and check the diff for unrelated version bumps.
-- An EF migration whose base moved (the coordinator serializes schema work, so this is rare): `dotnet ef migrations remove`, then add it again on the rebased branch, so the model snapshot stays linear.
+- An EF migration whose base moved (the lead serializes schema work, so this is rare): `dotnet ef migrations remove`, then add it again on the rebased branch, so the model snapshot stays linear.
 - Append-only registries (`CrossTenantEndpoints.cs`, endpoint `Map…` chains, the navigation list): keep both sides of a conflict.
 
 ## Git
@@ -246,4 +267,4 @@ From M1, work can run as a team: one **coordinator** (the session the user talks
 - `main`: releasable history only. Do not commit directly.
 - `dev`: integration branch. Every change lands via PR into `dev`. Merge `dev` into `main` to release.
 - **CI must be green before merging.** Branch protection is not available for this private repo on the current GitHub plan, so this is a manual rule: check `gh pr checks <n>` and never merge a PR with a failing or pending check.
-- Commit or push only when asked.
+- Commit or push only when asked. `/go` counts: it verifies, commits, pushes and opens the PR into `dev`, following **Workflow**.
