@@ -67,6 +67,7 @@ internal sealed class DeviceCommandConfiguration : IEntityTypeConfiguration<Devi
             t.HasCheckConstraint("device_command_status_check", "status IN ('pending','delivered','succeeded','failed','expired')");
         });
         e.Property(c => c.Type).HasConversion<SnakeCaseEnumConverter<DeviceCommandType>>();
+        // The SQL default lives only in the database (database-schema.md): re-add it by hand in any migration that alters this column.
         e.Property(c => c.Status)
             .HasConversion<SnakeCaseEnumConverter<DeviceCommandStatus>>();
         e.Property(c => c.Payload).HasColumnType("jsonb").HasDefaultValueSql("'{}'");

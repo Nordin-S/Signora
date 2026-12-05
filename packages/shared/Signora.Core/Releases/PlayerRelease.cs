@@ -59,6 +59,7 @@ internal sealed class PlayerReleaseConfiguration : IEntityTypeConfiguration<Play
             t.HasCheckConstraint("player_release_sha256_check", "sha256 ~ '^[0-9a-f]{64}$'");
             t.HasCheckConstraint("player_release_status_check", "status IN ('uploaded','current','retired')");
         });
+        // The SQL default lives only in the database (database-schema.md): re-add it by hand in any migration that alters this column.
         e.Property(r => r.Status)
             .HasConversion<SnakeCaseEnumConverter<PlayerReleaseStatus>>();
         e.HasIndex(r => r.Version).IsUnique().HasDatabaseName("player_release_version_key");
