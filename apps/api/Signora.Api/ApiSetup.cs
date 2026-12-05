@@ -48,6 +48,7 @@ internal static class ApiSetup
         builder.Services.AddDeviceTokenAuth();
         builder.Services.AddDeviceRateLimits();
         builder.Services.AddAuthRateLimit(builder.Configuration, builder.Environment);
+        builder.Services.AddApiUserRateLimit(builder.Configuration, builder.Environment);
         builder.Services.AddDevices(builder.Configuration);
         builder.Services.AddCheckIn(builder.Configuration);
         builder.Services.AddMedia(builder.Configuration, builder.Environment);

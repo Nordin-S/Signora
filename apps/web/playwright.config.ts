@@ -48,6 +48,8 @@ export default defineConfig({
         Storage__ServiceUrl: 'http://localhost:9000',
         // One address signs in for every test: far above the production 30 / min.
         Signora__RateLimits__AuthPerMinute: '100000',
+        // One user makes every request of a test run: above the production 600 / min.
+        Signora__RateLimits__ApiPerMinute: '100000',
         Bootstrap__OrganizationName: owner.organization,
         Bootstrap__OwnerEmail: owner.email,
       },

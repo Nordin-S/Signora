@@ -541,6 +541,8 @@ ASP.NET Core rate limiting middleware, with partitions by the key shown. A Cloud
 
 `/auth/*` is limited by middleware ahead of authentication, because the OIDC handler answers `/auth/callback` itself; it covers the OIDC handler's own sign-out paths (`/auth/signout-oidc`, `/auth/signout-callback-oidc`) too. A limited `GET` (login, callback) is a browser navigation: it redirects to `/signed-out?error=rate_limited` with `Retry-After`, and the SPA says to wait a minute. Any other method gets `429 rate_limited` with `Retry-After`. In Development only, `Signora:RateLimits:AuthPerMinute` overrides the 30 (end-to-end tests); a non-positive or non-integer value stops startup.
 
+`/api/v1/*` is limited per user by a policy on the management route group, so it runs after authorization: an unauthenticated request is a `401`, not a counted request, and the device claim, which has its own policy, is counted only there. A limited request gets `429 rate_limited` with `Retry-After`. The key is the session's user ID, so users of one organization do not share a budget. In Development only, `Signora:RateLimits:ApiPerMinute` overrides the 600 (end-to-end tests); a non-positive or non-integer value stops startup.
+
 Every per-IP limit here, `/auth/*` and its 30 / min in particular, depends on the trusted proxy network being configured (§2, infrastructure.md §7): without it the client IP is the proxy's address, all clients share one partition and the first 30 sign-ins in a minute lock everyone else out. The API logs a warning at startup outside Development when no network is configured.
 
 A client IP is the IPv4 address, or the IPv6 /64 (one client usually holds a whole /64 and could otherwise rotate through it). The audit windows in §6 use the same key.

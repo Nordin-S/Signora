@@ -24,6 +24,7 @@ internal static class RouteGroups
         var group = endpoints.MapGroup(AppPrefix)
             .RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App)
             .RequireMinimumRole(Role.Viewer)
+            .RequireRateLimiting(ApiUserRateLimit.Policy)
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status403Forbidden);
         ((IEndpointConventionBuilder)group).Add(endpoint =>
