@@ -5,6 +5,10 @@ header: the app host serves a page with the security headers, /healthz and 401 o
 host answers 401 on /device/v1/check-in, rate-limits pairing like the app (burst 30, 1 per 30 s,
 429 with Retry-After) and returns 403 for everything else, as the WAF does.
 
+With STUB_ACCESS=1 the app host behaves as with Cloudflare Access in front: everything but /healthz
+redirects to cloudflareaccess.com unless CF-Access-Client-Id/Secret equal STUB_TOKEN_ID/STUB_TOKEN_SECRET.
+Every request that carries the Id header on another host is appended to STUB_LEAK_LOG.
+
 Not part of the product and not run in CI. With STUB_BREAK=1 it answers wrongly in a few places, to
 show the script failing:  python3 stub-edge.py PORT CERT KEY APP_HOST DEVICE_HOST
 """
@@ -21,6 +25,9 @@ CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; "
     "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://idp.test"
 )
+ACCESS = os.environ.get("STUB_ACCESS") == "1"
+TOKEN = (os.environ.get("STUB_TOKEN_ID"), os.environ.get("STUB_TOKEN_SECRET"))
+LEAK_LOG = os.environ.get("STUB_LEAK_LOG")
 tokens = 30.0
 last = time.monotonic()
 
@@ -47,7 +54,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
+        if LEAK_LOG and host != APP_HOST and (self.headers.get("CF-Access-Client-Id") or self.headers.get("CF-Access-Client-Secret")):
+            with open(LEAK_LOG, "a") as log:
+                log.write(f"{host}{path}\n")
         if host == APP_HOST:
+            sent = (self.headers.get("CF-Access-Client-Id"), self.headers.get("CF-Access-Client-Secret"))
+            if ACCESS and path != "/healthz" and sent != TOKEN:
+                return self.reply(302, b"", {"Location": "https://team.cloudflareaccess.com/cdn-cgi/access/login/" + host})
             if path == "/":
                 headers = {"Content-Type": "text/html", "X-Content-Type-Options": "nosniff",
                            "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}

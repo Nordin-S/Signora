@@ -9,6 +9,9 @@
 # Prints PASS / FAIL / SKIP per check, then maps every §19 Security item to a check or to its
 # evidence elsewhere. Exits 1 on any FAIL. A check whose tool is missing is a SKIP, never a PASS.
 # Needs bash 4+, curl; dig, openssl and nmap for the checks that use them.
+# Optional Cloudflare Access service token, from the environment only (never an option, so it stays out
+# of the process list and the shell history): CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET. It is
+# sent to the app host only, so the APP-* checks see the app's own response instead of Access's.
 set -euo pipefail
 
 # ---------------------------------------------------------------------------------------------
@@ -30,6 +33,10 @@ PATHS_APP_HEALTH=("/health/live" "/health/ready")
 HEALTH_PORT=8081
 RATE_LIMIT_MAX_REQUESTS=60             # burst 30, +1 per 30 s: a 429 must show well before this
 NMAP_PORTS="1-65535"
+# Origin scan pacing. An origin that drops (no RST) made the default -T4 scan take ~25 min. A fixed
+# send rate bounds it: 65535 ports / 1000 pps ~ 66 s per pass, at most 3 passes (--max-retries 2).
+NMAP_PACING=(--min-rate 1000 --max-retries 2 --max-rtt-timeout 1s)
+NMAP_HOST_TIMEOUT=10m
 CURL_TIMEOUT=15
 # CSP directives the SPA must send (api-spec.md §2, WEB-3).
 CSP_REQUIRED=("default-src 'self'" "script-src 'self'" "frame-ancestors 'none'" "base-uri 'none'" "form-action 'self'")
@@ -85,6 +92,9 @@ Usage: $0 --app HOST --device HOST [options]
                       short while and makes the API audit one device.pairing_rejected row
   --self-test         check the Cloudflare range matching offline, then exit
   --nmap-ports SPEC   ports for the origin scan (default $NMAP_PORTS)
+Environment:
+  CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET   Cloudflare Access service token (both or none);
+                      sent to --app only, so the APP-* checks run through Access instead of SKIPping
 Test options (against a local stub, see infrastructure/checks/test/):
   --health-port N     (test only) the port expected closed instead of 8081
   --connect-ip IP --port N --insecure   reach both hostnames at IP:N and accept a self-signed
@@ -115,9 +125,31 @@ done
 if ((!SELF_TEST)) && [[ -z "$APP" || -z "$DEVICE" ]]; then usage >&2; exit 2; fi
 TEST_MODE=0
 if [[ -n "$CONNECT_IP" ]]; then TEST_MODE=1; fi
+# Test only: run the TLS and origin checks in test mode too, against fake openssl/nmap on the PATH.
+TEST_TOOLS="${EXTERNAL_CHECK_TEST_TOOLS:-0}"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+
+# The service token goes to curl through a private config file, never its argument list.
+ACCESS_TOKEN=0 ACCESS_CONF="$WORK/access.curl"
+if [[ -n "${CF_ACCESS_CLIENT_ID:-}${CF_ACCESS_CLIENT_SECRET:-}" ]]; then
+  if [[ -z "${CF_ACCESS_CLIENT_ID:-}" || -z "${CF_ACCESS_CLIENT_SECRET:-}" ]]; then
+    echo "set both CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET, or neither" >&2
+    exit 2
+  fi
+  if [[ ! "$CF_ACCESS_CLIENT_ID" =~ ^[A-Za-z0-9._-]+$ || ! "$CF_ACCESS_CLIENT_SECRET" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET contain unexpected characters (not echoed)" >&2
+    exit 2
+  fi
+  (
+    umask 077
+    printf 'header = "CF-Access-Client-Id: %s"\nheader = "CF-Access-Client-Secret: %s"\n' \
+      "$CF_ACCESS_CLIENT_ID" "$CF_ACCESS_CLIENT_SECRET" >"$ACCESS_CONF"
+  )
+  ACCESS_TOKEN=1
+  unset CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET
+fi
 declare -A STATUS=()
 FAILS=0 SKIPS=0 PASSES=0
 
@@ -146,6 +178,7 @@ req() {
   local args=(-sS --max-time "$CURL_TIMEOUT" -o "$BODY" -D "$HDR" -w '%{http_code}' -X "$method")
   if ((INSECURE)); then args+=(-k); fi
   if [[ -n "$CONNECT_IP" ]]; then args+=(--resolve "$host:$PORT:$CONNECT_IP"); fi
+  if ((ACCESS_TOKEN)) && [[ "$host" == "$APP" && "$host" != "$DEVICE" ]]; then args+=(-K "$ACCESS_CONF"); fi
   CODE="$(curl "${args[@]}" "$@" "https://$host:$PORT$path" 2>/dev/null)" || CODE="000"
   : >>"$HDR"
   : >>"$BODY"
@@ -209,11 +242,26 @@ check_dns() { # ID HOST
 }
 
 # --- TLS ---------------------------------------------------------------------------------------
+# tls_via_nmap ID HOST WHY: for an openssl that cannot offer TLS 1.0/1.1 (OpenSSL 3.x on Ubuntu 24.04
+# and in Codespaces). nmap lists the protocol versions the server offers: only 1.2+ is a PASS.
+tls_via_nmap() {
+  local id="$1" host="$2" why="$3" out versions v old=()
+  if ! need nmap; then skip "$id" "$why, and nmap is not installed (apt install nmap)"; return; fi
+  out="$(timeout 180 nmap -Pn -n --script ssl-enum-ciphers -p 443 "$host" 2>/dev/null || true)"
+  versions="$(grep -oE '(SSLv3|TLSv1\.[0-3]):' <<<"$out" | tr -d ':' | sort -u | tr '\n' ' ' || true)"
+  for v in $versions; do
+    if [[ "$v" != TLSv1.2 && "$v" != TLSv1.3 ]]; then old+=("$v"); fi
+  done
+  if ((${#old[@]})); then fail "$id" "$host offers ${old[*]} (nmap ssl-enum-ciphers)"
+  elif [[ -n "${versions// /}" ]]; then pass "$id" "$host offers only ${versions% } (nmap ssl-enum-ciphers; $why)"
+  else skip "$id" "$host: nmap ssl-enum-ciphers listed no protocol version (network problem or timeout?)"; fi
+}
+
 check_tls() { # ID HOST
   local id="$1" host="$2" v out rc refused=() unknown=()
-  if ((TEST_MODE)); then skip "$id" "test mode: not Cloudflare's edge"; return; fi
-  if ! need openssl; then skip "$id" "openssl is not installed"; return; fi
+  if ((TEST_MODE && !TEST_TOOLS)); then skip "$id" "test mode: not Cloudflare's edge"; return; fi
   if ! need timeout; then skip "$id" "timeout (coreutils) is not installed"; return; fi
+  if ! need openssl; then tls_via_nmap "$id" "$host" "openssl is not installed"; return; fi
   for v in tls1 tls1_1; do
     rc=0
     out="$(timeout 12 openssl s_client -connect "$host:443" -servername "$host" "-$v" </dev/null 2>&1)" || rc=$?
@@ -231,7 +279,7 @@ check_tls() { # ID HOST
     fi
   done
   if ((${#unknown[@]})); then
-    skip "$id" "this openssl cannot offer ${unknown[*]} (refused: ${refused[*]:-none}); use a build with legacy TLS"
+    tls_via_nmap "$id" "$host" "this openssl cannot offer ${unknown[*]}"
   else
     pass "$id" "$host refuses TLS 1.0 and 1.1 (protocol alert)"
   fi
@@ -243,7 +291,13 @@ detect_access() {
   req GET "$APP" /
   if [[ "$CODE" =~ ^30[1278]$ ]] && header location | grep -qi 'cloudflareaccess.com'; then
     ACCESS=1
-    echo "note: Cloudflare Access is in front of $APP; checks that need the SPA or the API are skipped (only /healthz is bypassed, infrastructure.md §5.3)"
+    if ((ACCESS_TOKEN)); then
+      echo "note: Cloudflare Access still redirects $APP with the service token sent: token expired, revoked or not allowed by a Service Auth policy; checks that need the SPA or the API are skipped"
+    else
+      echo "note: Cloudflare Access is in front of $APP; checks that need the SPA or the API are skipped (only /healthz is bypassed; set CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET to run them, infrastructure.md §5.3)"
+    fi
+  elif ((ACCESS_TOKEN)); then
+    echo "note: Cloudflare Access service token sent to $APP only"
   fi
 }
 behind_access() { # ID: records a SKIP and succeeds when Access answers instead of the app
@@ -384,7 +438,7 @@ check_origin() {
     skip ORIGIN-PORTS "no --origin-ip given"
     return
   fi
-  if ((TEST_MODE)); then
+  if ((TEST_MODE && !TEST_TOOLS)); then
     skip ORIGIN-HTTP "test mode"
     skip ORIGIN-PORTS "test mode"
     return
@@ -406,7 +460,7 @@ check_origin() {
     else pass ORIGIN-HTTP "$ip refuses or drops ports 80 and 443"; fi
 
     if ! need nmap; then skip ORIGIN-PORTS "nmap is not installed (apt install nmap); $ip not scanned"; continue; fi
-    out="$(nmap "${nmap6[@]}" -Pn -n -T4 --max-retries 1 --host-timeout 25m -p "$NMAP_PORTS" --open -oG - "$ip" 2>/dev/null || true)"
+    out="$(nmap "${nmap6[@]}" -Pn -n -T4 "${NMAP_PACING[@]}" --host-timeout "$NMAP_HOST_TIMEOUT" -p "$NMAP_PORTS" --open -oG - "$ip" 2>/dev/null || true)"
     open="$(grep -o '[0-9]*/open/tcp' <<<"$out" | cut -d/ -f1 | tr '\n' ' ' || true)"
     if [[ -n "${open// /}" ]]; then fail ORIGIN-PORTS "$ip has open TCP ports: $open"
     elif grep -qE '^Host: .*Status: Up|^Host: .*Ports:|1 host up' <<<"$out"; then

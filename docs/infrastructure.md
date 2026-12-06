@@ -175,6 +175,7 @@ The DNS records are proxied CNAMEs to `<tunnel-id>.cfargotunnel.com`, created au
 - A separate self-hosted application on `app.example.com/healthz` with a **Bypass** policy for everyone, for external uptime checks. The more specific path wins over the application above.
 - Access login methods are set in Zero Trust → Settings → Authentication. With Google as the app's IdP (§7), add Google there too, with **its own** OAuth client whose redirect URI is `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`; do not reuse the app's client.
 - **Never** put `device.example.com` behind interactive Access. If a future Access policy is required there, devices must present a service token (`CF-Access-Client-Id`/`Secret`) *in addition to* their device token. That is not needed in the MVP.
+- **Service token for the external check** (§9.1): Zero Trust → Access → Service auth → *Create service token* with the shortest duration offered (revoke it right after the run in any case), and add a policy of action **Service Auth** (not Allow) to the dashboard application that includes that token. The check sends it to the app host only (`CF-Access-Client-Id`/`CF-Access-Client-Secret`), from the environment. After the run, delete the token (Service auth → the token → Delete) and remove it from the policy; the secret is shown once and is not stored anywhere else. It never goes to `device.example.com` or an origin IP.
 - With Access enabled, users authenticate twice (Access, then app OIDC) unless both use the same IdP with SSO. Configure the same IdP for both.
 
 ### 5.4 WAF
@@ -361,9 +362,10 @@ infrastructure/checks/external-check.sh --app app.example.com --device device.ex
 
 The output lists PASS, FAIL or SKIP per check, then every §19 Security item with its check results and the evidence elsewhere (test names, docs); items marked `EVIDENCE ONLY` (revocation, audit) are not verified by the script. It exits 1 on any FAIL. Notes:
 
-- `--origin-ip` scans all 65535 TCP ports (`--nmap-ports` narrows it), which takes minutes; only scan addresses you own. Ask the ISP or `curl ifconfig.me` from the house for the public IP.
+- `--origin-ip` scans all 65535 TCP ports (`--nmap-ports` narrows it); only scan addresses you own. The scan sends 1000 packets/s (`--min-rate 1000`, at most 3 passes with `--max-retries 2`), so an origin that drops packets takes about 1–4 minutes (computed from those settings: 65535 / 1000 ≈ 66 s per pass; not measured against a real dropping host), well inside its 10-minute `--host-timeout`. No verdict (timeout, nmap error) is a SKIP, never a PASS. The old default (`-T4`) took ~25 min against the house's origin. Ask the ISP or `curl ifconfig.me` from the house for the public IP.
 - `--media-url` must already be expired (a URL from `/device/v1/media-urls` older than 15 minutes); the script skips a URL that is still valid.
-- With Cloudflare Access on `app`, only `/healthz` is bypassed, so the SPA and API checks SKIP.
+- TLS-APP and TLS-DEV try `openssl s_client -tls1` and `-tls1_1`. When that openssl cannot offer them (OpenSSL 3.x, e.g. in a Codespace), the script runs `nmap --script ssl-enum-ciphers -p 443`: PASS when only TLS 1.2 and 1.3 are offered, FAIL when TLS 1.0, 1.1 or SSLv3 is, SKIP when nmap lists no version.
+- With Cloudflare Access on `app`, only `/healthz` is bypassed, so APP-HSTS, APP-HEADERS, APP-API-401, APP-DEVICE-BLOCKED and APP-HEALTH SKIP, unless a service token (§5.3) is in the environment: `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` (both or neither; never options). The script passes them to curl through a private config file, sends them to the app host only, and never prints them. If Access still redirects with the token set, the checks SKIP and the output says why.
 - The script does not run in CI (it needs the production hostnames). `infrastructure/checks/test/run-local.sh` tests its logic against a local stub, once passing and once with deliberate faults.
 
 ## 10. Deploy and upgrade

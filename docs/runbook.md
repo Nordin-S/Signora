@@ -387,11 +387,16 @@ Verifies spec §19 "Security" from outside the network: DNS and TLS, origin not 
    infrastructure/checks/external-check.sh --app app.example.com --device device.example.com \
      --origin-ip <site public IP> --origin-ip <VM public IP>
    ```
-   Optional: `--media-url '<expired presigned GET URL>'` (a media URL older than 15 minutes) and `--rate-limit`. The latter sends pairing requests until the app answers `429` and locks the Codespace's IP out for the printed `Retry-After`. A production player has no SSH, so take the URL from the dashboard: DevTools → Network on the Media page, a thumbnail request's redirect to the bucket (`X-Amz-Signature` in the query). It is signed the same way and lives 15 minutes, like a device's.
+   With Cloudflare Access on the app host, the APP-* checks need a short-lived service token: create it and the Service Auth policy first ([infrastructure.md §5.3](infrastructure.md#53-access-dashboard-only-optional)), then export it in the Codespace shell (type the secret at a `read -s` prompt, so it stays out of the history) before running the script:
+   ```bash
+   export CF_ACCESS_CLIENT_ID=<id>.access; read -rs CF_ACCESS_CLIENT_SECRET; export CF_ACCESS_CLIENT_SECRET
+   ```
+   Delete the token in Zero Trust when the run is done (step 5). Optional: `--media-url '<expired presigned GET URL>'` (a media URL older than 15 minutes) and `--rate-limit`. The latter sends pairing requests until the app answers `429` and locks the Codespace's IP out for the printed `Retry-After`. A production player has no SSH, so take the URL from the dashboard: DevTools → Network on the Media page, a thumbnail request's redirect to the bucket (`X-Amz-Signature` in the query). It is signed the same way and lives 15 minutes, like a device's.
 
-   The full port scan of an origin that drops packets takes about 25 minutes, close to its timeout; a timeout is a SKIP ([#264](https://github.com/Nordin-S/Signora/issues/264)). The Codespace's `openssl` cannot offer TLS 1.0/1.1, so TLS-APP and TLS-DEV SKIP; until #264, check them by hand: `nmap -Pn --script ssl-enum-ciphers -p 443 <host>` must list only TLSv1.2 and TLSv1.3.
-3. Read the output: PASS, FAIL or SKIP per check, then each §19 Security item with its checks. It exits 1 on any FAIL. A SKIP never counts as a pass: install the missing tool or pass the missing option. With Cloudflare Access on the app host, only `/healthz` is bypassed, so the SPA and API checks SKIP. Items marked `EVIDENCE ONLY` (revocation, audit) are not verified by the script.
+   The full port scan of an origin that drops packets takes about 1–4 minutes (1000 packets/s, 10-minute timeout; a timeout is a SKIP). The Codespace's `openssl` cannot offer TLS 1.0/1.1, so TLS-APP and TLS-DEV use `nmap --script ssl-enum-ciphers` instead.
+3. Read the output: PASS, FAIL or SKIP per check, then each §19 Security item with its checks. It exits 1 on any FAIL. A SKIP never counts as a pass: install the missing tool or pass the missing option. Without a service token and with Cloudflare Access on the app host, only `/healthz` is bypassed, so the SPA and API checks SKIP. Items marked `EVIDENCE ONLY` (revocation, audit) are not verified by the script.
 4. Save the output in the ops log. Fix any FAIL, then rerun.
+5. If you made a service token: delete it in Zero Trust → Access → Service auth, remove it from the policy, and close the Codespace shell (`unset CF_ACCESS_CLIENT_SECRET`).
 
 ## Gaps
 
