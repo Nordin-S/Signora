@@ -32,7 +32,9 @@ export async function signInAtIdp(page: Page, { subject = owner.subject, email =
   await expect(username).toBeVisible()
   await username.fill(subject)
   await page.locator('textarea[name=claims]').fill(JSON.stringify({ email, email_verified: true, name: 'E2E Owner' }))
-  await page.getByRole('button', { name: 'Sign-in' }).click()
+  // Enter submits the form natively. Clicking the button waits for it to be "stable" (the same box in two
+  // frames), which the page's web font and a starved browser can keep from ever happening under load.
+  await username.press('Enter')
 }
 
 /** How far the page scrolls sideways; 0 means it fits the viewport. */
