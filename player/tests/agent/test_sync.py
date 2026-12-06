@@ -1830,7 +1830,7 @@ async def test_a_file_flagged_by_the_reverify_is_repaired_when_desired_is_active
         await eventually(lambda: w.cache.flagged(digest))  # the re-verify found it
         w.engine.request(m1, None)  # the operator redeploys the active manifest
         await eventually(lambda: w.cache.path(w.cached[0].assets[digest]).read_bytes() == shared)
-        assert w.cache.repairs() == set()
+        await eventually(lambda: w.cache.repairs() == set())  # the row is reset after the rename
 
 
 async def test_a_flag_is_not_lost_when_a_run_for_another_manifest_is_aborted(

@@ -934,12 +934,14 @@ def test_a_fallback_image_that_does_not_open_gives_the_black_screen(
     build_deployment(data_dir, [media("image", b"GONE")], fallback=b"GONE fallback")
 
     async def body(run: Run) -> None:
-        await eventually(lambda: run.status().state == "fallback")
         black = str(data_dir / "screens" / "standby.png")
         await eventually(
             lambda: ["loadfile", black, "replace", -1, SCREEN_OPTIONS] in run.commands(mpv_commands)
         )
-        assert run.status().manifest_hash is None
+        # "fallback" with a hash is the fallback image before it fails: wait for the black one.
+        await eventually(
+            lambda: run.status().state == "fallback" and run.status().manifest_hash is None
+        )
         await eventually(lambda: "WATCHDOG=1" in run.notes[-3:], timeout=3.0)
 
     run_controller(data_dir, fake_mpv_args, fake_agent, body)
