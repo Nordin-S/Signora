@@ -1153,23 +1153,27 @@ async def test_a_failed_activation_starts_the_cut_resume_again(
 
 
 async def test_a_boot_failure_before_the_first_check_in_keeps_its_backoff(
-    engine_rig: Any, server: Any, eventually: Any
+    engine_rig: Any, server: Any, eventually: Any, clock: Any, monkeypatch: Any
 ) -> None:
     """Reported before any check-in answered, and still backed off once one asks for it."""
     desired = publish(server, 1)
+    waiting: list[float] = []
+
+    async def hold(seconds: float) -> None:  # the backoff wait: virtual time must not jump past it
+        waiting.append(seconds)
+        await asyncio.Event().wait()
 
     async def resume() -> list[tuple[str, str, str]]:
         return [(desired.deployment_id, desired.manifest_hash, "file_missing")]
 
+    monkeypatch.setattr(clock, "sleep", hold)
     async with engine_rig(resume) as (r, engine):
         await eventually(
             lambda: server.sync_reports() and server.sync_reports()[-1]["state"] == "failed"
         )
-        for _ in range(50):  # the engine's step after the resume runs before any check-in
-            await asyncio.sleep(0)
         engine.request(desired, None)
-        for _ in range(50):
-            await asyncio.sleep(0)
+        await eventually(lambda: waiting)  # the engine read the backoff and waits it out
+        assert 50 < waiting[0] < 70  # the first failure's 60 s, jittered
         rows = r.db.run("SELECT manifest_hash FROM manifest_attempt")
         assert [row[0] for row in rows] == [desired.manifest_hash]
         assert server.sync_reports()[-1]["state"] == "failed"  # not synced again at once
