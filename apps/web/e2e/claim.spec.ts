@@ -78,6 +78,8 @@ test('a refused first sign-in returns to the claim page on retry, code kept (#17
   await page.getByRole('link', { name: 'Sign in' }).click()
   await signInAtIdp(page)
 
+  // The retry asked the IdP for an account choice (#249).
+  expect(requested.some((url) => url.includes('/auth/login?') && url.includes('prompt=select_account'))).toBe(true)
   await expect(page.getByRole('heading', { level: 1, name: 'Claim device' })).toBeVisible()
   // The code waited in sessionStorage (same tab, under 15 minutes): no re-scan.
   await expect(page.getByLabel('Pairing code')).toHaveValue(pairing.displayCode)

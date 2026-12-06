@@ -19,6 +19,26 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData("?prompt=select_account", "select_account")]
+    [InlineData("", null)]
+    [InlineData("?prompt=none", null)]
+    [InlineData("?prompt=login", null)]
+    [InlineData("?prompt=SELECT_ACCOUNT", null)]
+    [InlineData("?prompt=select_account%20login", null)]
+    public async Task Login_sends_prompt_to_the_idp_only_for_the_allow_listed_value(string query, string? expected)
+    {
+        var database = await postgres.CreateDatabaseAsync();
+        await using var app = await StartAsync(database);
+        using var browser = new Browser(app);
+
+        using var login = await browser.GetAsync("/auth/login" + query);
+
+        Assert.Equal(HttpStatusCode.Found, login.StatusCode);
+        var authorize = System.Web.HttpUtility.ParseQueryString(login.Headers.Location!.Query);
+        Assert.Equal(expected, authorize["prompt"]);
+    }
+
     [Fact]
     public async Task The_bootstrap_owner_logs_in_and_lands_on_the_return_url()
     {
