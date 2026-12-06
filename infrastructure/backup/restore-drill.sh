@@ -6,8 +6,9 @@
 #
 # The age identity is copied to the host only for the drill and removed afterwards (shred -u).
 # Takes the environment of restore.sh (read credential, BACKUP_ENDPOINT, BACKUP_BUCKET). Run it
-# right after a fresh backup so the counts can match: tables that change continuously (audit_log,
-# device check-ins) may differ by the rows written since the dump. The throwaway project
+# right after a fresh backup: compare-counts.sh accepts the continuously written tables (audit_log,
+# heartbeats, proof of play, ...) having fewer rows restored than live (the rows written since the
+# dump) and requires every other table to match exactly. The throwaway project
 # (signora-restoretest, own volume, no published ports) is removed at the end; KEEP=1 keeps it.
 # SOURCE_PROJECT (default: signora) is the live project to compare with.
 set -euo pipefail
@@ -50,11 +51,8 @@ SQL
   "${psql[@]}" <<<"SELECT t || ' ' || n FROM ($q) AS c ORDER BY t"
 }
 
-live=$(counts "$source_project")
-restored=$(counts "$drill")
-if diff <(echo "$live") <(echo "$restored"); then
-  echo "drill passed: $(echo "$restored" | wc -l) tables, identical row counts"
-else
-  echo "drill: row counts differ ('<' live, '>' restored)" >&2
-  exit 1
-fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"; cleanup' EXIT
+counts "$source_project" >"$work/live"
+counts "$drill" >"$work/restored"
+"$here/compare-counts.sh" "$work/live" "$work/restored"
