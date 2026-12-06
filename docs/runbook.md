@@ -52,8 +52,9 @@ First deploy only: put `.env` (from `.env.production.example`) and `secrets/` in
 
 Use when the new version misbehaves. Migrations are **additive within a release** (the old API still runs on the new schema, [infrastructure.md §10](infrastructure.md#10-deploy-and-upgrade)), so a rollback is the previous tag.
 
-1. Set the previous tag and start. Its images are still on the host: never `docker image prune -a` them away. No rebuild is needed.
+1. Check out the previous tag, set it and start. Its images are still on the host: never `docker image prune -a` them away. No rebuild is needed. The checkout matters: `docker-compose.yml` belongs to its release (v0.2.0 added a worker healthcheck that a v0.1.0 worker fails).
    ```bash
+   git checkout v1.2.0
    sed -i 's/^SIGNORA_VERSION=.*/SIGNORA_VERSION=v1.2.0/' .env
    docker compose up -d
    docker compose ps
@@ -94,7 +95,7 @@ Proves that a backup can be read and restored. It never touches the live databas
    export AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... BACKUP_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com BACKUP_BUCKET=signora-backups
    sudo -E infrastructure/backup/restore-drill.sh daily/signora-<timestamp>.dump.age /root/signora-backup.key
    ```
-4. It must end with `drill passed: N tables, identical row counts`. Tables written all the time (`audit_log`, check-ins) may differ by the rows added since the dump; any other difference is a failed drill. `KEEP=1` keeps the throwaway project for a look (remove it with `docker compose -p signora-restoretest down -v`).
+4. It must end with `drill passed: N tables, identical row counts`. Tables written all the time (`audit_log`, check-ins) may differ by the rows added since the dump; any other difference is a failed drill. Until [#263](https://github.com/Nordin-S/Signora/issues/263), the script exits 1 on those too: read the diff, and pass the drill only if the tables that differ are the continuously written ones with fewer rows restored than live. `KEEP=1` keeps the throwaway project for a look (remove it with `docker compose -p signora-restoretest down -v`).
 5. `sudo shred -u /root/signora-backup.key`. Write the date and result in the ops log.
 
 Never point the drill or `restore.sh` at the `signora-dev` project.
@@ -386,7 +387,9 @@ Verifies spec §19 "Security" from outside the network: DNS and TLS, origin not 
    infrastructure/checks/external-check.sh --app app.example.com --device device.example.com \
      --origin-ip <site public IP> --origin-ip <VM public IP>
    ```
-   Optional: `--media-url '<expired presigned GET URL>'` (a media URL older than 15 minutes) and `--rate-limit`. The latter sends pairing requests until the app answers `429` and locks the Codespace's IP out for the printed `Retry-After`.
+   Optional: `--media-url '<expired presigned GET URL>'` (a media URL older than 15 minutes) and `--rate-limit`. The latter sends pairing requests until the app answers `429` and locks the Codespace's IP out for the printed `Retry-After`. A production player has no SSH, so take the URL from the dashboard: DevTools → Network on the Media page, a thumbnail request's redirect to the bucket (`X-Amz-Signature` in the query). It is signed the same way and lives 15 minutes, like a device's.
+
+   The full port scan of an origin that drops packets takes about 25 minutes, close to its timeout; a timeout is a SKIP ([#264](https://github.com/Nordin-S/Signora/issues/264)). The Codespace's `openssl` cannot offer TLS 1.0/1.1, so TLS-APP and TLS-DEV SKIP; until #264, check them by hand: `nmap -Pn --script ssl-enum-ciphers -p 443 <host>` must list only TLSv1.2 and TLSv1.3.
 3. Read the output: PASS, FAIL or SKIP per check, then each §19 Security item with its checks. It exits 1 on any FAIL. A SKIP never counts as a pass: install the missing tool or pass the missing option. With Cloudflare Access on the app host, only `/healthz` is bypassed, so the SPA and API checks SKIP. Items marked `EVIDENCE ONLY` (revocation, audit) are not verified by the script.
 4. Save the output in the ops log. Fix any FAIL, then rerun.
 
