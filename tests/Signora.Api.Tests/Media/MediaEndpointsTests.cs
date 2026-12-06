@@ -88,6 +88,26 @@ public sealed class MediaEndpointsTests(PostgresFixture postgres, GarageFixture 
         Assert.Equal(["media"], queues);
     }
 
+    /// <summary>
+    /// #113: Hangfire keeps its log provider in a static, so a host that starts later and is disposed
+    /// must not break the enqueue of one still running (the test hosts of parallel classes do this).
+    /// </summary>
+    [Fact]
+    public async Task An_enqueue_survives_another_host_that_started_later_and_is_gone()
+    {
+        await using var api = await Api.StartAsync(postgres, garage, realJobs: true);
+        var (id, url) = await api.StartUploadAsync(10);
+        await PutAsync(url, new byte[10], "image/jpeg");
+        var other = await Api.StartAsync(postgres, garage, realJobs: true);
+        other.ResolveJobClient();
+        await other.DisposeAsync();
+
+        using var response = await api.SendAsync(HttpMethod.Post, $"/media/{id}/complete");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Null(Record.Exception(() => Hangfire.Logging.LogProvider.GetLogger("probe").Log(Hangfire.Logging.LogLevel.Error, () => "x")));
+    }
+
     [Fact]
     public void The_pipeline_runs_on_the_media_queue()
     {
@@ -728,6 +748,9 @@ public sealed class MediaEndpointsTests(PostgresFixture postgres, GarageFixture 
                 });
             return new Api(app, postgres, tenant, jobs);
         }
+
+        /// <summary>Builds the host's Hangfire client now, which is what makes Hangfire's statics point at this host.</summary>
+        public void ResolveJobClient() => app.Services.GetRequiredService<IBackgroundJobClient>();
 
         public Signora.Core.Data.SignoraDbContext Db() => postgres.CreateContext(tenant.Organization.Id);
 
