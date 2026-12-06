@@ -74,8 +74,11 @@ test('an owner uploads an image and a video, sees them processed, renames and de
   for (const thumbnail of await thumbnails.all()) await expectLoaded(thumbnail)
 
   await page.getByLabel('Kind').selectOption('video')
+  // Assert by name first: `toContainText` on `assetLinks(page, tag)` would throw (strict mode, no retry)
+  // if the list still holds both assets for a moment while the filter refreshes.
+  await expect(assetLinks(page, `${tag} poster`)).toHaveCount(0)
+  await expect(assetLinks(page, `${tag} clip.mp4`)).toHaveCount(1)
   await expect(assetLinks(page, tag)).toHaveCount(1)
-  await expect(assetLinks(page, tag)).toContainText(`${tag} clip.mp4`)
   await page.getByLabel('Kind').selectOption('')
 
   // The image: preview of its rendition, then a rename.
@@ -110,8 +113,10 @@ test('an owner uploads an image and a video, sees them processed, renames and de
   await expect(uploads.getByRole('listitem', { name: `${tag} clip.mp4` })).toHaveCount(0)
   await expect(uploads.getByRole('listitem', { name: `${tag} poster.png` }).locator('[data-status=ready]')).toBeVisible()
   await page.getByLabel('Search').fill(tag)
+  // Wait for the refreshed list by the renamed link, then check nothing else matches. A bare
+  // `toContainText` would throw on a still-stale list that shows both links (#253).
+  await expect(assetLinks(page, `${tag} renamed poster`)).toHaveCount(1)
   await expect(assetLinks(page, tag)).toHaveCount(1)
-  await expect(assetLinks(page, tag)).toContainText(`${tag} renamed poster`)
 })
 
 test('a Viewer sees the library read-only', async ({ page }) => {
