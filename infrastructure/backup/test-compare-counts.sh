@@ -12,6 +12,7 @@ public.playback_event 100
 public.playback_event_2026_11 100
 public.playback_event_default 0
 public.device_access_token 4
+public.device_pairing 2
 public.media_asset 7
 public.organization 1'
 echo "$base" >"$work/live"
@@ -26,11 +27,13 @@ check() { # label expected-exit expected-output-pattern restored-counts
   if ! grep -qE "$pattern" <<<"$output"; then echo "missing expected output: $pattern" >&2; exit 1; fi
 }
 
-check "identical" 0 '^drill passed: 8 tables, identical row counts' "$base"
+check "identical" 0 '^drill passed: 9 tables, identical row counts' "$base"
 check "continuous tables behind live" 0 '^ok    public.device_heartbeat: live 21, restored 20 \(-1' \
   "$(sed -e 's/heartbeat 21/heartbeat 20/' -e 's/playback_event_2026_11 100/playback_event_2026_11 98/' -e 's/audit_log 10/audit_log 9/' <<<"$base")"
 check "churn table differs either way" 0 '^ok    public.device_access_token: live 4, restored 6 \(\+2, churn' \
   "${base/access_token 4/access_token 6}"
+check "pairing churn" 0 '^ok    public.device_pairing: live 2, restored 1 \(-1, churn' \
+  "${base/device_pairing 2/device_pairing 1}"
 check "other table differs" 1 '^FAIL  public.media_asset: live 7, restored 6 \(-1\)' \
   "${base/media_asset 7/media_asset 6}"
 check "continuous table has more restored" 1 '^FAIL  public.device_heartbeat: live 21, restored 22 \(\+1\)' \
