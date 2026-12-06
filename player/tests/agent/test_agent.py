@@ -796,9 +796,9 @@ async def test_proof_of_play_is_persisted_uploaded_and_reported(
                 detail=None,
             )
         )
-        count = len(h.check_ins())
-        await eventually(lambda: len(h.check_ins()) > count + 1)
-        last = h.check_ins()[-1]
+        # A check-in already in flight was built before the error: wait for one that carries it.
+        await eventually(lambda: any(c.get("lastPlaybackError") for c in h.check_ins()))
+        last = next(c for c in h.check_ins() if c.get("lastPlaybackError"))
         assert last["lastPlaybackError"]["code"] == "decode_failed"
         assert last["lastPlaybackError"]["itemId"] == str(event.item_id)
         assert last["currentItem"] is None

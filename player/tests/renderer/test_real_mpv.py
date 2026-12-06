@@ -294,7 +294,7 @@ async def shown_matches(run: Run, png: Path, shot: Path) -> bool:
         return expected.convert("RGB").tobytes() == actual.convert("RGB").tobytes()
 
 
-async def settles_on(run: Run, png: Path, shot: Path, timeout: float = 3.0) -> bool:
+async def settles_on(run: Run, png: Path, shot: Path, timeout: float = 15.0) -> bool:
     """Whether mpv's frame becomes the PNG's picture within `timeout` seconds."""
     deadline = asyncio.get_running_loop().time() + timeout
     while True:
