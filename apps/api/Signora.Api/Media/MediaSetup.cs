@@ -1,5 +1,7 @@
 using Hangfire;
 using Hangfire.PostgreSql;
+using Hangfire.PostgreSql.Factories;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Signora.Api.Hosting;
 using Signora.Core.Data;
 using Signora.Core.Storage;
@@ -32,14 +34,18 @@ internal static class MediaSetup
         // installs or upgrades Hangfire's tables when the API starts before the worker
         // (infrastructure.md §3): Hangfire.PostgreSql does it under an advisory lock, idempotently,
         // in the hangfire schema signora_app owns.
+        // The client is built from the host's own JobStorage, not through AddHangfire: that writes
+        // Hangfire's statics (JobStorage.Current, the log provider of the host that resolved it last),
+        // so parallel hosts, as in the tests, would log through each other's disposed LoggerFactory (#113).
+        // The serializer settings are static too, but the same for every host.
         var connectionString = DatabaseSetup.GetConnectionString(configuration);
-        services.AddHangfire(config => config
+        GlobalConfiguration.Configuration
             .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
             .UseSimpleAssemblyNameTypeSerializer()
-            .UseRecommendedSerializerSettings()
-            .UsePostgreSqlStorage(
-                options => options.UseNpgsqlConnection(connectionString),
-                new PostgreSqlStorageOptions { SchemaName = "hangfire", UseSlidingInvisibilityTimeout = true }));
+            .UseRecommendedSerializerSettings();
+        var storageOptions = new PostgreSqlStorageOptions { SchemaName = "hangfire", UseSlidingInvisibilityTimeout = true };
+        services.TryAddSingleton<JobStorage>(_ => new PostgreSqlStorage(new NpgsqlConnectionFactory(connectionString, storageOptions), storageOptions));
+        services.TryAddSingleton<IBackgroundJobClient>(sp => new BackgroundJobClient(sp.GetRequiredService<JobStorage>()));
         return services;
     }
 }
