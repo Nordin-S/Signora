@@ -289,7 +289,10 @@ check_tls() { # ID HOST
 ACCESS=0
 detect_access() {
   req GET "$APP" /
-  if [[ "$CODE" =~ ^30[1278]$ ]] && header location | grep -qi 'cloudflareaccess.com'; then
+  if ((ACCESS_TOKEN)) && [[ "$CODE" =~ ^40[13]$ ]] && [[ -n "$(header cf-access-domain)" ]]; then
+    ACCESS=1
+    fail APP-ACCESS "Cloudflare Access rejected the service token with $CODE ($([[ "$CODE" == 401 ]] && echo "token unknown, expired or wrong secret" || echo "no Service Auth policy on the app allows it"), infrastructure.md §5.3); the APP-* checks that need the app's own response are skipped"
+  elif [[ "$CODE" =~ ^30[1278]$ ]] && header location | grep -qi 'cloudflareaccess.com'; then
     ACCESS=1
     if ((ACCESS_TOKEN)); then
       echo "note: Cloudflare Access still redirects $APP with the service token sent: token expired, revoked or not allowed by a Service Auth policy; checks that need the SPA or the API are skipped"

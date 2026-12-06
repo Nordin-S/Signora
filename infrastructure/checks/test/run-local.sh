@@ -85,6 +85,11 @@ CF_ACCESS_CLIENT_ID=id123.access CF_ACCESS_CLIENT_SECRET=wrong-secret run "Acces
 expect_line 'Access still redirects'
 expect_line '^SKIP  APP-HEADERS '
 refute_line 'wrong-secret'
+for code in 401 403; do
+  CF_ACCESS_CLIENT_ID=id123.access CF_ACCESS_CLIENT_SECRET=wrong-secret run "Access rejects the token with $code: one FAIL" 1 STUB_ACCESS_REJECT=$code
+  expect_line "^FAIL  APP-ACCESS .*rejected the service token with $code"
+  refute_line '^FAIL  APP-(HEADERS|API-401|HEALTH|DEVICE-BLOCKED)'
+done
 unset STUB_ACCESS
 half_status=0
 half_output="$(CF_ACCESS_CLIENT_ID=only-an-id "$here/../external-check.sh" --app a --device b 2>&1)" || half_status=$?

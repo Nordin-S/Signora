@@ -26,6 +26,7 @@ CSP = (
     "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://idp.test"
 )
 ACCESS = os.environ.get("STUB_ACCESS") == "1"
+REJECT = os.environ.get("STUB_ACCESS_REJECT")  # 401 or 403: Access answers a wrong token like this
 TOKEN = (os.environ.get("STUB_TOKEN_ID"), os.environ.get("STUB_TOKEN_SECRET"))
 LEAK_LOG = os.environ.get("STUB_LEAK_LOG")
 tokens = 30.0
@@ -59,6 +60,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 log.write(f"{host}{path}\n")
         if host == APP_HOST:
             sent = (self.headers.get("CF-Access-Client-Id"), self.headers.get("CF-Access-Client-Secret"))
+            if REJECT and path != "/healthz" and sent != TOKEN:
+                return self.reply(int(REJECT), b"denied", {"cf-access-domain": "team.cloudflareaccess.com"})
             if ACCESS and path != "/healthz" and sent != TOKEN:
                 return self.reply(302, b"", {"Location": "https://team.cloudflareaccess.com/cdn-cgi/access/login/" + host})
             if path == "/":
