@@ -23,6 +23,9 @@ public sealed class PostgresFixture : IAsyncLifetime
 
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder(Image)
         .WithDatabase("postgres")
+        // Every app a test starts keeps an idle Npgsql pool on its database after it is disposed (pools
+        // are static), so the suite needs more than the default 100 connections (#260).
+        .WithCommand("-c", "max_connections=500")
         .WithResourceMapping(
             new FileInfo(Path.Combine(AppContext.BaseDirectory, "Database", "01-roles.sh")),
             "/docker-entrypoint-initdb.d/")
@@ -54,8 +57,18 @@ public sealed class PostgresFixture : IAsyncLifetime
             await create.ExecuteNonQueryAsync();
         }
 
-        await using var db = CreateContext(WithDatabase(OwnerConnectionString, name), null);
-        await db.Database.MigrateAsync();
+        var owner = WithDatabase(OwnerConnectionString, name);
+        await using (var db = CreateContext(owner, null))
+        {
+            await db.Database.MigrateAsync();
+        }
+
+        // Nobody uses this owner pool again: close its idle connection now instead of after 5 minutes.
+        await using (var connection = new NpgsqlConnection(owner))
+        {
+            NpgsqlConnection.ClearPool(connection);
+        }
+
         return WithDatabase(AppConnectionString, name);
     }
 
