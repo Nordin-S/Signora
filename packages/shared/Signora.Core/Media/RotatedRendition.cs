@@ -64,9 +64,9 @@ internal sealed class RotatedRenditionConfiguration : IEntityTypeConfiguration<R
                 "rotated_rendition_ready_check",
                 "status <> 'ready' OR (storage_key IS NOT NULL AND checksum_sha256 IS NOT NULL AND size_bytes IS NOT NULL)");
         });
+        // The SQL default lives only in the database (database-schema.md): re-add it by hand in any migration that alters this column.
         e.Property(r => r.Status)
-            .HasConversion<SnakeCaseEnumConverter<RotationStatus>>()
-            .HasDefaultValueSql("'queued'");
+            .HasConversion<SnakeCaseEnumConverter<RotationStatus>>();
         e.Property(r => r.Attempts).HasDefaultValueSql("0");
         e.HasOne<Organization>().WithMany().HasForeignKey(r => r.OrganizationId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("rotated_rendition_organization_id_fkey");

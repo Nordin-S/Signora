@@ -2,7 +2,7 @@
 
 Numbered procedures for the person who runs a production install. Each one says when to use it, the steps, and how to check that it worked. The design lives in the other docs and is linked, not copied.
 
-Placeholders: `app.example.com` and `device.example.com` are the two public hostnames, `<prod-host>` is the VM that runs the stack over the VPN, `/opt/signora` is the clone on it (the path the backup unit expects). Run `docker compose` commands in `/opt/signora`, where `.env` and `secrets/` are.
+Placeholders: `app.example.com` and `device.example.com` are the two public hostnames, `<prod-host>` is the VM that runs the stack over the VPN, `/opt/signora` is the clone on it: a real path, not a placeholder, because the backup unit expects it. Run `docker compose` commands in `/opt/signora`, where `.env` and `secrets/` are.
 
 Contents: [1 Deploy, upgrade, roll back](#1-deploy-upgrade-roll-back) · [2 Backups](#2-backups) · [3 Rotate secrets](#3-rotate-secrets) · [4 Incidents](#4-incidents) · [5 Devices](#5-devices) · [6 Player releases](#6-player-releases) · [7 Platform admin](#7-platform-admin) · [8 Host maintenance](#8-host-maintenance) · [9 External security check](#9-external-security-check) · [Gaps](#gaps)
 
@@ -45,7 +45,7 @@ First deploy only: put `.env` (from `.env.production.example`) and `secrets/` in
    ```
 3. Public path through the tunnel (from anywhere): `curl -fsS https://app.example.com/healthz` prints `ok`.
 4. Check-ins: open the dashboard, Devices. Online devices go back to `online` within 30 s to 90 s of the restart ([database-schema.md](database-schema.md) derives `offline` after 90 s without a check-in). A few seconds of connection errors during the restart are normal: devices back off and keep playing.
-5. Worker: `docker compose logs --tail 30 worker` shows no repeated errors. Optional: upload a small image and check that it reaches `ready`.
+5. Worker: `docker compose ps` shows `worker` healthy (within ~2 min of the start), and `docker compose logs --tail 30 worker` shows no repeated errors. Optional: upload a small image and check that it reaches `ready`.
 6. Sign in on the dashboard as an admin and open one page of each kind (Devices, Media, System if you are a platform admin).
 
 ### 1.3 Roll back
@@ -118,10 +118,10 @@ If the whole VM is lost: rebuild it, restore `.env` and `secrets/` from the pass
 
 ## 3. Rotate secrets
 
-Secrets are files in `secrets/` (directory `0700`, files `0444`). Compose reads them at container start, so after changing a file the containers must be **recreated**: `docker compose up -d --force-recreate <service>` (a plain `up -d` does not notice a changed secret file). Type new values with `read -rs` rather than on the command line, so they stay out of shell history:
+Secrets are files in `secrets/` (directory `0700`, files `0444`). Compose reads them at container start, so after changing a file the containers must be **recreated**: `docker compose up -d --force-recreate <service>` (a plain `up -d` does not notice a changed secret file). Type new values with `read -rs` rather than on the command line, so they stay out of shell history. Print the prompt with `printf`, not `read -p`, which means something else in zsh (read from a coprocess):
 
 ```bash
-read -rs NEW; printf '%s' "$NEW" > secrets/<file>.new && chmod 0444 secrets/<file>.new && mv secrets/<file>.new secrets/<file>; unset NEW
+printf 'New value: '; read -rs NEW; echo; printf '%s' "$NEW" > secrets/<file>.new && chmod 0444 secrets/<file>.new && mv secrets/<file>.new secrets/<file>; unset NEW
 ```
 
 Rotate after a suspected leak, when someone with access leaves, and on the schedule you set for the install.
@@ -188,7 +188,7 @@ Screens keep playing from their cache in every case below. Work from the outside
 Symptoms: the dashboard does not load, devices go `offline` after 90 s, `/healthz` fails.
 
 1. `curl -sS -o /dev/null -w '%{http_code}\n' https://app.example.com/healthz` (expect `200`). A Cloudflare error page (`502`, `1033`) means the tunnel is not connected: go to step 3.
-2. On the host: `docker compose ps`. Look at `api`, `postgres`, `cloudflared`.
+2. On the host: `docker compose ps`. Look at `api`, `worker`, `postgres`, `cloudflared`.
 3. Start what is missing and read why it stopped:
    ```bash
    docker compose logs --tail 100 api        # JSON lines; look for the first error after the last start
@@ -248,6 +248,14 @@ The device showed the fallback image (or the standby screen) because every item 
 3. Same error on every device that plays this deployment: the content is the problem. Fix the advertisement (reprocess it, or replace it) and **redeploy**; or redeploy the previous deployment (rollback in the dashboard).
 4. Nothing changes: issue `reboot` (5.3). If it still falls back after the reboot, treat the device as broken (power, SD card, display cable) and get someone on site.
 5. Verify: the device page shows `playing` and the right item within a minute of the redeploy or reboot.
+
+### 4.6 Worker unhealthy
+
+Symptoms: `docker compose ps` shows `worker` as `unhealthy`; uploads stay `processing` (infrastructure.md §3: no fresh Hangfire server heartbeat for 90 s or more).
+
+1. `docker compose logs --tail 100 worker` (JSON lines): look for Hangfire heartbeat or database errors (`Checking the Hangfire server heartbeat failed`).
+2. `docker compose ps postgres`: if the database is down or restarting, fix that first (4.1 step 3).
+3. `docker compose restart worker`; Docker does not restart an unhealthy container by itself. Verify with 1.2 step 5. Jobs that were running are picked up again.
 
 ## 5. Devices
 
@@ -360,6 +368,11 @@ The Debian 13 VM takes security updates with `unattended-upgrades`.
 
 What a device does ([sync-protocol.md](sync-protocol.md), [player-spec.md §6.2](player-spec.md#62-top-level-state-machine)): keeps playing the active deployment from its local cache, with no network needed; retries check-in with backoff; keeps proof-of-play events (up to 200,000, about 35 days) and uploads them when it reconnects; shows nothing different to the audience. Only a `403 device_revoked` makes it wipe. Nothing queued on the server is lost: new deployments and commands arrive at the next check-in.
 
+### 8.4 Host settings and expected log lines
+
+- The host carries `/etc/sysctl.d/90-signora-quic.conf` (`net.core.rmem_max` and `wmem_max` = 7500000), so `cloudflared` gets its QUIC UDP buffer ([infrastructure.md §10](infrastructure.md#host-setup-udp-buffers-for-cloudflared)). Rebuilt VM: create it again and run `sudo sysctl --system`. Check with `/usr/sbin/sysctl net.core.rmem_max` (`/usr/sbin` is not on the `signora` user's PATH over SSH).
+- `cloudflared` logs `No ingress rules were defined in provided config`. That is expected: the tunnel is remotely managed, so the routes come from Cloudflare, not from a local file. Occasional `Serve tunnel error` / `no recent network activity` lines followed by a reconnect are normal QUIC churn.
+
 ## 9. External security check
 
 Verifies spec §19 "Security" from outside the network: DNS and TLS, origin not reachable directly, device and app host split, health not public, CSP and HSTS ([infrastructure.md §9.1](infrastructure.md#91-external-security-check)). Run it after Cloudflare or network changes and before a go-live. It is read-only, except `--rate-limit`.
@@ -386,4 +399,5 @@ Things a procedure needs that do not exist yet, or that nobody has run.
 - **Data Protection key reset** (3.5) is untested.
 - **No audit for platform admin changes** (7): by design (security.md REL-7), recorded by hand.
 - **No remote way to see a pairing code** (5.2).
+- **Cloudflare is configured by hand** (no Terraform yet): [infrastructure.md §5](infrastructure.md#5-cloudflare) is the record. After a change in the dashboard, update it in the same go.
 - **The acceptance of #223** (each procedure followed once) is done during the M7 demo and corrected then.

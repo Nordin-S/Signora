@@ -45,9 +45,9 @@ internal sealed class OrganizationConfiguration : IEntityTypeConfiguration<Organ
                 "organization_default_background_color_check",
                 "default_background_color ~ '^#[0-9a-f]{6}$'");
         });
+        // The SQL default lives only in the database (database-schema.md): re-add it by hand in any migration that alters this column.
         e.Property(o => o.DefaultFit)
-            .HasConversion<SnakeCaseEnumConverter<Fit>>()
-            .HasDefaultValueSql("'contain'");
+            .HasConversion<SnakeCaseEnumConverter<Fit>>();
         e.Property(o => o.DefaultBackgroundColor).HasDefaultValueSql("'#000000'");
         e.HasOne<MediaAsset>().WithMany().HasForeignKey(o => o.FallbackAssetId)
             .OnDelete(DeleteBehavior.NoAction).HasConstraintName("organization_fallback_asset_id_fkey");

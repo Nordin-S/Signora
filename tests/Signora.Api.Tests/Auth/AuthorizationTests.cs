@@ -97,6 +97,21 @@ public sealed class AuthorizationTests
         Assert.Equal(expected, AuthEndpoints.LocalReturnUrl(returnUrl));
     }
 
+    [Theory]
+    [InlineData(null, "/no-access")]
+    [InlineData("/", "/no-access")]
+    [InlineData("/devices/claim", "/no-access?returnUrl=%2Fdevices%2Fclaim")]
+    [InlineData("/devices?status=offline", "/no-access?returnUrl=%2Fdevices%3Fstatus%3Doffline")]
+    [InlineData("//evil.example.com/x", "/no-access")]
+    [InlineData("/\\evil.example.com", "/no-access")]
+    [InlineData("https://evil.example.com/", "/no-access")]
+    [InlineData("/auth/login?returnUrl=/", "/no-access")]
+    [InlineData("/devices\r\nSet-Cookie: x=y", "/no-access")]
+    public void The_no_access_redirect_carries_only_a_local_return_url(string? returnUrl, string expected)
+    {
+        Assert.Equal(expected, Login.NoAccessUrl(returnUrl));
+    }
+
     [Fact]
     public async Task Logout_ends_the_session_even_when_the_idp_is_unreachable()
     {

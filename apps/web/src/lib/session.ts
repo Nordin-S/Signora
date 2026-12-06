@@ -34,8 +34,8 @@ export function useMe() {
 }
 
 /** Where a signed-out request goes. Only a local path survives the API's returnUrl check. */
-export function loginUrl(returnUrl: string) {
-  return `/auth/login?returnUrl=${encodeURIComponent(returnUrl)}`
+export function loginUrl(returnUrl: string, prompt?: 'select_account') {
+  return `/auth/login?returnUrl=${encodeURIComponent(returnUrl)}${prompt ? `&prompt=${prompt}` : ''}`
 }
 
 /** Full-page navigation, behind an object so tests can observe it (jsdom cannot navigate). */

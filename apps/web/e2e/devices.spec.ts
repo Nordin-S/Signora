@@ -154,6 +154,9 @@ test('the list flags a device whose player update failed, and the detail says wh
   await expectNoHorizontalScroll(page)
 
   await deviceLinks(page, tag).click()
+  // The detail has replaced the list first: until then the list's "Update failed" badge is still in the DOM,
+  // and a getByText on both would throw a strict-mode violation without retrying.
+  await expect(page.getByRole('heading', { level: 1, name: `${tag} Failed update` })).toBeVisible()
   await expect(page.getByText('Update failed', { exact: true })).toBeVisible()
   await expect(page.getByText(/^9\.9\.9/)).toBeVisible()
   await expectNoHorizontalScroll(page)

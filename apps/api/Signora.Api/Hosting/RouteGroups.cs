@@ -16,7 +16,7 @@ internal static class RouteGroups
     /// <summary>
     /// Management API, session auth. Every endpoint needs at least <see cref="Role.Viewer"/>; an
     /// endpoint raises that with <see cref="RolePolicies.RequireMinimumRole"/>. The contract lists the
-    /// problems every endpoint can return: the session's 401, the role's 403 and, on unsafe methods,
+    /// problems every endpoint can return: the session's 401, the role's 403, the per-user limit's 429 and, on unsafe methods,
     /// the 400 <c>antiforgery_failed</c> from <see cref="AuthSetup.RequireAntiforgery"/>.
     /// </summary>
     public static RouteGroupBuilder MapAppApi(this IEndpointRouteBuilder endpoints)
@@ -24,8 +24,10 @@ internal static class RouteGroups
         var group = endpoints.MapGroup(AppPrefix)
             .RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App)
             .RequireMinimumRole(Role.Viewer)
+            .RequireRateLimiting(ApiUserRateLimit.Policy)
             .ProducesProblem(StatusCodes.Status401Unauthorized)
-            .ProducesProblem(StatusCodes.Status403Forbidden);
+            .ProducesProblem(StatusCodes.Status403Forbidden)
+            .ProducesProblem(StatusCodes.Status429TooManyRequests);
         ((IEndpointConventionBuilder)group).Add(endpoint =>
         {
             if (endpoint.Metadata.OfType<IHttpMethodMetadata>().SelectMany(m => m.HttpMethods).Any(IsUnsafe))

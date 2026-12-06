@@ -459,10 +459,8 @@ namespace Signora.Core.Data.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("text")
-                        .HasColumnName("status")
-                        .HasDefaultValueSql("'pending'");
+                        .HasColumnName("status");
 
                     b.Property<DateTimeOffset>("StatusAt")
                         .ValueGeneratedOnAdd()
@@ -521,10 +519,8 @@ namespace Signora.Core.Data.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("text")
-                        .HasColumnName("status")
-                        .HasDefaultValueSql("'preparing'");
+                        .HasColumnName("status");
 
                     b.HasKey("DeviceId")
                         .HasName("device_pending_assignment_pkey");
@@ -765,10 +761,8 @@ namespace Signora.Core.Data.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("text")
-                        .HasColumnName("status")
-                        .HasDefaultValueSql("'pending'");
+                        .HasColumnName("status");
 
                     b.Property<string>("Type")
                         .IsRequired()
@@ -1294,10 +1288,8 @@ namespace Signora.Core.Data.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("text")
-                        .HasColumnName("status")
-                        .HasDefaultValueSql("'uploading'");
+                        .HasColumnName("status");
 
                     b.Property<string>("StorageKey")
                         .IsRequired()
@@ -1482,10 +1474,8 @@ namespace Signora.Core.Data.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("text")
-                        .HasColumnName("status")
-                        .HasDefaultValueSql("'queued'");
+                        .HasColumnName("status");
 
                     b.Property<string>("StorageKey")
                         .HasColumnType("text")
@@ -1660,10 +1650,8 @@ namespace Signora.Core.Data.Migrations
 
                     b.Property<string>("DefaultFit")
                         .IsRequired()
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("text")
-                        .HasColumnName("default_fit")
-                        .HasDefaultValueSql("'contain'");
+                        .HasColumnName("default_fit");
 
                     b.Property<Guid?>("FallbackAssetId")
                         .HasColumnType("uuid")
@@ -1916,10 +1904,8 @@ namespace Signora.Core.Data.Migrations
 
                     b.Property<string>("Status")
                         .IsRequired()
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("text")
-                        .HasColumnName("status")
-                        .HasDefaultValueSql("'uploaded'");
+                        .HasColumnName("status");
 
                     b.Property<string>("StorageKey")
                         .IsRequired()

@@ -51,7 +51,8 @@ The file is `docker-compose.yml` at the repository root; read it there rather th
 - `x-app` (api, worker) and `x-hardened` (every container the project builds or runs except `postgres`): `read_only`, `tmpfs: [/tmp]`, `no-new-privileges`, `cap_drop: [ALL]`, `json-file` log rotation. The three images run as the non-root `app` user, `cloudflared` as its own non-root user.
 - The `api` keeps its ASP.NET Core Data Protection key ring in PostgreSQL (`data_protection_key`, database-schema.md §2.10), not on its read-only filesystem and not in a volume: sessions, OIDC login state and antiforgery tokens survive a restart or redeploy, and the nightly backup (§8) carries the ring. The keys are not encrypted at rest (security.md WEB-8, R11).
 - Images: `signora-<name>:${SIGNORA_VERSION}`, local names built by `infrastructure/deploy/build.sh` (§4). `postgres` and `cloudflared` are pinned by version and digest. Bump them deliberately, with a PR.
-- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in) and has no health check yet: it has no port, and `restart: unless-stopped` covers a crash.
+- `api` has a health check on `/health/ready` (port 8081) and `cloudflared` starts after it is healthy. `worker` gets no OIDC client secret (it never signs anyone in).
+- `worker` has no port, so its health check reads a file: a hosted service (`WorkerLiveness`) touches `/tmp/worker-alive` every 30 s (the first touch comes 30 s after start), but only while Hangfire's own server heartbeat (`hangfire.server`, written every 30 s) is at most 60 s old for both of this process's servers (`media` and `maintenance`, named per process). A stale or missing heartbeat, or a failed lookup, leaves the file alone. The compose check passes while the file is under 90 s old (`find -newermt`; the image has no curl), every 30 s, unhealthy after 3 failures, with a 60 s start period, so a normal start is healthy after about 30 to 60 s. A stuck Hangfire server therefore turns the worker unhealthy within about 4 minutes. `restart: unless-stopped` covers a crash, but Docker does not restart an unhealthy container: `docker compose ps` shows it: restart it with `docker compose restart worker`.
 - `worker` runs under CPU and memory limits (`deploy.resources.limits`; security.md MEDIA-1) and keeps its scratch space in a named volume.
 - Settings (host names, IdP, bucket) come from `.env` (`.env.production.example` lists them); secrets come from `secrets:`.
 
@@ -71,6 +72,8 @@ Notes:
 | `signora-migrate` | `mcr.microsoft.com/dotnet/runtime-deps:10.0` | Self-contained `efbundle` + entrypoint script |
 
 The Dockerfiles are `infrastructure/docker/{api,worker,migrate}.Dockerfile`. Base images are pinned by version and digest (the `10.0.x` runtime tags match the SDK image's). The SDK image is newer than `global.json`'s `10.0.1xx` band, which Microsoft no longer publishes, so the Dockerfiles relax the roll-forward to `latestFeature` inside the build. The worker's build fails when the distribution's `ffmpeg` and `libvips` fall short of the checks in the table.
+
+The api image clears `ASPNETCORE_HTTP_PORTS` (`ENV ASPNETCORE_HTTP_PORTS=`): the aspnet base image sets it to 8080, while `appsettings.json` `Urls` binds 8080 and 8081, and Kestrel would log "Overriding HTTP_PORTS" at every start. The worker has no Kestrel and never logged it.
 
 **Images are built on the production host** from a `v*` tag, with no registry and no image build in GitHub Actions (blueprint D30): `infrastructure/deploy/build.sh vX.Y.Z` refuses a tag that is not `v*`, a checkout that is not at the tag and a dirty tree, builds from `git archive` of the tag, and tags each image `vX.Y.Z` and with the commit SHA. Production pins `SIGNORA_VERSION`. CI checks only that `docker-compose.yml` is valid; a build check on the self-hosted runner could be added later.
 
@@ -131,7 +134,7 @@ Hangfire queues are `media` (worker count 1, configurable) and `maintenance` (wo
 
 ### 5.1 DNS and Tunnel
 
-The tunnel is a **remotely managed tunnel** named `signora-prod`. Its routes are defined in the dashboard first and in Terraform (`infrastructure/cloudflare/`) once the first production deployment exists.
+The tunnel is a **remotely managed tunnel** named `signora-prod`. Its routes, like the zone settings and rules below, are set in the Cloudflare dashboard (or its API). Terraform (`infrastructure/cloudflare/`) is deferred: one install with a handful of rules does not need it yet, and this section is the record of what is configured.
 
 | Public hostname | Path | Service | Origin settings |
 | --- | --- | --- | --- |
@@ -157,18 +160,20 @@ The DNS records are proxied CNAMEs to `<tunnel-id>.cfargotunnel.com`, created au
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| SSL/TLS | Edge certificates, min TLS 1.2, Always Use HTTPS on, HSTS on `app` (max-age 6 months, no preload initially) | |
+| SSL/TLS | Edge certificates, min TLS 1.2, Always Use HTTPS on | |
+| HSTS | Zone-wide HSTS **off**; a Response Header Transform Rule sets `Strict-Transport-Security: max-age=15552000` (6 months, no `includeSubDomains`, no preload) when `http.host eq "app.example.com"` | The zone setting applies to every hostname of the zone, and the zone may hold other sites. The device host needs no HSTS (the agent only speaks HTTPS) |
 | Bot Fight Mode | **Off** | On Free/Pro plans it is zone-wide and cannot be skipped per hostname. It would challenge the Python agent. |
-| Browser Integrity Check | Off for `device.example.com` (Configuration Rule) | The agent is not a browser |
-| Security Level / challenges | Never challenge `device.example.com` | Devices cannot solve challenges |
+| Browser Integrity Check | Off for `device.example.com`: Configuration Rule `http.host eq "device.example.com"` with Browser Integrity Check off and Automatic HTTPS Rewrites off | The agent is not a browser |
+| Challenges | No rule may challenge `device.example.com` (the WAF rules in §5.4 only block) | Devices cannot solve challenges. Configuration Rules no longer offer a Security Level setting (seen 2026-12), so there is nothing else to turn off |
 | Caching | Default. `/api/*` and `/device/*` are dynamic (no cache). SPA assets are cached by extension. | |
 | Compression | Default; no rule needed for `device.example.com` | Device responses carry `Cache-Control: no-transform`, which Cloudflare honours. Before #165, Cloudflare compressed the manifest and weakened its ETag, and devices refused it; the #149 demo needed a Compression Rule as a stopgap. |
 | Max upload | Proxied bodies are limited to 100 MB (Free/Pro) | That is why media uploads go straight to R2 (D3), and device logs are capped at 10 MiB |
 
 ### 5.3 Access (dashboard only, optional)
 
-- Self-hosted Access application on `app.example.com`, with a policy allowing the organization's IdP group or email domain. Session 24 h.
-- Bypass policy for `app.example.com/healthz`, for external uptime checks.
+- Self-hosted Access application on `app.example.com`, with a policy allowing the organization's IdP group, email domain or listed emails. Session 24 h. With a single login method, turn on instant auth (auto-redirect to the IdP), so users skip the Access login page.
+- A separate self-hosted application on `app.example.com/healthz` with a **Bypass** policy for everyone, for external uptime checks. The more specific path wins over the application above.
+- Access login methods are set in Zero Trust → Settings → Authentication. With Google as the app's IdP (§7), add Google there too, with **its own** OAuth client whose redirect URI is `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`; do not reuse the app's client.
 - **Never** put `device.example.com` behind interactive Access. If a future Access policy is required there, devices must present a service token (`CF-Access-Client-Id`/`Secret`) *in addition to* their device token. That is not needed in the MVP.
 - With Access enabled, users authenticate twice (Access, then app OIDC) unless both use the same IdP with SSO. Configure the same IdP for both.
 
@@ -178,9 +183,11 @@ The DNS records are proxied CNAMEs to `<tunnel-id>.cfargotunnel.com`, created au
 | --- | --- | --- |
 | Device host is device-only | `http.host eq "device.example.com" and not starts_with(http.request.uri.path, "/device/v1/")` | Block |
 | App host never serves device API | `http.host eq "app.example.com" and starts_with(http.request.uri.path, "/device/")` | Block |
-| Pairing/challenge rate limit | `http.host eq "device.example.com" and http.request.uri.path in {"/device/v1/pairing" "/device/v1/token/challenge"}`, per IP, 100 req / 10 s | Block 60 s |
+| Pairing/challenge rate limit | `http.request.uri.path in {"/device/v1/pairing" "/device/v1/token/challenge"}`, per IP (and colo), 100 req / 10 s | Block 10 s |
 
 These duplicate the app's own checks (api-spec.md §7) as an outer layer. The app stays correct without them.
+
+The first two are custom rules; the third is a rate limiting rule. On the Free plan a rate limiting rule can match only the URI path (no host, so it applies to every hostname of the zone; the app host already blocks `/device/` by the second rule), the period is 10 s and the block lasts 10 s. A paid plan allows the host condition and a longer block. The app's own per-IP limit (api-spec.md §7) is the one that matters; this rule only sheds floods before they reach the tunnel. `infrastructure/checks/external-check.sh --rate-limit` exercises the app's limit (§9.1).
 
 ## 6. Object storage (R2)
 
@@ -226,7 +233,7 @@ Presigned URL lifetimes: device media 15 min; dashboard previews and thumbnails 
 
 The code depends only on the S3 API (presign GET/PUT, HEAD, GET, PUT, DELETE). For a fully self-hosted deployment, swap the endpoint, credentials and `ForcePathStyle`. Two caveats:
 - Browsers and devices must reach the store's presigned URLs directly. If it is exposed through Cloudflare Tunnel (e.g. `media.example.com`), the 100 MB proxied upload limit applies to dashboard uploads on Free/Pro plans.
-- If it is exposed through a Cloudflare-proxied hostname (a tunnel), add a Cache Rule that bypasses the cache for that hostname. Otherwise Cloudflare answers the first `HEAD` of every object whose key has a file extension (`….tar.zst`, `….mp4`) with `403` and an S3 error body (#215, reproduced against the dev Garage behind a tunnel; the origin is fine when reached directly, and the second `HEAD`, or a `GET` first, succeeds). No SDK setting changes this. The API answers that 403 as a generic `500 internal_error` (a 403 from the store is not a transient failure, api-spec.md §5), so until the rule exists the user sees the generic error once and a second click works; the Cache Rule removes it. The R2 S3 endpoint (`<account>.r2.cloudflarestorage.com`) is not a proxied zone hostname and is expected not to be affected (not verified).
+- If it is exposed through a Cloudflare-proxied hostname (a tunnel), add a Cache Rule that bypasses the cache for that hostname. Otherwise Cloudflare answers the first `HEAD` of every object whose key has a file extension (`….tar.zst`, `….mp4`) with `403` and an S3 error body (#215, reproduced against the dev Garage behind a tunnel; the origin is fine when reached directly, and the second `HEAD`, or a `GET` first, succeeds). No SDK setting changes this. The API answers that 403 as a generic `500 internal_error` (a 403 from the store is not a transient failure, api-spec.md §5), so until the rule exists the user sees the generic error once and a second click works; the Cache Rule removes it. The R2 S3 endpoint (`<account>.r2.cloudflarestorage.com`) is not a proxied zone hostname and is expected not to be affected (checked on production 2026-12-03: the first `HEAD` of a new key with an extension succeeded, so R2 needs no Cache Rule).
 - **Use Garage, not MinIO** (blueprint D25). MinIO stopped publishing community binaries and images in October 2025, put the community edition into maintenance mode in December 2025, and archived the repository in 2026. Garage (AGPL-3.0, Rust) is what local development runs (§11), so the code is exercised against it. SeaweedFS is another option. The choice is deployment-only, with no code change.
 - Garage settings that matter for Signora: set `s3_region = "auto"`, so the S3 client config matches R2. Set the bucket CORS through the S3 API (`PutBucketCors`), because the `garage` CLI has no CORS command. Garage access keys look like `GK` + 24 hex characters.
 
@@ -241,11 +248,12 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 | `Signora__ForwardedHeaders__Header` | `CF-Connecting-IP` | api (the request header that carries the client IP) |
 | `Signora__ForwardedHeaders__KnownNetworks__0` | `172.30.42.10/32` | api (CIDRs of proxies whose header is trusted; indexed list, `__1`, ...). Unset or empty: the header is ignored and the connection address is the client IP, as in Development. The production compose trusts only `cloudflared`'s static address on the `edge` network, as a /32 (`${SIGNORA_CLOUDFLARED_IP:-172.30.42.10}/32`), not the whole subnet, which also holds the bridge gateway (the host). Outside Development the API logs a warning at startup when the list is empty; behind another proxy, list its network (api-spec.md §2, security.md NET-1) |
 | `Signora__RateLimits__AuthPerMinute` | `30` | api (`/auth/*` per client IP, api-spec.md §7; Development only, ignored elsewhere, where it is always 30: the end-to-end tests raise it; must be a positive integer or startup fails) |
+| `Signora__RateLimits__ApiPerMinute` | `600` | api (`/api/v1/*` per user, api-spec.md §7; Development only, ignored elsewhere, where it is always 600: the end-to-end tests raise it; must be a positive integer or startup fails) |
 | `Signora__PublicAppUrl` | `https://app.example.com` | api (OIDC `redirect_uri` and post-logout redirect; required, https outside Development) |
 | `Signora__Player__CheckInIntervalSeconds` | `30` | api (check-in `config`; also `InventoryIntervalSeconds` `900`, `PlaybackUploadIntervalSeconds` `300`) |
 | `Bootstrap__OrganizationName` | `Example AB` | api (first start only) |
 | `Bootstrap__OwnerEmail` | `owner@example.com` | api (first start only; this user also becomes platform admin, §10) |
-| `Oidc__Authority` | `https://auth.example.com/application/o/signora/` | api |
+| `Oidc__Authority` | `https://auth.example.com/application/o/signora/` (Authentik) or `https://accounts.google.com` (Google) | api |
 | `Oidc__ClientId` | `signora-dashboard` | api |
 | `Oidc__ClientSecretFile` | `/run/secrets/oidc_client_secret` | api (required outside Development; without it in Development the dashboard is a public client with PKCE only) |
 | `Storage__ServiceUrl` | `https://<account>.r2.cloudflarestorage.com` | api, worker |
@@ -270,6 +278,8 @@ Settings are environment variables (`__` separates sections). Defaults are shown
 - Redirect URI `<PublicAppUrl>/auth/callback`. Post-logout redirect URI `<PublicAppUrl>/signed-out`.
 - Authorization code flow with PKCE (`S256`). Scopes `openid profile email`.
 - The ID token must carry `email` and `email_verified`, because the API does not call the userinfo endpoint. In Authentik, enable "Include claims in id_token". An email the IdP does not mark verified never binds a pre-created user (database-schema.md §2.1).
+
+**Google** (the first production install): in Google Cloud → APIs & Services, an OAuth consent screen of type **External**, published (in "Testing" only listed test users can sign in), with the scopes `openid`, `email` and `profile` only (non-sensitive, so no verification review), and an OAuth client of type **Web application** with the redirect URI above. Google puts `email` and `email_verified` in the ID token for the `email` scope. Google has no end-session endpoint, so signing out ends the Signora session only: the Google session (and the Access session, §5.3) stays, and the next sign-in may not ask for a password. Who may sign in is decided by Signora's own users (database-schema.md §2.1), not by the consent screen.
 
 ## 8. Backups and recovery
 
@@ -333,7 +343,7 @@ Recovery point and time objectives for the MVP: RPO 24 h, RTO 4 h. Screens are u
 ## 9. Observability
 
 - **Logs:** JSON to stdout, via Docker `json-file` with rotation. Read with `docker compose logs`. Every request log carries `traceId`, `organizationId` and `deviceId` (device API). Shipping logs elsewhere is a later decision.
-- **Health:** `/health/ready` on 8081 inside the network; `/healthz` publicly for an external uptime monitor (for example a free monitoring service pinging `https://app.example.com/healthz` every minute).
+- **Health:** `/health/ready` on 8081 inside the network; `/healthz` publicly for an external uptime monitor (for example a free monitoring service pinging `https://app.example.com/healthz` every minute). `worker` has a compose health check (§3): `docker compose ps` shows it `healthy`, and `unhealthy` when no Hangfire server heartbeat is fresh (runbook 4.6).
 - **Device fleet:** the dashboard is the monitoring tool (statuses, alerts, desired vs reported). Server-side metrics (Prometheus or OpenTelemetry) are deferred until there is a measured need.
 
 ### 9.1 External security check
@@ -365,7 +375,7 @@ git checkout v1.3.0
 infrastructure/deploy/build.sh v1.3.0
 sed -i '/^#\?SIGNORA_VERSION=/d' .env && echo SIGNORA_VERSION=v1.3.0 >> .env   # a later plain `up -d` must not change the version
 docker compose up -d                          # migrate runs first; api/worker restart after it succeeds
-docker compose ps                             # api healthy, migrate exited 0
+docker compose ps                             # api and worker healthy (worker: within ~2 min), migrate exited 0
 ```
 
 `SIGNORA_VERSION` is deliberately unset in the example `.env`: compose refuses to start without it. The three images have `pull_policy: never`, so a missing tag fails instead of reaching for a registry.
@@ -373,6 +383,16 @@ docker compose ps                             # api healthy, migrate exited 0
 - Migrations must be **additive** within a release, so the old API version can still run during the restart. Destructive changes ship in a later release, after the code that stopped using the columns.
 - During an API restart (seconds), devices see connection errors and back off. Screens are unaffected.
 - Rollback: set the previous `SIGNORA_VERSION` in `.env` and run `up -d`. The previous tag's images are still on the host (do not `docker image prune` them away), so nothing is rebuilt. Additive migrations make that safe. Restore from backup only for a bad destructive migration.
+
+### Host setup: UDP buffers for cloudflared
+
+`cloudflared` speaks QUIC and wants a 7 MiB UDP receive buffer; Debian's default `net.core.rmem_max` is 212992, so it logs `failed to sufficiently increase receive buffer size`. Raise the limit on the host (a container cannot, and compose is not the place for it) with a drop-in, once per VM:
+
+```bash
+printf 'net.core.rmem_max=7500000\nnet.core.wmem_max=7500000\n' | sudo tee /etc/sysctl.d/90-signora-quic.conf
+sudo sysctl --system
+/usr/sbin/sysctl net.core.rmem_max net.core.wmem_max   # both 7500000; then `docker compose restart cloudflared`
+```
 
 ### Platform admin
 
