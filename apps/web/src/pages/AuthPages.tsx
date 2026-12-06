@@ -22,10 +22,11 @@ function AuthMessage({ title, signInHref = '/auth/login', children }: { title: s
 /** The login succeeded at the IdP, but the account is unknown, disabled or has no membership. */
 export function NoAccessPage() {
   // Where the person was headed (set by the API's denied login, #178). Not trusted: /auth/login
-  // validates it again and turns anything but a local path into `/`.
+  // validates it again and turns anything but a local path into `/`. Sign in asks the IdP for an
+  // account choice (#249): an SSO session would otherwise sign the same wrong account in again.
   const returnUrl = useSearchParams()[0].get('returnUrl')
   return (
-    <AuthMessage title="No access" signInHref={returnUrl ? loginUrl(returnUrl) : undefined}>
+    <AuthMessage title="No access" signInHref={returnUrl ? loginUrl(returnUrl, 'select_account') : '/auth/login?prompt=select_account'}>
       <p className="mt-2 text-muted-foreground">
         You signed in, but this account has no access to Signora. Ask an owner of your organization to add your
         email address, then sign in again.

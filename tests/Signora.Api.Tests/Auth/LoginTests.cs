@@ -20,6 +20,33 @@ public sealed class LoginTests(PostgresFixture postgres, MockIdp idp)
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task Login_sends_prompt_to_the_idp_only_for_the_allow_listed_value()
+    {
+        // One app for all cases: every app instance leaves a Npgsql pool open on the shared container.
+        var database = await postgres.CreateDatabaseAsync();
+        await using var app = await StartAsync(database);
+        using var browser = new Browser(app);
+
+        (string Query, string? Expected)[] cases =
+        [
+            ("?prompt=select_account", "select_account"),
+            ("", null),
+            ("?prompt=none", null),
+            ("?prompt=login", null),
+            ("?prompt=SELECT_ACCOUNT", null),
+            ("?prompt=select_account%20login", null),
+        ];
+        foreach (var (query, expected) in cases)
+        {
+            using var login = await browser.GetAsync("/auth/login" + query);
+
+            Assert.True(login.StatusCode == HttpStatusCode.Found, $"/auth/login{query}: {login.StatusCode}");
+            var authorize = System.Web.HttpUtility.ParseQueryString(login.Headers.Location!.Query);
+            Assert.True(expected == authorize["prompt"], $"/auth/login{query}: prompt was '{authorize["prompt"]}', expected '{expected}'");
+        }
+    }
+
+    [Fact]
     public async Task The_bootstrap_owner_logs_in_and_lands_on_the_return_url()
     {
         var database = await postgres.CreateDatabaseAsync();

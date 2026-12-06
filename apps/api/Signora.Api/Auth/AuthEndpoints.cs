@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Signora.Api.Hosting;
 
 namespace Signora.Api.Auth;
@@ -11,6 +12,9 @@ internal static partial class AuthEndpoints
 {
     public const string LogoutPath = "/auth/logout";
 
+    /// <summary>The only <c>prompt</c> value <c>/auth/login</c> accepts; anything else is ignored.</summary>
+    internal const string SelectAccountPrompt = "select_account";
+
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
         // Browser navigations, not API calls: left out of the OpenAPI contract.
@@ -18,8 +22,13 @@ internal static partial class AuthEndpoints
             .RequireHost(endpoints.ServiceProvider.GetRequiredService<ApiHosts>().App)
             .ExcludeFromDescription();
 
-        auth.MapGet("/login", (string? returnUrl) => TypedResults.Challenge(
-            new AuthenticationProperties { RedirectUri = LocalReturnUrl(returnUrl) },
+        auth.MapGet("/login", (string? returnUrl, string? prompt) => TypedResults.Challenge(
+            new OpenIdConnectChallengeProperties
+            {
+                RedirectUri = LocalReturnUrl(returnUrl),
+                // Fixed allow-list: the query value itself is never sent to the IdP (#249).
+                Prompt = prompt == SelectAccountPrompt ? SelectAccountPrompt : null,
+            },
             [AuthSetup.OidcScheme]));
 
         // A form POST from the SPA (a navigation, so the IdP redirect can follow), with the
