@@ -49,7 +49,7 @@ describe('pages outside the session', () => {
     renderApp('/no-access')
 
     expect(screen.getByRole('heading', { level: 1, name: 'No access' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/auth/login')
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/auth/login?prompt=select_account')
     expect(fetchMock).not.toHaveBeenCalled()
   })
 
